@@ -12,7 +12,7 @@ import javax.annotation.Resource;
 /**
  * web相关配置
  *
- * @Author 1024创新实验室-主任: 卓大
+ * @Author 1024创新实验室-主任: 卓大1
  * @Date 2021-09-02 20:21:10
  * @Wechat zhuoda1024
  * @Email lab1024@163.com
