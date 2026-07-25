@@ -76,6 +76,13 @@
               @click="resetPassword(record.employeeId, record.loginName)"
               >重置密码</a-button
             >
+            <a-button
+              v-privilege="'system:employee:password:reset'"
+              type="link"
+              size="small"
+              @click="setPasswordModal.showModal(record.employeeId, record.loginName)"
+              >设置密码</a-button
+            >
             <a-button v-privilege="'system:employee:disabled'" type="link" @click="updateDisabled(record.employeeId, record.disabledFlag)">{{
               record.disabledFlag ? '启用' : '禁用'
             }}</a-button>
@@ -101,6 +108,7 @@
     <EmployeeFormModal ref="employeeFormModal" @refresh="queryEmployee" @show-account="showAccount" />
     <EmployeeDepartmentFormModal ref="employeeDepartmentFormModal" @refresh="queryEmployee" />
     <EmployeePasswordDialog ref="employeePasswordDialog" />
+    <EmployeeSetPasswordModal ref="setPasswordModal" />
   </a-card>
 </template>
 <script setup>
@@ -114,6 +122,7 @@
   import EmployeeFormModal from '../employee-form-modal/index.vue';
   import EmployeeDepartmentFormModal from '../employee-department-form-modal/index.vue';
   import EmployeePasswordDialog from '../employee-password-dialog/index.vue';
+  import EmployeeSetPasswordModal from '../employee-set-password-modal/index.vue';
   import { PAGE_SIZE_OPTIONS, showTableTotal } from '/@/constants/common-const';
   import { smartSentry } from '/@/lib/smart-sentry';
   import TableOperator from '/@/components/support/table-operator/index.vue';
@@ -128,6 +137,7 @@
 
   //-------------回显账号密码信息----------
   let employeePasswordDialog = ref();
+  const setPasswordModal = ref();
   function showAccount(accountName, passWord) {
     employeePasswordDialog.value.showModal(accountName, passWord);
   }

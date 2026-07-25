@@ -4,10 +4,14 @@ import cn.dev33.satoken.annotation.SaCheckPermission;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.BacktestForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.form.BatchBacktestForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.form.SegmentedBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.DecisionAnalyzeForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PortfolioSettingSaveForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PositionSaveForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BacktestResultVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BatchBacktestResultVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.SegmentedBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioOverviewVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioSettingVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.StockDecisionVO;
@@ -79,5 +83,19 @@ public class QuantDecisionController {
     @SaCheckPermission("quant:decision:analyze")
     public ResponseDTO<BacktestResultVO> backtest(@RequestBody @Valid BacktestForm form) {
         return decisionService.backtest(form);
+    }
+
+    @PostMapping("/backtest/batch")
+    @Operation(summary = "执行批量历史回测", description = "按标的类型批量验证当前决策规则，返回整体统计和每只标的的关键指标。")
+    @SaCheckPermission("quant:decision:analyze")
+    public ResponseDTO<BatchBacktestResultVO> batchBacktest(@RequestBody @Valid BatchBacktestForm form) {
+        return decisionService.batchBacktest(form);
+    }
+
+    @PostMapping("/backtest/segmented")
+    @Operation(summary = "执行调参区与样本外分段验证")
+    @SaCheckPermission("quant:decision:analyze")
+    public ResponseDTO<SegmentedBacktestResultVO> segmentedBacktest(@RequestBody @Valid SegmentedBacktestForm form) {
+        return decisionService.segmentedBacktest(form);
     }
 }

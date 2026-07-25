@@ -33,6 +33,14 @@ public class StockDecisionVO {
     private BigDecimal targetPrice1;
     private BigDecimal targetPrice2;
     private BigDecimal recommendedPositionPct;
+    private BigDecimal targetPositionPct;
+    private String tradeSide;
+    private BigDecimal recommendedTradeAmount;
+    private BigDecimal recommendedTradeQuantity;
+    private BigDecimal operationRatioPct;
+    private BigDecimal estimatedRemainingQuantity;
+    private BigDecimal estimatedRemainingAmount;
+    private String positionPlanDescription;
     private Boolean dataSufficient;
     private String dataNote;
     private List<FactorScoreVO> factors = new ArrayList<>();

@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS `t_quant_security` (
   `listing_date` date DEFAULT NULL COMMENT '上市日期',
   `listed_flag` tinyint(1) NOT NULL DEFAULT 1 COMMENT '是否上市',
   `deleted_flag` tinyint(1) NOT NULL DEFAULT 0 COMMENT '删除标识',
+  `full_kline_synced_flag` tinyint(1) NOT NULL DEFAULT 0 COMMENT '是否完成完整前复权日K同步',
+  `full_kline_sync_time` datetime DEFAULT NULL COMMENT '完整日K同步时间',
   `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`security_id`),

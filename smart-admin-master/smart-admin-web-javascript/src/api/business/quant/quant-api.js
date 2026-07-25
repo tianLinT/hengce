@@ -4,6 +4,9 @@ export const quantApi = {
   querySecurities: (param) => postRequest('/quant/security/query', param),
   syncSecurities: () => getRequest('/quant/security/sync'),
   syncKlines: (param) => postRequest('/quant/security/syncKlines', param),
+  startBatchKlineSync: () => getRequest('/quant/security/syncKlines/batch/start'),
+  startFullBatchKlineSync: () => getRequest('/quant/security/syncKlines/batch/start/full'),
+  getBatchKlineSyncStatus: () => getRequest('/quant/security/syncKlines/batch/status'),
   getKlines: (param) => postRequest('/quant/security/klines', param),
 
   listWatchlistGroups: () => getRequest('/quant/watchlist/group/list'),

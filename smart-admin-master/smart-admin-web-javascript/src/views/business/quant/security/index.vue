@@ -22,7 +22,15 @@
       <a-button type="primary" :loading="syncing" v-privilege="'quant:security:sync'" @click="syncSecurities">
         <template #icon><CloudSyncOutlined /></template>同步A股与ETF
       </a-button>
-      <span class="toolbar-note">首次同步会分批获取标的元数据，请勿连续点击</span>
+      <a-button :loading="batchSyncStatus.running" v-privilege="'quant:security:sync'" @click="startBatchKlineSync">
+        <template #icon><CloudDownloadOutlined /></template>增量同步日K
+      </a-button>
+      <a-popconfirm title="完整同步会为全部上市A股和ETF拉取最近500根日K，耗时较长，确认开始吗？" ok-text="开始同步" cancel-text="取消" @confirm="startFullBatchKlineSync">
+        <a-button :disabled="batchSyncStatus.running" v-privilege="'quant:security:sync'">
+          <template #icon><DatabaseOutlined /></template>完整同步日K
+        </a-button>
+      </a-popconfirm>
+      <span class="toolbar-note">{{ batchSyncNote }}</span>
     </div>
     <a-table size="small" bordered row-key="securityId" :loading="loading" :columns="columns" :data-source="tableData" :pagination="false">
       <template #bodyCell="{ column, record }">
@@ -34,6 +42,9 @@
         </template>
         <template v-else-if="column.dataIndex === 'action'">
           <a-button type="link" size="small" @click="openKline(record)">K线</a-button>
+          <a-button type="link" size="small" :loading="syncingSecurityId === record.securityId" v-privilege="'quant:security:sync'" @click="syncDailyKline(record)">
+            <CloudDownloadOutlined />同步日K
+          </a-button>
           <a-button type="link" size="small" v-privilege="'quant:watchlist:update'" @click="openAdd(record)">加入自选</a-button>
         </template>
       </template>
@@ -55,9 +66,9 @@
 </template>
 
 <script setup>
-  import { computed, onMounted, reactive, ref } from 'vue';
+  import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
   import { message } from 'ant-design-vue';
-  import { CloudSyncOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue';
+  import { CloudDownloadOutlined, CloudSyncOutlined, DatabaseOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue';
   import { quantApi } from '/@/api/business/quant/quant-api';
   import { MARKET_OPTIONS, SECURITY_TYPE_OPTIONS } from '/@/constants/business/quant/quant-const';
   import { smartSentry } from '/@/lib/smart-sentry';
@@ -66,6 +77,9 @@
   const queryForm = reactive({ searchWord: '', securityType: undefined, market: undefined, pageNum: 1, pageSize: 20 });
   const loading = ref(false);
   const syncing = ref(false);
+  const syncingSecurityId = ref();
+  const batchSyncStatus = reactive({ running: false, total: 0, processed: 0, success: 0, failed: 0, skipped: 0, currentSecurity: '', message: '' });
+  let batchStatusTimer;
   const tableData = ref([]);
   const total = ref(0);
   const groups = ref([]);
@@ -74,6 +88,9 @@
   const selectedGroupId = ref();
   const klineDrawer = ref();
   const groupOptions = computed(() => groups.value.map((item) => ({ label: `${item.groupName} (${item.itemCount})`, value: item.groupId })));
+  const batchSyncNote = computed(() => batchSyncStatus.running
+    ? `${batchSyncStatus.message} ${batchSyncStatus.processed}/${batchSyncStatus.total}，成功 ${batchSyncStatus.success}，失败 ${batchSyncStatus.failed}，跳过 ${batchSyncStatus.skipped}${batchSyncStatus.currentSecurity ? ` · ${batchSyncStatus.currentSecurity}` : ''}`
+    : (batchSyncStatus.message || '批量同步默认补充每只标的最近5根前复权日K'));
 
   const columns = [
     { title: '代码', dataIndex: 'symbol', width: 130 },
@@ -83,7 +100,7 @@
     { title: '上市日期', dataIndex: 'listingDate', width: 110 },
     { title: '状态', dataIndex: 'listedFlag', width: 100 },
     { title: '数据更新时间', dataIndex: 'updateTime', width: 170 },
-    { title: '操作', dataIndex: 'action', fixed: 'right', width: 150 },
+    { title: '操作', dataIndex: 'action', fixed: 'right', width: 250 },
   ];
 
   function typeLabel(type) {
@@ -113,6 +130,44 @@
     finally { syncing.value = false; }
   }
 
+  async function syncDailyKline(record) {
+    syncingSecurityId.value = record.securityId;
+    try {
+      const result = await quantApi.syncKlines({ securityId: record.securityId, count: 500, adjustType: 'forward' });
+      message.success(`${record.securityName}：${result.msg || '日K同步完成'}`);
+    } catch (error) {
+      smartSentry.captureError(error);
+    } finally {
+      syncingSecurityId.value = undefined;
+    }
+  }
+
+  async function startBatchKlineSync() {
+    await quantApi.startBatchKlineSync();
+    message.success('已启动全部标的日K后台同步');
+    await loadBatchSyncStatus();
+  }
+
+  async function startFullBatchKlineSync() {
+    await quantApi.startFullBatchKlineSync();
+    message.success('已启动完整日K后台同步，每只标的拉取最近500根');
+    await loadBatchSyncStatus();
+  }
+
+  async function loadBatchSyncStatus() {
+    try {
+      Object.assign(batchSyncStatus, (await quantApi.getBatchKlineSyncStatus()).data || {});
+      if (!batchSyncStatus.running && batchStatusTimer) {
+        clearInterval(batchStatusTimer);
+        batchStatusTimer = undefined;
+      } else if (batchSyncStatus.running && !batchStatusTimer) {
+        batchStatusTimer = setInterval(loadBatchSyncStatus, 5000);
+      }
+    } catch (error) {
+      smartSentry.captureError(error);
+    }
+  }
+
   async function loadGroups() {
     const result = await quantApi.listWatchlistGroups();
     groups.value = result.data;
@@ -133,7 +188,8 @@
   }
 
   function openKline(record) { klineDrawer.value.show(record); }
-  onMounted(loadData);
+  onMounted(() => { loadData(); loadBatchSyncStatus(); });
+  onBeforeUnmount(() => { if (batchStatusTimer) clearInterval(batchStatusTimer); });
 </script>
 
 <style scoped lang="less">

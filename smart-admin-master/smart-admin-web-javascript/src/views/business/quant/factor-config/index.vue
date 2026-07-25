@@ -1,0 +1,246 @@
+<template>
+  <div class="factor-config-page">
+    <header class="page-header">
+      <div class="page-title"><h1>策略配置</h1><p>统一配置五项技术因子、买卖阈值和风险控制规则</p></div>
+      <a-space class="header-actions" wrap>
+        <a-button @click="restoreDefaults"><ReloadOutlined />恢复默认值</a-button>
+        <a-button @click="versionVisible = true"><CopyOutlined />保存为版本</a-button>
+        <a-button type="primary" :loading="saving" @click="save"><SaveOutlined />保存配置</a-button>
+      </a-space>
+    </header>
+    <a-alert type="info" show-icon message="保存后用于候选池、个股决策和历史回测；信号中心原有均线策略仍按各自策略规则执行。" />
+
+    <section class="status-strip">
+      <div class="status-item">
+        <span>权重状态</span>
+        <div><strong :class="{ invalid: total !== 100 }">{{ total }} / 100</strong><a-tag :color="total === 100 ? 'success' : 'error'">{{ total === 100 ? '可保存' : '需调整' }}</a-tag></div>
+      </div>
+      <div class="status-item">
+        <span>决策分数线</span>
+        <strong>{{ form.buyScore }} / {{ form.holdScore }} / {{ form.sellScore }}</strong>
+        <small>买入 · 持有 · 清仓</small>
+      </div>
+      <div class="status-item">
+        <span>当前策略版本</span>
+        <strong>{{ activeVersion?.versionName || '当前配置' }}</strong>
+        <small>{{ activeVersion?.remark || '未关联已保存版本' }}</small>
+      </div>
+    </section>
+
+    <div class="config-workspace">
+      <div class="config-column">
+        <div class="section-heading"><h2>因子权重</h2><span>五项合计必须等于 100</span></div>
+        <section class="config-panel">
+          <div v-for="item in factors" :key="item.key" class="factor-item">
+            <div class="factor-icon" :style="{ color: item.color, backgroundColor: item.background }"><component :is="item.icon" /></div>
+            <div class="factor-name">
+              <a-tooltip :title="item.tooltip">
+                <strong class="term-label">{{ item.name }}<QuestionCircleOutlined /></strong>
+              </a-tooltip>
+              <span>{{ item.description }}</span>
+            </div>
+            <div class="factor-meter"><a-progress :percent="Number(form[item.key] || 0)" :show-info="false" :stroke-color="item.color" /></div>
+            <a-input-number v-model:value="form[item.key]" :min="0" :max="100" addon-after="分" />
+          </div>
+          <div class="total-row">
+            <div><span>权重合计</span><small>{{ total === 100 ? '比例有效，可以保存' : `还需${total < 100 ? '增加' : '减少'} ${Math.abs(100 - total)} 分` }}</small></div>
+            <strong :class="{ invalid: total !== 100 }">{{ total }} / 100</strong>
+          </div>
+        </section>
+      </div>
+
+      <div class="config-column">
+        <div class="section-heading"><h2>买卖与风控规则</h2><span>悬停字段名称可查看解释</span></div>
+        <section class="config-panel strategy-panel">
+          <div class="strategy-grid">
+            <a-form-item v-for="item in ruleFields" :key="item.key">
+              <template #label>
+                <a-tooltip :title="item.tooltip"><span class="term-label">{{ item.name }}<QuestionCircleOutlined /></span></a-tooltip>
+              </template>
+              <a-input-number v-model:value="form[item.key]" :min="item.min" :max="item.max" :step="item.step" :precision="item.precision" :addon-after="item.suffix" />
+            </a-form-item>
+          </div>
+          <div class="rule-flow">
+            <div class="rule-step buy"><span>≥ {{ form.buyScore }}</span><strong>买入 / 加仓</strong></div>
+            <div class="rule-step hold"><span>{{ form.holdScore }} - {{ form.buyScore - 1 }}</span><strong>继续持有</strong></div>
+            <div class="rule-step reduce"><span>{{ form.sellScore }} - {{ form.holdScore - 1 }}</span><strong>减仓 {{ form.reducePositionPct }}%</strong></div>
+            <div class="rule-step sell"><span>&lt; {{ form.sellScore }}</span><strong>全部卖出</strong></div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <div class="section-heading"><h2>策略版本</h2><span>保留每次调参记录，便于分段验证</span></div>
+    <section class="version-panel">
+      <a-table size="small" row-key="versionId" :columns="versionColumns" :data-source="versions" :pagination="false">
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.dataIndex === 'versionName'"><a-space><strong>{{ record.versionName }}</strong><a-tag v-if="record.activeFlag" color="green">当前启用</a-tag></a-space><div class="version-remark">{{ record.remark || '--' }}</div></template>
+          <template v-else-if="column.dataIndex === 'weights'">{{ record.trendWeight }}/{{ record.momentumWeight }}/{{ record.volumeWeight }}/{{ record.riskWeight }}/{{ record.stabilityWeight }}</template>
+          <template v-else-if="column.dataIndex === 'rules'">{{ record.buyScore }}/{{ record.holdScore }}/{{ record.sellScore }} · 止损{{ record.atrStopMultiplier }}ATR · 止盈{{ record.atrTakeProfitMultiplier }}ATR</template>
+          <template v-else-if="column.dataIndex === 'action'">
+            <a-space>
+              <a-button type="link" size="small" @click="loadVersion(record)">载入参数</a-button>
+              <a-button v-if="!record.activeFlag" type="link" size="small" @click="activateVersion(record)">启用</a-button>
+              <a-button type="link" size="small" @click="copyVersion(record)">复制</a-button>
+              <a-popconfirm v-if="!record.activeFlag" title="确认删除该策略版本吗？" @confirm="deleteVersion(record)"><a-button type="link" danger size="small">删除</a-button></a-popconfirm>
+            </a-space>
+          </template>
+        </template>
+      </a-table>
+    </section>
+    <a-modal v-model:open="versionVisible" title="保存为新策略版本" :confirm-loading="versionSaving" @ok="saveVersion">
+      <a-form :label-col="{ span: 5 }">
+        <a-form-item label="版本名称" required><a-input v-model:value="versionForm.versionName" maxlength="50" placeholder="例如：趋势增强V1" /></a-form-item>
+        <a-form-item label="备注"><a-textarea v-model:value="versionForm.remark" :rows="3" maxlength="255" placeholder="记录本次调整目的和适用范围" /></a-form-item>
+      </a-form>
+    </a-modal>
+  </div>
+</template>
+
+<script setup>
+  import { computed, onMounted, reactive, ref } from 'vue';
+  import { message } from 'ant-design-vue';
+  import { LineChartOutlined, ThunderboltOutlined, BarChartOutlined, SafetyOutlined, FundOutlined, CopyOutlined, ReloadOutlined, SaveOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue';
+  import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
+
+  const saving = ref(false);
+  const versionVisible = ref(false);
+  const versionSaving = ref(false);
+  const versionForm = reactive({ versionName: '', remark: '' });
+  const versions = ref([]);
+  const defaults = { trendWeight: 30, momentumWeight: 20, volumeWeight: 15, riskWeight: 20, stabilityWeight: 15, buyScore: 75, holdScore: 60, sellScore: 45, reducePositionPct: 50, atrStopMultiplier: 2, atrTakeProfitMultiplier: 4, maxHoldingDays: 20, cooldownDays: 3 };
+  const form = reactive({ ...defaults });
+  const factors = [
+    { key: 'trendWeight', name: '趋势', description: '现价、MA20 与 MA60 的多周期排列', tooltip: '衡量价格方向是否明确。短期均线位于长期均线上方且价格保持在均线上方时，趋势得分更高。', icon: LineChartOutlined, color: '#1677ff', background: '#eaf3ff' },
+    { key: 'momentumWeight', name: '动量', description: 'RSI14 与近 20 日涨跌幅', tooltip: '衡量价格上涨或下跌的速度与力度。动量高表示近期买方力量较强，但过高也可能意味着短期过热。', icon: ThunderboltOutlined, color: '#d46b08', background: '#fff4e8' },
+    { key: 'volumeWeight', name: '量价', description: '近 5 日与 20 日平均成交量之比', tooltip: '观察成交量是否配合价格变化。上涨放量通常比无量上涨更可信，异常放量也可能意味着波动风险。', icon: BarChartOutlined, color: '#08979c', background: '#e8f8f8' },
+    { key: 'riskWeight', name: '波动风险', description: 'ATR14 与近 20 日回撤', tooltip: '综合衡量价格波动和近期回撤。该权重越高，策略越偏向回避波动大、回撤深的标的。', icon: SafetyOutlined, color: '#cf1322', background: '#fff0f0' },
+    { key: 'stabilityWeight', name: '走势稳定性', description: '近 20 日上涨天数与价格连续性', tooltip: '衡量上涨过程是否平稳连续。稳定性高的标的通常不是依靠少数单日大涨来贡献全部收益。', icon: FundOutlined, color: '#389e0d', background: '#edf8e8' },
+  ];
+  const ruleFields = [
+    { key: 'buyScore', name: '买入/加仓分数', min: 1, max: 100, step: 1, suffix: '分', tooltip: '综合评分达到该数值时触发买入；已有持仓时则触发加仓建议。分数越高，入场条件越严格。' },
+    { key: 'holdScore', name: '继续持有分数', min: 1, max: 100, step: 1, suffix: '分', tooltip: '评分低于买入线但仍达到该数值时，保持当前仓位，不新增也不减少。' },
+    { key: 'sellScore', name: '清仓分数线', min: 1, max: 100, step: 1, suffix: '分', tooltip: '评分低于该数值时触发全部卖出建议，用于退出已经明显转弱的持仓。' },
+    { key: 'reducePositionPct', name: '减仓比例', min: 1, max: 100, step: 1, suffix: '%', tooltip: '评分处于清仓线与持有线之间时，建议卖出当前持仓的比例，而不是直接清仓。' },
+    { key: 'atrStopMultiplier', name: 'ATR 止损倍数', min: 0.1, max: 10, step: 0.1, precision: 1, suffix: 'ATR', tooltip: 'ATR 是平均真实波幅。止损价通常按买入价减去 ATR 乘以该倍数计算；倍数越小，止损越紧。' },
+    { key: 'atrTakeProfitMultiplier', name: 'ATR 止盈倍数', min: 0.1, max: 20, step: 0.1, precision: 1, suffix: 'ATR', tooltip: '止盈价通常按买入价加上 ATR 乘以该倍数计算；倍数越大，目标收益更高，但触发概率更低。' },
+    { key: 'maxHoldingDays', name: '最大持有天数', min: 1, max: 500, step: 1, suffix: '交易日', tooltip: '从买入开始计算的最长持仓时间。到期后即使没有触发评分卖出，也会给出退出建议。' },
+    { key: 'cooldownDays', name: '卖出冷静期', min: 0, max: 60, step: 1, suffix: '交易日', tooltip: '卖出后暂不重新买入同一标的的交易日数量，用于减少短期内反复买卖。' },
+  ];
+  const total = computed(() => factors.reduce((sum, item) => sum + Number(form[item.key] || 0), 0));
+  const activeVersion = computed(() => versions.value.find((item) => item.activeFlag));
+  const versionColumns = [
+    { title: '版本', dataIndex: 'versionName', width: 220 }, { title: '五项权重', dataIndex: 'weights', width: 180 },
+    { title: '核心规则', dataIndex: 'rules' }, { title: '创建时间', dataIndex: 'createTime', width: 170 },
+    { title: '操作', dataIndex: 'action', width: 280, fixed: 'right' },
+  ];
+
+  function restoreDefaults() {
+    Object.assign(form, defaults);
+    message.info('已恢复默认值，请点击保存配置生效');
+  }
+
+  async function load() { Object.assign(form, (await quantDecisionApi.getFactorConfig()).data); await loadVersions(); }
+  async function loadVersions() { versions.value = (await quantDecisionApi.listStrategyVersions()).data || []; }
+  async function save() {
+    if (total.value !== 100) return message.warning('五项因子权重总和必须为100');
+    if (!(Number(form.buyScore) > Number(form.holdScore) && Number(form.holdScore) > Number(form.sellScore))) return message.warning('买入分数必须大于持有分数，持有分数必须大于清仓分数');
+    saving.value = true;
+    try { Object.assign(form, (await quantDecisionApi.saveFactorConfig(form)).data); message.success('因子配置已保存'); }
+    finally { saving.value = false; }
+  }
+  function loadVersion(record) { Object.assign(form, record); message.info(`已载入“${record.versionName}”参数，尚未修改当前启用配置`); }
+  async function saveVersion() {
+    if (!versionForm.versionName.trim()) return message.warning('请填写版本名称');
+    versionSaving.value = true;
+    try { await quantDecisionApi.saveStrategyVersion({ ...form, ...versionForm }); message.success('策略版本已保存'); versionVisible.value = false; Object.assign(versionForm, { versionName: '', remark: '' }); await loadVersions(); }
+    finally { versionSaving.value = false; }
+  }
+  async function activateVersion(record) { await quantDecisionApi.activateStrategyVersion(record.versionId); message.success(`已启用“${record.versionName}”`); await load(); }
+  async function copyVersion(record) { await quantDecisionApi.copyStrategyVersion(record.versionId); message.success('版本副本已创建'); await loadVersions(); }
+  async function deleteVersion(record) { await quantDecisionApi.deleteStrategyVersion(record.versionId); message.success('策略版本已删除'); await loadVersions(); }
+  onMounted(load);
+</script>
+
+<style scoped lang="less">
+  .factor-config-page { min-height: 100%; padding: 20px 24px 36px; background: #f5f7f9; color: #20242a; }
+  .page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 16px; }
+  .page-title h1 { margin: 0; font-size: 22px; letter-spacing: 0; }
+  .page-title p { margin: 4px 0 0; color: #707780; }
+  .header-actions { flex-shrink: 0; }
+  .status-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; margin: 16px auto 0; border: 1px solid #e0e5eb; border-radius: 6px; background: #fff; overflow: hidden; }
+  .status-item { min-width: 0; min-height: 88px; padding: 15px 18px; border-right: 1px solid #edf0f3; display: flex; flex-direction: column; justify-content: center; }
+  .status-item:last-child { border-right: 0; }
+  .status-item > span { color: #707780; font-size: 12px; }
+  .status-item > div { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
+  .status-item strong { display: block; margin-top: 5px; font-size: 18px; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .status-item > div strong { margin-top: 0; }
+  .status-item strong.invalid { color: #cf1322; }
+  .status-item small { margin-top: 2px; color: #8b9199; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .config-workspace { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 18px; width: 100%; margin: 0 auto; }
+  .config-column { min-width: 0; display: flex; flex-direction: column; }
+  .section-heading { width: 100%; margin: 22px auto 9px; display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+  .section-heading h2 { margin: 0; font-size: 16px; letter-spacing: 0; }
+  .section-heading span { color: #8b9199; font-size: 12px; }
+  .config-panel { width: 100%; border: 1px solid #e0e5eb; border-radius: 6px; background: #fff; overflow: hidden; }
+  .config-column .config-panel { flex: 1; }
+  .factor-item { min-height: 82px; padding: 14px 16px; border-bottom: 1px solid #edf0f3; display: grid; grid-template-columns: 40px minmax(0, 1fr) minmax(70px, 150px) 112px; align-items: center; gap: 12px; transition: background-color 0.2s ease; }
+  .factor-item:hover { background: #fafbfd; }
+  .factor-icon { width: 40px; height: 40px; border-radius: 6px; display: grid; place-items: center; font-size: 20px; }
+  .factor-name { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+  .factor-name > span { margin-top: 4px; color: #7a8089; font-size: 12px; }
+  .term-label { display: inline-flex; align-items: center; gap: 6px; cursor: help; }
+  .term-label > span { color: #9aa1aa; font-size: 13px; }
+  .factor-meter :deep(.ant-progress-inner) { background: #edf0f3; }
+  .factor-item :deep(.ant-input-number-group-wrapper) { width: 112px; }
+  .total-row { min-height: 68px; padding: 12px 18px; background: #fafbfc; display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+  .total-row > div { display: flex; flex-direction: column; }
+  .total-row small { margin-top: 2px; color: #8b9199; }
+  .total-row strong { color: #168f63; font-size: 18px; }
+  .total-row strong.invalid { color: #cf1322; }
+  .strategy-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 32px; padding: 22px 20px 4px; }
+  .config-workspace .strategy-panel { display: flex; flex-direction: column; justify-content: space-between; }
+  .config-workspace .strategy-grid { grid-template-columns: 1fr; gap: 0; padding: 18px 18px 2px; }
+  .strategy-grid :deep(.ant-form-item) { margin-bottom: 18px; display: grid; grid-template-columns: 160px minmax(0, 1fr); align-items: center; }
+  .strategy-grid :deep(.ant-form-item-label) { min-width: 0; text-align: left; overflow: visible; }
+  .strategy-grid :deep(.ant-form-item-label > label) { width: 100%; color: #30343a; }
+  .strategy-grid :deep(.ant-input-number-group-wrapper) { width: 100%; }
+  .rule-flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid #edf0f3; background: #fafbfc; }
+  .rule-step { min-height: 66px; padding: 12px 16px; border-right: 1px solid #edf0f3; display: flex; flex-direction: column; justify-content: center; }
+  .rule-step:last-child { border-right: 0; }
+  .rule-step span { color: #7a8089; font-size: 12px; }
+  .rule-step strong { margin-top: 3px; font-size: 14px; }
+  .rule-step.buy strong { color: #cf1322; }
+  .rule-step.hold strong { color: #168f63; }
+  .rule-step.reduce strong { color: #d46b08; }
+  .rule-step.sell strong { color: #722ed1; }
+  .version-panel { width: 100%; margin: 0 auto; border: 1px solid #e4e8ed; border-radius: 6px; background: #fff; overflow: hidden; }
+  .version-remark { margin-top: 3px; color: #7a8089; font-size: 12px; }
+  @media (max-width: 1100px) {
+    .config-workspace { grid-template-columns: 1fr; gap: 0; }
+    .config-workspace .strategy-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 28px; }
+  }
+  @media (max-width: 900px) {
+    .factor-item { grid-template-columns: 44px minmax(180px, 1fr) 128px; }
+    .factor-meter { display: none; }
+    .config-workspace .strategy-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 640px) {
+    .factor-config-page { padding: 12px; }
+    .page-header { align-items: stretch; gap: 12px; flex-direction: column; }
+    .header-actions :deep(.ant-space-item) { flex: 1; }
+    .header-actions :deep(.ant-btn) { width: 100%; }
+    .status-strip { grid-template-columns: 1fr; }
+    .status-item { min-height: 72px; border-right: 0; border-bottom: 1px solid #edf0f3; }
+    .status-item:last-child { border-bottom: 0; }
+    .section-heading span { display: none; }
+    .factor-item { grid-template-columns: 40px minmax(0, 1fr) 112px; gap: 10px; padding: 13px 12px; }
+    .factor-icon { width: 36px; height: 36px; }
+    .factor-item :deep(.ant-input-number-group-wrapper) { width: 112px; }
+    .strategy-grid { padding: 16px 12px 2px; }
+    .strategy-grid :deep(.ant-form-item) { grid-template-columns: 1fr; gap: 7px; }
+    .rule-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .rule-step:nth-child(2) { border-right: 0; }
+    .rule-step:nth-child(-n+2) { border-bottom: 1px solid #edf0f3; }
+  }
+</style>

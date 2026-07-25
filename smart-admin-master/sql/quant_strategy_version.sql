@@ -1,0 +1,23 @@
+CREATE TABLE IF NOT EXISTS `t_quant_strategy_version` (
+  `version_id` bigint NOT NULL AUTO_INCREMENT,
+  `version_name` varchar(50) NOT NULL,
+  `remark` varchar(255) DEFAULT NULL,
+  `active_flag` bit(1) NOT NULL DEFAULT b'0',
+  `trend_weight` int NOT NULL,
+  `momentum_weight` int NOT NULL,
+  `volume_weight` int NOT NULL,
+  `risk_weight` int NOT NULL,
+  `stability_weight` int NOT NULL,
+  `buy_score` int NOT NULL,
+  `hold_score` int NOT NULL,
+  `sell_score` int NOT NULL,
+  `reduce_position_pct` int NOT NULL,
+  `atr_stop_multiplier` decimal(6,2) NOT NULL,
+  `atr_take_profit_multiplier` decimal(6,2) NOT NULL,
+  `max_holding_days` int NOT NULL,
+  `cooldown_days` int NOT NULL,
+  `create_time` datetime NOT NULL,
+  `update_time` datetime NOT NULL,
+  PRIMARY KEY (`version_id`),
+  KEY `idx_quant_strategy_version_active` (`active_flag`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='量化策略配置版本';

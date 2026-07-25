@@ -2,8 +2,10 @@ package net.lab1024.sa.admin.module.business.quant.decision.service;
 
 import lombok.Data;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorScoreVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import org.springframework.stereotype.Component;
+import javax.annotation.Resource;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -19,7 +21,14 @@ import java.util.List;
 @Component
 public class QuantDecisionEngine {
 
+    @Resource
+    private QuantFactorConfigService factorConfigService;
+
     public Metrics evaluate(List<QuantDailyQuoteEntity> quotes, int index) {
+        return evaluate(quotes, index, factorConfigService.getConfig());
+    }
+
+    public Metrics evaluate(List<QuantDailyQuoteEntity> quotes, int index, QuantFactorConfigEntity config) {
         Metrics metrics = new Metrics();
         if (quotes == null || index < 59 || index >= quotes.size()) {
             return metrics;
@@ -39,37 +48,46 @@ public class QuantDecisionEngine {
         metrics.setVolumeRatio(volumeRatio(quotes, index));
         metrics.setDrawdown20(drawdown(quotes, index, 20));
 
-        int trendScore = 0;
-        if (greater(close, metrics.getMa20())) trendScore += 12;
-        if (greater(close, metrics.getMa60())) trendScore += 10;
-        if (greater(metrics.getMa20(), metrics.getMa60())) trendScore += 8;
-        String trendStatus = trendScore >= 25 ? "强" : trendScore >= 15 ? "中性" : "弱";
-        metrics.getFactors().add(new FactorScoreVO("TREND", "趋势", trendScore, 30, trendStatus,
+        int trendRawScore = 0;
+        if (greater(close, metrics.getMa20())) trendRawScore += 12;
+        if (greater(close, metrics.getMa60())) trendRawScore += 10;
+        if (greater(metrics.getMa20(), metrics.getMa60())) trendRawScore += 8;
+        String trendStatus = trendRawScore >= 25 ? "强" : trendRawScore >= 15 ? "中性" : "弱";
+        int trendScore = weightedScore(trendRawScore, 30, config.getTrendWeight());
+        metrics.getFactors().add(new FactorScoreVO("TREND", "趋势", trendScore, config.getTrendWeight(), trendStatus,
                 "现价、MA20与MA60的多周期排列", percent(distancePct(close, metrics.getMa60()))));
 
-        int momentumScore = momentumScore(metrics.getRsi14(), metrics.getReturn20());
-        String momentumStatus = momentumScore >= 16 ? "强" : momentumScore >= 10 ? "中性" : "弱";
-        metrics.getFactors().add(new FactorScoreVO("MOMENTUM", "动量", momentumScore, 20, momentumStatus,
+        int momentumRawScore = momentumScore(metrics.getRsi14(), metrics.getReturn20());
+        String momentumStatus = momentumRawScore >= 16 ? "强" : momentumRawScore >= 10 ? "中性" : "弱";
+        int momentumScore = weightedScore(momentumRawScore, 20, config.getMomentumWeight());
+        metrics.getFactors().add(new FactorScoreVO("MOMENTUM", "动量", momentumScore, config.getMomentumWeight(), momentumStatus,
                 "RSI14与近20日涨跌幅", percent(metrics.getReturn20())));
 
-        int volumeScore = volumeScore(metrics.getVolumeRatio(), metrics.getReturn20());
-        String volumeStatus = volumeScore >= 12 ? "配合" : volumeScore >= 7 ? "一般" : "不足";
-        metrics.getFactors().add(new FactorScoreVO("VOLUME", "量价", volumeScore, 15, volumeStatus,
+        int volumeRawScore = volumeScore(metrics.getVolumeRatio(), metrics.getReturn20());
+        String volumeStatus = volumeRawScore >= 12 ? "配合" : volumeRawScore >= 7 ? "一般" : "不足";
+        int volumeScore = weightedScore(volumeRawScore, 15, config.getVolumeWeight());
+        metrics.getFactors().add(new FactorScoreVO("VOLUME", "量价", volumeScore, config.getVolumeWeight(), volumeStatus,
                 "近5日与20日平均成交量之比", decimal(metrics.getVolumeRatio(), 2)));
 
         BigDecimal atrPct = ratio(metrics.getAtr14(), close);
-        int riskScore = riskScore(atrPct, metrics.getDrawdown20());
-        String riskStatus = riskScore >= 16 ? "低波动" : riskScore >= 10 ? "中等" : "高波动";
-        metrics.getFactors().add(new FactorScoreVO("RISK", "波动风险", riskScore, 20, riskStatus,
+        int riskRawScore = riskScore(atrPct, metrics.getDrawdown20());
+        String riskStatus = riskRawScore >= 16 ? "低波动" : riskRawScore >= 10 ? "中等" : "高波动";
+        int riskScore = weightedScore(riskRawScore, 20, config.getRiskWeight());
+        metrics.getFactors().add(new FactorScoreVO("RISK", "波动风险", riskScore, config.getRiskWeight(), riskStatus,
                 "ATR14与近20日回撤", percent(atrPct)));
 
-        int qualityScore = qualityScore(quotes, index);
-        String qualityStatus = qualityScore >= 12 ? "稳定" : qualityScore >= 8 ? "一般" : "不稳定";
-        metrics.getFactors().add(new FactorScoreVO("STABILITY", "走势稳定性", qualityScore, 15, qualityStatus,
+        int qualityRawScore = qualityScore(quotes, index);
+        String qualityStatus = qualityRawScore >= 12 ? "稳定" : qualityRawScore >= 8 ? "一般" : "不稳定";
+        int qualityScore = weightedScore(qualityRawScore, 15, config.getStabilityWeight());
+        metrics.getFactors().add(new FactorScoreVO("STABILITY", "走势稳定性", qualityScore, config.getStabilityWeight(), qualityStatus,
                 "近20日上涨天数与价格连续性", BigDecimal.valueOf(upDayRatio(quotes, index, 20) * 100).setScale(2, RoundingMode.HALF_UP)));
 
         metrics.setScore(trendScore + momentumScore + volumeScore + riskScore + qualityScore);
         return metrics;
+    }
+
+    private int weightedScore(int rawScore, int rawMax, int configuredWeight) {
+        return (int) Math.round((double) rawScore * configuredWeight / rawMax);
     }
 
     private int momentumScore(BigDecimal rsi, BigDecimal return20) {

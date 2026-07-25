@@ -114,6 +114,14 @@ public class EmployeeController {
         return employeeService.resetPassword(employeeId);
     }
 
+    @Operation(summary = "Set employee password manually")
+    @PostMapping("/employee/update/password/set")
+    @SaCheckPermission("system:employee:password:reset")
+    @ApiDecrypt
+    public ResponseDTO<String> setPassword(@Valid @RequestBody EmployeeSetPasswordForm setPasswordForm) {
+        return employeeService.setPassword(setPasswordForm);
+    }
+
     @Operation(summary = "查询员工-根据部门id @author 卓大")
     @GetMapping("/employee/getAllEmployeeByDepartmentId/{departmentId}")
     public ResponseDTO<List<EmployeeVO>> getAllEmployeeByDepartmentId(@PathVariable Long departmentId) {

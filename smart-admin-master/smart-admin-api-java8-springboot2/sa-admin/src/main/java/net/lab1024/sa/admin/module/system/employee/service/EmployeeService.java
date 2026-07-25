@@ -368,6 +368,11 @@ public class EmployeeService {
         return ResponseDTO.ok(password);
     }
 
+    public ResponseDTO<String> setPassword(EmployeeSetPasswordForm setPasswordForm) {
+        employeeDao.updatePassword(setPasswordForm.getEmployeeId(), SecurityPasswordService.getEncryptPwd(setPasswordForm.getNewPassword()));
+        return ResponseDTO.ok();
+    }
+
 
     /**
      * 查询全部员工

@@ -208,14 +208,18 @@ public class QuantCandidateService {
         result.setRiskScore(factorScore(metrics, "RISK"));
         result.setStabilityScore(factorScore(metrics, "STABILITY"));
         result.setCandidateLevel(metrics.getScore() >= 80 ? "重点关注" : metrics.getScore() >= 75 ? "参考买入" : "等待确认");
-        result.setRiskLevel(result.getRiskScore() >= 16 ? "较低" : result.getRiskScore() >= 10 ? "中等" : "较高");
+        int riskMaxScore = factorMaxScore(metrics, "RISK");
+        double riskRatio = riskMaxScore == 0 ? 0 : (double) result.getRiskScore() / riskMaxScore;
+        result.setRiskLevel(riskRatio >= 0.8 ? "较低" : riskRatio >= 0.5 ? "中等" : "较高");
         BigDecimal atr = metrics.getAtr14() == null ? latest.getClosePrice().multiply(new BigDecimal("0.03")) : metrics.getAtr14();
         result.setEntryLow(price(latest.getClosePrice().subtract(atr.multiply(new BigDecimal("0.50")))));
         result.setEntryHigh(price(latest.getClosePrice().add(atr.multiply(new BigDecimal("0.25")))));
         result.setStopLoss(price(latest.getClosePrice().subtract(atr.multiply(new BigDecimal("2"))).max(latest.getClosePrice().multiply(new BigDecimal("0.85")))));
         result.setTargetPrice(price(latest.getClosePrice().add(atr.multiply(new BigDecimal("3")))));
         result.getReasons().add("技术量价综合评分" + metrics.getScore() + "分");
-        result.getReasons().add("趋势" + result.getTrendScore() + "/30，动量" + result.getMomentumScore() + "/20，量价" + result.getVolumeScore() + "/15");
+        result.getReasons().add("趋势" + result.getTrendScore() + "/" + factorMaxScore(metrics, "TREND")
+                + "，动量" + result.getMomentumScore() + "/" + factorMaxScore(metrics, "MOMENTUM")
+                + "，量价" + result.getVolumeScore() + "/" + factorMaxScore(metrics, "VOLUME"));
         if (flow != null) {
             result.setStrongFlowSector(flow.sectorName);
             result.setSectorMainNetInflow(flow.mainNetInflow);
@@ -284,6 +288,11 @@ public class QuantCandidateService {
     private int factorScore(QuantDecisionEngine.Metrics metrics, String factorCode) {
         return metrics.getFactors().stream().filter(item -> factorCode.equals(item.getFactorCode()))
                 .map(FactorScoreVO::getScore).findFirst().orElse(0);
+    }
+
+    private int factorMaxScore(QuantDecisionEngine.Metrics metrics, String factorCode) {
+        return metrics.getFactors().stream().filter(item -> factorCode.equals(item.getFactorCode()))
+                .map(FactorScoreVO::getMaxScore).findFirst().orElse(0);
     }
 
     private boolean matchesType(String actual, String expected) {

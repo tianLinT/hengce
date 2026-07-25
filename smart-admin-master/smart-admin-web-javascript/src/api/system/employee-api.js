@@ -71,6 +71,9 @@ export const employeeApi = {
   resetPassword: (employeeId) => {
     return getRequest(`/employee/update/password/reset/${employeeId}`);
   },
+  setPassword: (param) => {
+    return postEncryptRequest('/employee/update/password/set', param);
+  },
   /**
    * 修改密码
    */

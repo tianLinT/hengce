@@ -151,6 +151,11 @@ public class QuantMarketService {
                 dailyQuoteDao.updateById(entity);
             }
         }
+        if (form.getCount() >= 250 && "forward".equals(form.getAdjustType()) && !klines.isEmpty()) {
+            security.setFullKlineSyncedFlag(true);
+            security.setFullKlineSyncTime(LocalDateTime.now());
+            securityDao.updateById(security);
+        }
         return ResponseDTO.okMsg("已同步" + klines.size() + "根" + security.getSecurityName() + "日K");
     }
 

@@ -38,6 +38,10 @@ public class QuantSecurityEntity {
     private Boolean listedFlag;
     /** 软删除标记，true表示业务不可见。 */
     private Boolean deletedFlag;
+    /** 是否已成功执行过完整前复权日K同步。 */
+    private Boolean fullKlineSyncedFlag;
+    /** 最近一次完整日K同步完成时间。 */
+    private LocalDateTime fullKlineSyncTime;
     /** 记录创建时间。 */
     private LocalDateTime createTime;
     /** 记录最后更新时间。 */
