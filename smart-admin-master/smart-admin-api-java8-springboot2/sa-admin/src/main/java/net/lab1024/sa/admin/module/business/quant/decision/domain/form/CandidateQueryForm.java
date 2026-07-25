@@ -11,17 +11,18 @@ import java.math.BigDecimal;
 @Data
 public class CandidateQueryForm {
 
+    /** 标的类型：ALL、STOCK 或 ETF。 */
     @Pattern(regexp = "ALL|STOCK|ETF", message = "候选池标的类型不正确")
     private String securityType = "STOCK";
-
+    /** 最低技术评分，范围0-100；默认50用于先确认本地数据是否可扫描。 */
     @Min(value = 50, message = "最低评分不能低于50")
     @Max(value = 95, message = "最低评分不能高于95")
-    private Integer minScore = 70;
-
+    private Integer minScore = 50;
+    /** 返回候选数量上限。 */
     @Min(value = 5, message = "候选数量不能小于5")
     @Max(value = 100, message = "候选数量不能大于100")
     private Integer limit = 20;
-
+    /** 20日日均成交额下限，单位为元；默认0避免初次扫描被流动性条件过滤为空。 */
     @DecimalMin(value = "0", message = "最低日均成交额不能小于0")
-    private BigDecimal minAverageAmount = new BigDecimal("50000000");
+    private BigDecimal minAverageAmount = BigDecimal.ZERO;
 }

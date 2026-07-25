@@ -2,8 +2,8 @@
   <div class="candidate-pool">
     <div class="candidate-toolbar">
       <a-segmented v-model:value="form.securityType" :options="typeOptions" />
-      <a-input-number v-model:value="form.minScore" :min="50" :max="95" addon-before="最低评分" />
-      <a-input-number v-model:value="minAverageAmountWan" :min="0" :step="1000" addon-before="日均成交额" addon-after="万" />
+      <a-tooltip title="默认50用于先确认本地数据是否完整；正式筛选可调到70或75以上。"><a-input-number v-model:value="form.minScore" :min="50" :max="95" addon-before="最低评分" /></a-tooltip>
+      <a-tooltip title="20日日均成交额下限，设为0可先排查是否有日K数据。"><a-input-number v-model:value="minAverageAmountWan" :min="0" :step="1000" addon-before="日均成交额" addon-after="万" /></a-tooltip>
       <a-input-number v-model:value="form.limit" :min="5" :max="100" addon-before="显示" addon-after="只" />
       <a-button type="primary" :loading="loading" @click="scan"><ScanOutlined />扫描候选</a-button>
     </div>
@@ -11,11 +11,23 @@
     <a-alert type="info" show-icon :message="pool.dataNote || '候选池使用本地前复权日K扫描，不请求全市场实时行情。'" />
     <div v-if="pool.generatedTime" class="candidate-summary">
       <span>行情日期 <strong>{{ pool.quoteDate || '--' }}</strong></span>
+      <span>本地 <strong>{{ pool.localDataSecurityCount || 0 }}</strong> 只</span>
       <span>扫描 <strong>{{ pool.scannedCount }}</strong> 只</span>
       <span>达标 <strong>{{ pool.qualifiedCount }}</strong> 只</span>
+      <span>最高分 <strong>{{ pool.highestScore ?? '--' }}</strong></span>
       <span>资金共振 <strong>{{ pool.fundFlowAvailable ? '已启用' : '暂不可用' }}</strong></span>
       <span>{{ pool.scanScope }}</span>
     </div>
+
+    <div v-if="pool.generatedTime" class="candidate-diagnostics">
+      <a-tag>日K不足 {{ pool.insufficientHistoryCount || 0 }}</a-tag>
+      <a-tag>日期不一致 {{ pool.staleQuoteCount || 0 }}</a-tag>
+      <a-tag>ST/退市 {{ pool.excludedNameCount || 0 }}</a-tag>
+      <a-tag>成交额过滤 {{ pool.lowLiquidityCount || 0 }}</a-tag>
+      <a-tag>指标不足 {{ pool.insufficientMetricCount || 0 }}</a-tag>
+      <a-tag>评分不足 {{ pool.belowScoreCount || 0 }}</a-tag>
+    </div>
+    <a-alert v-if="pool.generatedTime && diagnosticMessage" class="diagnostic-alert" type="warning" show-icon :message="diagnosticMessage" />
 
     <a-table class="candidate-table" row-key="securityId" :loading="loading" :columns="columns" :data-source="pool.candidates" :scroll="{ x: 1700 }" :pagination="{ pageSize: 20 }">
       <template #bodyCell="{ column, record }">
@@ -39,22 +51,22 @@
         <template v-else-if="column.dataIndex === 'riskLevel'"><a-tag :color="riskColor(record.riskLevel)">{{ record.riskLevel }}</a-tag></template>
         <template v-else-if="column.dataIndex === 'action'"><a-button type="link" size="small" @click="$emit('analyze', record)"><LineChartOutlined />详细分析</a-button></template>
       </template>
-      <template #emptyText><a-empty description="调整条件后扫描本地日K候选池" /></template>
+      <template #emptyText><a-empty :description="emptyDescription" /></template>
     </a-table>
   </div>
 </template>
 
 <script setup>
-  import { reactive, ref } from 'vue';
+  import { computed, reactive, ref } from 'vue';
   import { LineChartOutlined, ScanOutlined } from '@ant-design/icons-vue';
   import { quantCandidateApi } from '/@/api/business/quant/quant-candidate-api';
   import { smartSentry } from '/@/lib/smart-sentry';
 
   defineEmits(['analyze']);
   const loading = ref(false);
-  const minAverageAmountWan = ref(5000);
-  const form = reactive({ securityType: 'STOCK', minScore: 70, limit: 20 });
-  const pool = reactive({ quoteDate: '', generatedTime: '', scannedCount: 0, qualifiedCount: 0, fundFlowAvailable: false, scanScope: '', dataNote: '', candidates: [] });
+  const minAverageAmountWan = ref(0);
+  const form = reactive({ securityType: 'STOCK', minScore: 50, limit: 20 });
+  const pool = reactive({ quoteDate: '', generatedTime: '', localDataSecurityCount: 0, scannedCount: 0, qualifiedCount: 0, insufficientHistoryCount: 0, staleQuoteCount: 0, excludedNameCount: 0, lowLiquidityCount: 0, insufficientMetricCount: 0, belowScoreCount: 0, highestScore: undefined, fundFlowAvailable: false, scanScope: '', dataNote: '', diagnostics: [], candidates: [] });
   const typeOptions = [{ label: 'A股', value: 'STOCK' }, { label: 'ETF', value: 'ETF' }, { label: '全部', value: 'ALL' }];
   const columns = [
     { title: '#', dataIndex: 'rank', width: 52, fixed: 'left' }, { title: '标的', dataIndex: 'security', width: 170, fixed: 'left' },
@@ -66,6 +78,11 @@
     { title: '资金板块共振', dataIndex: 'capitalFlowStatus', width: 140 }, { title: '波动风险', dataIndex: 'riskLevel', width: 90 },
     { title: '操作', dataIndex: 'action', width: 110, fixed: 'right' },
   ];
+  const diagnosticMessage = computed(() => (pool.diagnostics || []).join('；'));
+  const emptyDescription = computed(() => {
+    if (!pool.generatedTime) return '调整条件后扫描本地日K候选池';
+    return pool.diagnostics?.[0] || '当前条件没有候选';
+  });
 
   async function scan() {
     loading.value = true;
@@ -86,6 +103,8 @@
   .candidate-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
   .candidate-summary { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; min-height: 46px; margin: 10px 0; padding: 8px 14px; border: 1px solid #e7ebef; border-radius: 6px; color: #707780; font-size: 12px; }
   .candidate-summary strong { color: #1f2329; font-size: 15px; }
+  .candidate-diagnostics { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
+  .diagnostic-alert { margin-top: 10px; }
   .candidate-table { margin-top: 10px; }
   .security-cell { display: flex; flex-direction: column; }
   .security-cell span { color: #7a8089; font-size: 12px; }

@@ -92,6 +92,7 @@
 
             <div class="factor-section">
               <h3>因子评分</h3>
+              <a-alert class="factor-help" type="info" show-icon message="当前五因子：趋势30、动量20、量价15、波动风险20、走势稳定性15。因子暂由后台 QuantDecisionEngine 固定计算，后台自定义管理尚未开放；后续应使用版本化配置并经过回测验证后再启用。" />
               <div class="factor-list">
                 <div v-for="factor in decision.factors" :key="factor.factorCode" class="factor-row">
                   <div><strong>{{ factor.factorName }}</strong><span>{{ factor.status }} · {{ factor.description }}</span></div>
@@ -163,7 +164,7 @@
         <a-form-item label="账户总资金" required><a-input-number v-model:value="settingForm.totalCapital" :min="1" :precision="2" style="width:100%" /></a-form-item>
         <a-form-item label="总仓位上限" required><a-input-number v-model:value="settingForm.maxTotalPositionPct" :min="1" :max="100" addon-after="%" style="width:100%" /></a-form-item>
         <a-form-item label="单只仓位上限" required><a-input-number v-model:value="settingForm.maxSinglePositionPct" :min="1" :max="100" addon-after="%" style="width:100%" /></a-form-item>
-        <a-form-item label="风险偏好"><a-segmented v-model:value="settingForm.riskProfile" :options="riskOptions" block /></a-form-item>
+        <a-form-item label="风险偏好"><a-segmented v-model:value="settingForm.riskProfile" :options="riskOptions" block /><div class="setting-help">稳健=建议仓位×60%，均衡=×80%，进取=×100%；只影响建议仓位，不改变技术评分。</div></a-form-item>
       </a-form>
     </a-modal>
 
@@ -211,7 +212,7 @@
   const equityChartRef = ref();
   let equityChart;
 
-  const riskOptions = [{ label: '稳健', value: 'CONSERVATIVE' }, { label: '均衡', value: 'BALANCED' }, { label: '进取', value: 'AGGRESSIVE' }];
+  const riskOptions = [{ label: '稳健 60%', value: 'CONSERVATIVE' }, { label: '均衡 80%', value: 'BALANCED' }, { label: '进取 100%', value: 'AGGRESSIVE' }];
   const positionColumns = [
     { title: '标的', dataIndex: 'security', width: 180, fixed: 'left' }, { title: '数量/份额', dataIndex: 'quantity', width: 110, align: 'right' },
     { title: '可用数量', dataIndex: 'availableQuantity', width: 110, align: 'right' }, { title: '成本价', dataIndex: 'costPrice', width: 100, align: 'right' },
@@ -344,6 +345,8 @@
   .level-grid strong { margin-top: 5px; font-size: 16px; }
   .level-grid .risk-value strong { color: #07885a; }
   .factor-section h3, .explanation-grid h3, .trade-title { font-size: 15px; margin: 0 0 12px; }
+  .factor-help { margin: 0 0 14px; }
+  .setting-help { margin-top: 8px; color: #707780; font-size: 12px; line-height: 1.6; }
   .factor-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 28px; }
   .factor-row { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(100px, 1fr) 48px; align-items: center; gap: 12px; }
   .factor-row > div { display: flex; flex-direction: column; }

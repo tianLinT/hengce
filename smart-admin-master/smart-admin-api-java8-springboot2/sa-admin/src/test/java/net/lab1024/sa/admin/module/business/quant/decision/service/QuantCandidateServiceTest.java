@@ -54,8 +54,27 @@ class QuantCandidateServiceTest {
         assertEquals("600000.SH", result.getCandidates().get(0).getSymbol());
         assertTrue(result.getCandidates().get(0).getTotalScore() >= 70);
         assertEquals("未匹配强流入板块", result.getCandidates().get(0).getCapitalFlowStatus());
+        assertEquals(1, result.getLocalDataSecurityCount());
+        assertTrue(result.getDiagnostics().stream().anyMatch(item -> item.contains("最高技术评分")));
     }
 
+    @Test
+    void shouldReturnDiagnosticsWhenNoCandidateMatchesScore() {
+        when(quantCandidateDao.selectRecentCandidateQuotes(80)).thenReturn(uptrendRows(80));
+        when(quantFundFlowService.topInflowSectors(8)).thenReturn(Collections.emptyList());
+        CandidateQueryForm form = new CandidateQueryForm();
+        form.setMinAverageAmount(BigDecimal.ZERO);
+        form.setMinScore(95);
+
+        ResponseDTO<CandidatePoolVO> response = service.scan(form);
+        CandidatePoolVO result = response.getData();
+
+        assertEquals(1, result.getScannedCount());
+        assertEquals(0, result.getQualifiedCount());
+        assertEquals(1, result.getBelowScoreCount());
+        assertTrue(result.getHighestScore() < 95);
+        assertTrue(result.getDiagnostics().stream().anyMatch(item -> item.contains("低于最低评分95分")));
+    }
     private List<CandidateQuoteRowDTO> uptrendRows(int size) {
         List<CandidateQuoteRowDTO> result = new ArrayList<>();
         for (int i = 0; i < size; i++) {

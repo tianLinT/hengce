@@ -50,6 +50,12 @@ public class QuantCandidateService {
     private EastmoneyAnalysisClient eastmoneyAnalysisClient;
 
     public ResponseDTO<CandidatePoolVO> scan(CandidateQueryForm form) {
+        CandidateQueryForm query = form == null ? new CandidateQueryForm() : form;
+        String securityType = StringUtils.defaultIfBlank(query.getSecurityType(), "STOCK");
+        int minScore = query.getMinScore() == null ? 50 : query.getMinScore();
+        int limit = query.getLimit() == null ? 20 : query.getLimit();
+        BigDecimal minAverageAmount = query.getMinAverageAmount() == null ? BigDecimal.ZERO : query.getMinAverageAmount();
+
         List<CandidateQuoteRowDTO> rows = quantCandidateDao.selectRecentCandidateQuotes(HISTORY_COUNT);
         Map<Long, List<CandidateQuoteRowDTO>> grouped = rows.stream().collect(Collectors.groupingBy(
                 CandidateQuoteRowDTO::getSecurityId, LinkedHashMap::new, Collectors.toList()));
@@ -59,21 +65,47 @@ public class QuantCandidateService {
 
         List<QuantCandidateVO> qualified = new ArrayList<>();
         int scannedCount = 0;
+        int insufficientHistoryCount = 0;
+        int staleQuoteCount = 0;
+        int excludedNameCount = 0;
+        int lowLiquidityCount = 0;
+        int insufficientMetricCount = 0;
+        int belowScoreCount = 0;
+        Integer highestScore = null;
         for (List<CandidateQuoteRowDTO> securityRows : grouped.values()) {
             if (securityRows.isEmpty()) continue;
             CandidateQuoteRowDTO info = securityRows.get(0);
-            if (!matchesType(info.getSecurityType(), form.getSecurityType())) continue;
+            if (!matchesType(info.getSecurityType(), securityType)) continue;
             scannedCount++;
-            if (securityRows.size() < 60 || latestDate == null
-                    || !latestDate.equals(securityRows.get(securityRows.size() - 1).getTradeDate())
-                    || excludedName(info.getSecurityName())) {
+            if (securityRows.size() < 60) {
+                insufficientHistoryCount++;
+                continue;
+            }
+            LocalDate securityLatestDate = securityRows.get(securityRows.size() - 1).getTradeDate();
+            if (latestDate == null || !latestDate.equals(securityLatestDate)) {
+                staleQuoteCount++;
+                continue;
+            }
+            if (excludedName(info.getSecurityName())) {
+                excludedNameCount++;
                 continue;
             }
             BigDecimal averageAmount20 = averageAmount(securityRows, 20);
-            if (averageAmount20.compareTo(form.getMinAverageAmount()) < 0) continue;
+            if (averageAmount20.compareTo(minAverageAmount) < 0) {
+                lowLiquidityCount++;
+                continue;
+            }
             List<QuantDailyQuoteEntity> quotes = toQuotes(securityRows);
             QuantDecisionEngine.Metrics metrics = quantDecisionEngine.evaluate(quotes, quotes.size() - 1);
-            if (!metrics.isSufficient() || metrics.getScore() < form.getMinScore()) continue;
+            if (!metrics.isSufficient()) {
+                insufficientMetricCount++;
+                continue;
+            }
+            highestScore = highestScore == null ? metrics.getScore() : Math.max(highestScore, metrics.getScore());
+            if (metrics.getScore() < minScore) {
+                belowScoreCount++;
+                continue;
+            }
             qualified.add(buildCandidate(info, quotes, metrics, averageAmount20, flowMap.get(info.getSymbol())));
         }
 
@@ -81,19 +113,75 @@ public class QuantCandidateService {
                 .thenComparing(QuantCandidateVO::getSectorMainNetInflow, Comparator.nullsLast(Comparator.reverseOrder()))
                 .thenComparing(QuantCandidateVO::getAverageAmount20, Comparator.nullsLast(Comparator.reverseOrder())));
         int qualifiedCount = qualified.size();
-        List<QuantCandidateVO> resultList = new ArrayList<>(qualified.subList(0, Math.min(form.getLimit(), qualified.size())));
+        List<QuantCandidateVO> resultList = new ArrayList<>(qualified.subList(0, Math.min(limit, qualified.size())));
         for (int i = 0; i < resultList.size(); i++) resultList.get(i).setRank(i + 1);
 
         CandidatePoolVO result = new CandidatePoolVO();
         result.setQuoteDate(latestDate);
         result.setGeneratedTime(LocalDateTime.now());
+        result.setLocalDataSecurityCount(grouped.size());
         result.setScannedCount(scannedCount);
         result.setQualifiedCount(qualifiedCount);
+        result.setInsufficientHistoryCount(insufficientHistoryCount);
+        result.setStaleQuoteCount(staleQuoteCount);
+        result.setExcludedNameCount(excludedNameCount);
+        result.setLowLiquidityCount(lowLiquidityCount);
+        result.setInsufficientMetricCount(insufficientMetricCount);
+        result.setBelowScoreCount(belowScoreCount);
+        result.setHighestScore(highestScore);
         result.setFundFlowAvailable(!flowMap.isEmpty());
-        result.setScanScope("本地已有前复权日K的" + typeLabel(form.getSecurityType()));
-        result.setDataNote("候选池按最新共同交易日计算，过滤ST/退市、日K不足60根和低于最低日均成交额的标的；板块资金只作为共振提示，不直接增加技术评分。结果不构成投资建议。");
+        result.setScanScope("本地已有前复权日K的" + typeLabel(securityType));
+        result.setDataNote("候选池按最新共同交易日计算，默认最低评分50分、最低成交额0，适合先确认本地数据是否可用；板块资金只作为共振提示，不直接增加技术评分。结果不构成投资建议。");
+        result.setDiagnostics(buildDiagnostics(grouped.size(), scannedCount, qualifiedCount, insufficientHistoryCount,
+                staleQuoteCount, excludedNameCount, lowLiquidityCount, insufficientMetricCount, belowScoreCount,
+                highestScore, latestDate, minScore, minAverageAmount));
         result.setCandidates(resultList);
         return ResponseDTO.ok(result);
+    }
+
+    private List<String> buildDiagnostics(int localDataSecurityCount, int scannedCount, int qualifiedCount,
+                                          int insufficientHistoryCount, int staleQuoteCount, int excludedNameCount,
+                                          int lowLiquidityCount, int insufficientMetricCount, int belowScoreCount,
+                                          Integer highestScore, LocalDate latestDate, int minScore,
+                                          BigDecimal minAverageAmount) {
+        List<String> result = new ArrayList<>();
+        if (localDataSecurityCount == 0) {
+            result.add("本地没有可用于候选扫描的前复权日K，请先到标的中心同步A股或ETF日K。");
+        }
+        if (localDataSecurityCount > 0 && scannedCount == 0) {
+            result.add("当前标的类型下没有可扫描对象，可切换A股、ETF或全部后重试。");
+        }
+        if (latestDate == null) {
+            result.add("未找到最新共同交易日，候选池无法判断日K是否新鲜。");
+        }
+        addDiagnostic(result, insufficientHistoryCount, "只标的日K不足60根");
+        addDiagnostic(result, staleQuoteCount, "只标的不是最新共同交易日行情");
+        addDiagnostic(result, excludedNameCount, "只标的因ST或退市名称被排除");
+        addDiagnostic(result, lowLiquidityCount, "只标的低于20日日均成交额" + formatAmountForDiagnostic(minAverageAmount));
+        addDiagnostic(result, insufficientMetricCount, "只标的关键技术指标不足，无法计算五因子");
+        if (belowScoreCount > 0) {
+            result.add(belowScoreCount + "只标的低于最低评分" + minScore + "分");
+        }
+        if (highestScore != null) {
+            result.add("本次可计算标的最高技术评分为" + highestScore + "分");
+        }
+        if (result.isEmpty()) {
+            result.add(qualifiedCount > 0 ? "当前条件已有候选，可继续查看详细分析。" : "本次没有命中候选，可先把最低评分设为50、日均成交额设为0后复核本地数据。");
+        }
+        return result;
+    }
+
+    private void addDiagnostic(List<String> diagnostics, int count, String message) {
+        if (count > 0) diagnostics.add(count + message);
+    }
+
+    private String formatAmountForDiagnostic(BigDecimal value) {
+        if (value == null || value.signum() == 0) return "0";
+        BigDecimal absolute = value.abs();
+        if (absolute.compareTo(new BigDecimal("100000000")) >= 0) {
+            return value.divide(new BigDecimal("100000000"), 2, RoundingMode.HALF_UP) + "亿";
+        }
+        return value.divide(new BigDecimal("10000"), 2, RoundingMode.HALF_UP) + "万";
     }
 
     private QuantCandidateVO buildCandidate(CandidateQuoteRowDTO info, List<QuantDailyQuoteEntity> quotes,
