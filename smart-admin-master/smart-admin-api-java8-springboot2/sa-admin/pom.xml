@@ -23,7 +23,21 @@
             <version>3.0.0</version>
         </dependency>
 
+        <dependency>
+            <groupId>com.eastmoney</groupId>
+            <artifactId>EmQuantAPI</artifactId>
+            <version>V2.7.3.0.0</version>
+        </dependency>
+
     </dependencies>
+    <repositories>
+        <repository>
+            <id>choice-project-local</id>
+            <name>Choice project local repository</name>
+            <url>file://${project.basedir}/lib/maven</url>
+        </repository>
+    </repositories>
+
 
     <build>
         <plugins>

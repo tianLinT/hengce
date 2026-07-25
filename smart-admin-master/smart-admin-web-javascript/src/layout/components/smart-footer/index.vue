@@ -9,7 +9,7 @@
 -->
 <template>
   <div class="version">
-    <a target="_blank" class="smart-copyright" href="https://www.1024lab.net"> ©2012-{{ currentYear }} SmartAdmin | 1024创新实验室 </a>
+    <span class="smart-copyright">©{{ currentYear }} 衡策量化</span>
   </div>
 </template>
 <script setup>

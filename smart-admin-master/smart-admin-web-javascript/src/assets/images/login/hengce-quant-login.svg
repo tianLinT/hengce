@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 360" role="img" aria-label="衡策量化行情策略图形">
+  <circle cx="200" cy="177" r="142" fill="#f4f8fb" stroke="#dbe7ed" stroke-width="2"/>
+  <circle cx="200" cy="177" r="112" fill="none" stroke="#b9ddd6" stroke-width="2" stroke-dasharray="5 9"/>
+  <path d="M78 177h244M200 55v244" stroke="#d9e4e9" stroke-width="1" stroke-dasharray="4 7"/>
+  <path d="M99 231h202M99 194h202M99 157h202M99 120h202" stroke="#e5edf1" stroke-width="1"/>
+  <rect x="105" y="83" width="190" height="188" rx="8" fill="#ffffff" stroke="#c9d9e1" stroke-width="2"/>
+  <path d="M126 242V187M151 226V145M176 251V176M201 214V122M226 201V151M251 174V103M276 154V77" fill="none" stroke="#627d8d" stroke-width="2" stroke-linecap="round"/>
+  <rect x="118" y="205" width="16" height="25" rx="2" fill="#2fb584"/>
+  <rect x="143" y="163" width="16" height="48" rx="2" fill="#e05252"/>
+  <rect x="168" y="197" width="16" height="39" rx="2" fill="#2fb584"/>
+  <rect x="193" y="140" width="16" height="55" rx="2" fill="#e05252"/>
+  <rect x="218" y="165" width="16" height="27" rx="2" fill="#2fb584"/>
+  <rect x="243" y="116" width="16" height="45" rx="2" fill="#e05252"/>
+  <rect x="268" y="91" width="16" height="48" rx="2" fill="#e05252"/>
+  <path d="M117 231c30-8 41-46 69-39 27 7 33-38 57-34 23 4 25-26 46-42" fill="none" stroke="#1677ff" stroke-width="4" stroke-linecap="round"/>
+  <path d="M117 246c25-2 42-19 67-21 28-2 41-25 64-28 19-2 26-17 41-25" fill="none" stroke="#f0bd4f" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="289" cy="116" r="6" fill="#1677ff" stroke="#ffffff" stroke-width="3"/>
+  <path d="m286 74 10 4-8 7" fill="none" stroke="#e05252" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M112 292h74" stroke="#2fb584" stroke-width="6" stroke-linecap="round"/>
+  <path d="M214 292h74" stroke="#e05252" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="99" cy="292" r="6" fill="#2fb584"/>
+  <circle cx="201" cy="292" r="6" fill="#e05252"/>
+  <path d="M83 80 70 67M317 80l13-13M83 274l-13 13M317 274l13 13" stroke="#37c6b3" stroke-width="3" stroke-linecap="round"/>
+</svg>

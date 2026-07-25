@@ -26,8 +26,14 @@
       <div class="content-html" v-html="helpDocDetail.contentHtml"></div>
       <!--endprint-->
     </div>
-    <a-divider v-if="helpDocDetail.attachment && helpDocDetail.attachment.length > 0" />
-    <div v-if="helpDocDetail.attachment && helpDocDetail.attachment.length > 0">附件：<FilePreview :fileList="helpDocDetail.attachment" /></div>
+    <a-result v-else-if="loadError" status="error" title="帮助文档加载失败" :sub-title="loadError">
+      <template #extra>
+        <a-button type="primary" @click="queryHelpDocDetail">重新加载</a-button>
+      </template>
+    </a-result>
+    <a-skeleton v-else active :paragraph="{ rows: 8 }" />
+    <a-divider v-if="helpDocDetail?.attachment?.length > 0" />
+    <div v-if="helpDocDetail?.attachment?.length > 0">附件：<FilePreview :fileList="helpDocDetail.attachment" /></div>
   </a-card>
 
   <a-card title="阅读记录" size="small" class="smart-margin-top10" :bordered="false">
@@ -39,7 +45,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue';
+import { nextTick, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import HelpDocViewRecordList from './components/help-doc-view-record-list.vue';
 import { helpDocApi } from '/@/api/support/help-doc-api';
@@ -49,32 +55,45 @@ import { smartSentry } from '/@/lib/smart-sentry';
 
 const route = useRoute();
 
-const activeKey = ref(1);
-
-const helpDocDetail = ref({});
-
-onMounted(() => {
-  if (route.query.helpDocId) {
-    queryHelpDocDetail();
-  }
-});
+const helpDocDetail = ref(null);
+const loadError = ref('');
 
 const helpDocViewRecordListRef = ref();
 
 // 查询详情
 async function queryHelpDocDetail() {
+  const helpDocId = route.query.helpDocId;
+  if (!helpDocId) {
+    helpDocDetail.value = null;
+    loadError.value = '缺少帮助文档编号';
+    return;
+  }
+
   try {
     SmartLoading.show();
-    const result = await helpDocApi.view(route.query.helpDocId);
+    loadError.value = '';
+    helpDocDetail.value = null;
+    const result = await helpDocApi.view(helpDocId);
+    if (!result?.data) {
+      throw new Error('帮助文档接口未返回详情数据');
+    }
     helpDocDetail.value = result.data;
 
-    helpDocViewRecordListRef.value.onSearch();
+    await nextTick();
+    helpDocViewRecordListRef.value?.onSearch?.();
   } catch (err) {
+    loadError.value = err?.message || '请检查网络或联系管理员';
     smartSentry.captureError(err);
   } finally {
     SmartLoading.hide();
   }
 }
+
+watch(
+  () => route.query.helpDocId,
+  () => queryHelpDocDetail(),
+  { immediate: true }
+);
 
 // 预览附件
 const filePreviewRef = ref();

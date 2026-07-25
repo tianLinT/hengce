@@ -1,0 +1,27 @@
+import { getRequest, postRequest } from '/@/lib/axios';
+
+export const quantApi = {
+  querySecurities: (param) => postRequest('/quant/security/query', param),
+  syncSecurities: () => getRequest('/quant/security/sync'),
+  syncKlines: (param) => postRequest('/quant/security/syncKlines', param),
+  getKlines: (param) => postRequest('/quant/security/klines', param),
+
+  listWatchlistGroups: () => getRequest('/quant/watchlist/group/list'),
+  saveWatchlistGroup: (param) => postRequest('/quant/watchlist/group/save', param),
+  deleteWatchlistGroup: (groupId) => getRequest(`/quant/watchlist/group/delete/${groupId}`),
+  addWatchlistItem: (param) => postRequest('/quant/watchlist/item/add', param),
+  deleteWatchlistItem: (itemId) => getRequest(`/quant/watchlist/item/delete/${itemId}`),
+  getWatchlistQuotes: (groupId, forceRefresh = false) =>
+    getRequest(`/quant/watchlist/quotes/${groupId}`, { forceRefresh }),
+
+  queryStrategies: (param) => postRequest('/quant/strategy/query', param),
+  saveStrategy: (param) => postRequest('/quant/strategy/save', param),
+  deleteStrategy: (strategyId) => getRequest(`/quant/strategy/delete/${strategyId}`),
+  executeStrategy: (param) => postRequest('/quant/strategy/execute', param),
+
+  querySignals: (param) => postRequest('/quant/signal/query', param),
+
+  getMarketAnalysis: (param) => postRequest('/quant/analysis/overview', param),
+  getIndexQuotes: () => getRequest('/quant/analysis/index/quotes'),
+  getIndexTrend: (code, period) => getRequest('/quant/analysis/index/trend', { code, period }),
+};

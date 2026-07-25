@@ -30,14 +30,16 @@
       <!-- 侧边目录 side-menu -->
       <a-layout-sider class="side-menu" :style="`height: ${windowHeight}px`" :collapsed="false" theme="light" :width="300">
         <div class="help-doc-tree">
+          <a-alert v-if="treeLoadError" type="error" show-icon :message="treeLoadError" class="tree-load-error" />
           <!-- 目录内容 -->
-          <div>
+          <div v-else>
             <a-directory-tree
               v-model:expandedKeys="expandedKeys"
               v-model:selectedKeys="selectedKeys"
               :tree-data="helpDocTreeData"
               @select="selectHelpDoc"
             />
+            <a-empty v-if="treeLoaded && helpDocTreeData.length === 0" description="暂无帮助文档" />
           </div>
         </div>
       </a-layout-sider>
@@ -69,12 +71,13 @@
   import SmartFooter from './components/smart-footer/index.vue';
   import { helpDocApi } from '/@/api/support/help-doc-api';
   import { helpDocCatalogApi } from '/@/api/support/help-doc-catalog-api';
-  import logoImg from '/@/assets/images/logo/smart-admin-logo-white.png';
+  import logoImg from '/@/assets/images/logo/hengce-quant-logo.svg';
   import { SmartLoading } from '/@/components/framework/smart-loading';
   import { HOME_PAGE_NAME } from '/@/constants/system/home-const';
   import watermark from '../lib/smart-watermark';
   import { useUserStore } from '/@/store/modules/system/user';
   import HeaderAvatar from './components/header-user-space/header-avatar.vue';
+  import { LAYOUT_ELEMENT_IDS } from '/@/layout/layout-const.js';
 
   const websiteName = computed(() => useAppConfigStore().websiteName);
   const windowHeight = window.innerHeight;
@@ -96,6 +99,10 @@
 
   function selectHelpDoc(selectedKeys) {
     let key = selectedKeys[0];
+    if (!key) {
+      return;
+    }
+    key = String(key);
     if (key.indexOf(TYPE_CATALOG_PREFIX) > -1) {
       return;
     }
@@ -106,10 +113,14 @@
 
   // 更新展开节点
   function updateExpandedKeys(helpDocId, helpDocList, catalogList) {
+    if (!helpDocId) {
+      return;
+    }
+
     expandedKeys.value = [TYPE_HELP_DOC_PREFIX + helpDocId];
     selectedKeys.value = [TYPE_HELP_DOC_PREFIX + helpDocId];
 
-    let helpDoc = helpDocList.filter((e) => e.helpDocId === helpDocId);
+    let helpDoc = helpDocList.filter((e) => String(e.helpDocId) === String(helpDocId));
     let catalogId = null;
     if (helpDoc.length > 0) {
       catalogId = helpDoc[0].helpDocCatalogId;
@@ -121,7 +132,7 @@
 
     let parentId = catalogId;
     while (parentId !== 0) {
-      let catalog = catalogList.filter((e) => e.helpDocCatalogId === parentId);
+      let catalog = catalogList.filter((e) => String(e.helpDocCatalogId) === String(parentId));
       if (catalog.length > 0) {
         parentId = catalog[0].parentId;
         expandedKeys.value.push(TYPE_CATALOG_PREFIX + catalog[0].helpDocCatalogId);
@@ -135,6 +146,8 @@
   onMounted(queryHelpDocTree);
 
   const helpDocTreeData = ref([]);
+  const treeLoaded = ref(false);
+  const treeLoadError = ref('');
 
   const TYPE_CATALOG_PREFIX = 'catalog_';
   const TYPE_HELP_DOC_PREFIX = 'help_doc_';
@@ -143,9 +156,12 @@
   //查询帮助文档树形结构
   async function queryHelpDocTree() {
     SmartLoading.show();
+    treeLoadError.value = '';
     try {
       let { data: catalogList } = await helpDocCatalogApi.getAll();
       let { data: helpDocList } = await helpDocApi.getAllHelpDocList();
+      catalogList = Array.isArray(catalogList) ? catalogList : [];
+      helpDocList = Array.isArray(helpDocList) ? helpDocList : [];
 
       //设置前缀
       for (const item of catalogList) {
@@ -173,8 +189,10 @@
       //更新展开节点
       updateExpandedKeys(route.query.helpDocId, helpDocList, catalogList);
     } catch (e) {
+      treeLoadError.value = '帮助文档目录加载失败，请刷新页面后重试';
       smartSentry.captureError(e);
     } finally {
+      treeLoaded.value = true;
       SmartLoading.hide();
     }
   }
@@ -183,7 +201,7 @@
   let firstHelpDocId = null;
   // 构建目录树
   function buildHelpDocCatalogTree(data, parentId, helpDocMap) {
-    let children = data.filter((e) => e.parentId === parentId) || [];
+    let children = data.filter((e) => String(e.parentId) === String(parentId)) || [];
     //排序
     children = _.sortBy(children, (e) => e.sort);
 
@@ -278,6 +296,10 @@
       color: #001529;
       margin-top: 10px;
       font-size: 16px;
+
+      .tree-load-error {
+        margin: 12px;
+      }
     }
   }
 

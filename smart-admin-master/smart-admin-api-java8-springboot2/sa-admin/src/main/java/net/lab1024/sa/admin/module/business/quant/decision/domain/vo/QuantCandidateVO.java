@@ -1,0 +1,40 @@
+package net.lab1024.sa.admin.module.business.quant.decision.domain.vo;
+
+import lombok.Data;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+
+@Data
+public class QuantCandidateVO {
+    private Integer rank;
+    private Long securityId;
+    private String symbol;
+    private String securityName;
+    private String securityType;
+    private String market;
+    private LocalDate quoteDate;
+    private BigDecimal closePrice;
+    private BigDecimal changePct;
+    private BigDecimal return20Pct;
+    private BigDecimal averageAmount20;
+    private Integer totalScore;
+    private Integer trendScore;
+    private Integer momentumScore;
+    private Integer volumeScore;
+    private Integer riskScore;
+    private Integer stabilityScore;
+    private String candidateLevel;
+    private String riskLevel;
+    private BigDecimal entryLow;
+    private BigDecimal entryHigh;
+    private BigDecimal stopLoss;
+    private BigDecimal targetPrice;
+    private String strongFlowSector;
+    private BigDecimal sectorMainNetInflow;
+    private String capitalFlowStatus;
+    private List<String> reasons = new ArrayList<>();
+    private List<String> risks = new ArrayList<>();
+}

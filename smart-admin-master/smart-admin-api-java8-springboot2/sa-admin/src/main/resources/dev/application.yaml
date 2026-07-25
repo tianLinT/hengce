@@ -20,3 +20,12 @@ server:
 spring:
   profiles:
     active: '@profiles.active@'
+
+tickflow:
+  enabled: true
+  base-url: https://api.tickflow.org
+  api-key: tk_15049b42fbf24b40828305620f678e81
+  realtime:
+    max-requests-per-minute: 10
+    max-symbols-per-request: 5
+    cache-seconds: 30

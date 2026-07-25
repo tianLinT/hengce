@@ -1,0 +1,9 @@
+quant:
+  choice:
+    # Activate the device, fill username/password, then change enabled to true.
+    enabled: false
+    library-path: C:/Users/admin/Downloads/EMQuantAPI_Java/EmQuantAPI_Java/libs/windows/lib
+    server-list-dir: C:/Users/admin/Downloads/EMQuantAPI_Java/EmQuantAPI_Java/libs/windows/lib
+    # Device activation does not replace account login.
+    username: ""
+    password: ""

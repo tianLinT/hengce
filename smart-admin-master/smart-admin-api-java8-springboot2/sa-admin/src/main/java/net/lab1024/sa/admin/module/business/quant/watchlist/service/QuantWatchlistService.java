@@ -1,0 +1,204 @@
+package net.lab1024.sa.admin.module.business.quant.watchlist.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeQuoteVO;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
+import net.lab1024.sa.admin.module.business.quant.watchlist.dao.QuantWatchlistGroupDao;
+import net.lab1024.sa.admin.module.business.quant.watchlist.dao.QuantWatchlistItemDao;
+import net.lab1024.sa.admin.module.business.quant.watchlist.domain.entity.QuantWatchlistGroupEntity;
+import net.lab1024.sa.admin.module.business.quant.watchlist.domain.entity.QuantWatchlistItemEntity;
+import net.lab1024.sa.admin.module.business.quant.watchlist.domain.form.WatchlistGroupSaveForm;
+import net.lab1024.sa.admin.module.business.quant.watchlist.domain.form.WatchlistItemAddForm;
+import net.lab1024.sa.admin.module.business.quant.watchlist.domain.vo.WatchlistGroupVO;
+import net.lab1024.sa.admin.module.business.quant.watchlist.domain.vo.WatchlistQuoteVO;
+import net.lab1024.sa.admin.util.AdminRequestUtil;
+import net.lab1024.sa.base.common.domain.ResponseDTO;
+import net.lab1024.sa.base.common.exception.BusinessException;
+import net.lab1024.sa.base.common.util.SmartBeanUtil;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import javax.annotation.Resource;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * 用户自选业务实现。
+ *
+ * <p>负责自选分组和条目的归属校验、增删改查，以及分组行情的批量获取。</p>
+ */
+@Service
+public class QuantWatchlistService {
+
+    @Resource
+    private QuantWatchlistGroupDao groupDao;
+    @Resource
+    private QuantWatchlistItemDao itemDao;
+    @Resource
+    private QuantMarketService marketService;
+
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseDTO<List<WatchlistGroupVO>> listGroups() {
+        Long employeeId = currentEmployeeId();
+        List<QuantWatchlistGroupEntity> groups = groupDao.selectList(new LambdaQueryWrapper<QuantWatchlistGroupEntity>()
+                .eq(QuantWatchlistGroupEntity::getEmployeeId, employeeId)
+                .eq(QuantWatchlistGroupEntity::getDeletedFlag, false)
+                .orderByAsc(QuantWatchlistGroupEntity::getSort)
+                .orderByAsc(QuantWatchlistGroupEntity::getGroupId));
+        if (groups.isEmpty()) {
+            QuantWatchlistGroupEntity defaultGroup = new QuantWatchlistGroupEntity();
+            defaultGroup.setEmployeeId(employeeId);
+            defaultGroup.setGroupName("默认自选");
+            defaultGroup.setSort(0);
+            defaultGroup.setDefaultFlag(true);
+            defaultGroup.setDeletedFlag(false);
+            groupDao.insert(defaultGroup);
+            groups = Collections.singletonList(defaultGroup);
+        }
+        List<Long> groupIds = groups.stream().map(QuantWatchlistGroupEntity::getGroupId).collect(Collectors.toList());
+        Map<Long, Long> countMap = itemDao.selectList(new LambdaQueryWrapper<QuantWatchlistItemEntity>()
+                        .in(QuantWatchlistItemEntity::getGroupId, groupIds))
+                .stream().collect(Collectors.groupingBy(QuantWatchlistItemEntity::getGroupId, Collectors.counting()));
+        List<WatchlistGroupVO> result = SmartBeanUtil.copyList(groups, WatchlistGroupVO.class);
+        result.forEach(group -> group.setItemCount(countMap.getOrDefault(group.getGroupId(), 0L)));
+        return ResponseDTO.ok(result);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseDTO<String> saveGroup(WatchlistGroupSaveForm form) {
+        Long employeeId = currentEmployeeId();
+        Long duplicateCount = groupDao.selectCount(new LambdaQueryWrapper<QuantWatchlistGroupEntity>()
+                .eq(QuantWatchlistGroupEntity::getEmployeeId, employeeId)
+                .eq(QuantWatchlistGroupEntity::getGroupName, form.getGroupName())
+                .eq(QuantWatchlistGroupEntity::getDeletedFlag, false)
+                .ne(form.getGroupId() != null, QuantWatchlistGroupEntity::getGroupId, form.getGroupId()));
+        if (duplicateCount > 0) {
+            return ResponseDTO.userErrorParam("自选分组名称已存在");
+        }
+        QuantWatchlistGroupEntity entity;
+        if (form.getGroupId() == null) {
+            entity = new QuantWatchlistGroupEntity();
+            entity.setEmployeeId(employeeId);
+            entity.setDefaultFlag(false);
+            entity.setDeletedFlag(false);
+        } else {
+            entity = getOwnedGroup(form.getGroupId());
+        }
+        entity.setGroupName(form.getGroupName());
+        entity.setSort(form.getSort());
+        entity.setRemark(form.getRemark());
+        if (entity.getGroupId() == null) {
+            groupDao.insert(entity);
+        } else {
+            groupDao.updateById(entity);
+        }
+        return ResponseDTO.ok();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseDTO<String> deleteGroup(Long groupId) {
+        QuantWatchlistGroupEntity group = getOwnedGroup(groupId);
+        if (Boolean.TRUE.equals(group.getDefaultFlag())) {
+            return ResponseDTO.userErrorParam("默认自选分组不能删除");
+        }
+        itemDao.delete(new LambdaQueryWrapper<QuantWatchlistItemEntity>().eq(QuantWatchlistItemEntity::getGroupId, groupId));
+        group.setDeletedFlag(true);
+        groupDao.updateById(group);
+        return ResponseDTO.ok();
+    }
+
+    public ResponseDTO<String> addItem(WatchlistItemAddForm form) {
+        getOwnedGroup(form.getGroupId());
+        marketService.getSecurity(form.getSecurityId());
+        Long count = itemDao.selectCount(new LambdaQueryWrapper<QuantWatchlistItemEntity>()
+                .eq(QuantWatchlistItemEntity::getGroupId, form.getGroupId())
+                .eq(QuantWatchlistItemEntity::getSecurityId, form.getSecurityId()));
+        if (count > 0) {
+            return ResponseDTO.userErrorParam("该标的已在当前自选分组中");
+        }
+        QuantWatchlistItemEntity entity = SmartBeanUtil.copy(form, QuantWatchlistItemEntity.class);
+        itemDao.insert(entity);
+        return ResponseDTO.ok();
+    }
+
+    public ResponseDTO<String> deleteItem(Long itemId) {
+        QuantWatchlistItemEntity item = itemDao.selectById(itemId);
+        if (item == null) {
+            return ResponseDTO.userErrorParam("自选标的不存在");
+        }
+        getOwnedGroup(item.getGroupId());
+        itemDao.deleteById(itemId);
+        return ResponseDTO.ok();
+    }
+
+    public ResponseDTO<List<WatchlistQuoteVO>> getQuotes(Long groupId, boolean forceRefresh) {
+        getOwnedGroup(groupId);
+        List<QuantWatchlistItemEntity> items = itemDao.selectList(new LambdaQueryWrapper<QuantWatchlistItemEntity>()
+                .eq(QuantWatchlistItemEntity::getGroupId, groupId)
+                .orderByAsc(QuantWatchlistItemEntity::getSort)
+                .orderByAsc(QuantWatchlistItemEntity::getItemId));
+        if (items.isEmpty()) {
+            return ResponseDTO.ok(Collections.emptyList());
+        }
+        List<Long> securityIds = items.stream().map(QuantWatchlistItemEntity::getSecurityId).collect(Collectors.toList());
+        List<QuantSecurityEntity> securities = marketService.getSecurities(securityIds);
+        Map<Long, QuantSecurityEntity> securityMap = securities.stream()
+                .collect(Collectors.toMap(QuantSecurityEntity::getSecurityId, Function.identity()));
+        Map<Long, RealtimeQuoteVO> quoteMap = marketService.getRealtimeQuotes(securities, forceRefresh).stream()
+                .collect(Collectors.toMap(RealtimeQuoteVO::getSecurityId, Function.identity(), (a, b) -> a));
+        List<WatchlistQuoteVO> result = new ArrayList<>();
+        for (QuantWatchlistItemEntity item : items) {
+            RealtimeQuoteVO quote = quoteMap.get(item.getSecurityId());
+            WatchlistQuoteVO vo = quote == null ? new WatchlistQuoteVO() : SmartBeanUtil.copy(quote, WatchlistQuoteVO.class);
+            QuantSecurityEntity security = securityMap.get(item.getSecurityId());
+            vo.setItemId(item.getItemId());
+            vo.setGroupId(groupId);
+            vo.setSort(item.getSort());
+            vo.setRemark(item.getRemark());
+            vo.setSecurityId(item.getSecurityId());
+            if (security != null) {
+                vo.setSymbol(security.getSymbol());
+                vo.setSecurityName(security.getSecurityName());
+                vo.setSecurityType(security.getSecurityType());
+            }
+            if (quote == null) {
+                vo.setDelayedFlag(true);
+                vo.setTrendStatus("行情暂不可用");
+            }
+            result.add(vo);
+        }
+        return ResponseDTO.ok(result);
+    }
+
+    public List<Long> getGroupSecurityIds(Long groupId) {
+        getOwnedGroup(groupId);
+        return itemDao.selectList(new LambdaQueryWrapper<QuantWatchlistItemEntity>()
+                        .eq(QuantWatchlistItemEntity::getGroupId, groupId))
+                .stream().map(QuantWatchlistItemEntity::getSecurityId).collect(Collectors.toList());
+    }
+
+    public QuantWatchlistGroupEntity getOwnedGroup(Long groupId) {
+        QuantWatchlistGroupEntity entity = groupDao.selectOne(new LambdaQueryWrapper<QuantWatchlistGroupEntity>()
+                .eq(QuantWatchlistGroupEntity::getGroupId, groupId)
+                .eq(QuantWatchlistGroupEntity::getEmployeeId, currentEmployeeId())
+                .eq(QuantWatchlistGroupEntity::getDeletedFlag, false));
+        if (entity == null) {
+            throw new BusinessException("自选分组不存在或无权访问");
+        }
+        return entity;
+    }
+
+    private Long currentEmployeeId() {
+        Long employeeId = AdminRequestUtil.getRequestUserId();
+        if (employeeId == null) {
+            throw new BusinessException("无法获取当前登录用户");
+        }
+        return employeeId;
+    }
+}

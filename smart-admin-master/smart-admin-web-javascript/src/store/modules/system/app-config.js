@@ -21,7 +21,12 @@ let appConfigStr = localRead(localStorageKeyConst.APP_CONFIG);
 let language = appDefaultConfig.language;
 if (appConfigStr) {
   try {
-    state = JSON.parse(appConfigStr);
+    const savedState = JSON.parse(appConfigStr);
+    state = {
+      ...appDefaultConfig,
+      ...savedState,
+      websiteName: appDefaultConfig.websiteName,
+    };
     language = state.language;
   } catch (e) {
     smartSentry.captureError(e);

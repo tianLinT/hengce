@@ -12,8 +12,8 @@
   <div class="login-container">
     <div class="box-item desc">
       <div class="welcome">
-        <p>欢迎登录 SmartAdmin V3</p>
-        <p class="sub-welcome">「高质量代码、简洁、安全」的开发平台</p>
+        <p>衡策量化</p>
+        <p class="sub-welcome">让数据说话，让策略有据可循</p>
       </div>
       <img class="welcome-img" :src="leftBg2" />
     </div>
@@ -37,7 +37,7 @@
             v-model:value="loginForm.password"
             autocomplete="on"
             :type="showPassword ? 'text' : 'password'"
-            placeholder="请输入密码：至少三种字符，最小 8 位"
+            placeholder="请输入密码"
           />
         </a-form-item>
         <a-form-item name="captchaCode">
@@ -46,7 +46,6 @@
         </a-form-item>
         <a-form-item>
           <a-checkbox v-model:checked="rememberPwd">记住密码</a-checkbox>
-          <span> ( 账号：admin, 密码：123456)</span>
         </a-form-item>
         <a-form-item>
           <div class="btn" @click="onLogin">登录</div>
@@ -80,7 +79,7 @@
   import { LOGIN_DEVICE_ENUM } from '/@/constants/system/login-device-const';
   import { useUserStore } from '/@/store/modules/system/user';
   import loginQR from '/@/assets/images/login/login-qr.png';
-  import leftBg2 from '/@/assets/images/login/left-bg2.png';
+  import leftBg2 from '/@/assets/images/login/hengce-quant-login.svg';
   import wechatIcon from '/@/assets/images/login/wechat-icon.png';
   import aliIcon from '/@/assets/images/login/ali-icon.png';
   import douyinIcon from '/@/assets/images/login/douyin-icon.png';
@@ -98,7 +97,7 @@
   //--------------------- 登录表单 ---------------------------------
 
   const loginForm = reactive({
-    loginName: 'admin',
+    loginName: '',
     password: '',
     captchaCode: '',
     captchaUuid: '',
