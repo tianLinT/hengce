@@ -1,4 +1,4 @@
-import { getRequest, postRequest } from '/@/lib/axios';
+import { getDownload, getRequest, postRequest } from '/@/lib/axios';
 
 export const quantDecisionApi = {
   getOverview: (forceRefresh = false) => getRequest('/quant/decision/overview', { forceRefresh }),
@@ -17,4 +17,18 @@ export const quantDecisionApi = {
   activateStrategyVersion: (versionId) => getRequest(`/quant/factor-config/version/activate/${versionId}`),
   deleteStrategyVersion: (versionId) => getRequest(`/quant/factor-config/version/delete/${versionId}`),
   segmentedBacktest: (param) => postRequest('/quant/decision/backtest/segmented', param),
+  portfolioBacktest: (param) => postRequest('/quant/decision/backtest/portfolio', param),
+  portfolioBacktestHistory: (limit = 20) => getRequest('/quant/decision/backtest/portfolio/history', { limit }),
+  portfolioBacktestDetail: (runId) => getRequest(`/quant/decision/backtest/portfolio/${runId}`),
+  rollingBacktest: (param) => postRequest('/quant/decision/backtest/rolling', param),
+  rollingBacktestHistory: (limit = 20) => getRequest('/quant/decision/backtest/rolling/history', { limit }),
+  rollingBacktestDetail: (runId) => getRequest(`/quant/decision/backtest/rolling/${runId}`),
+  paperOverview: () => getRequest('/quant/decision/paper/overview'),
+  savePaperAccount: (param) => postRequest('/quant/decision/paper/account/save', param),
+  generatePaperPlans: (param) => postRequest('/quant/decision/paper/plan/generate', param),
+  matchPaperPlans: (param) => postRequest('/quant/decision/paper/match', param),
+  cancelPaperPlan: (planId) => getRequest(`/quant/decision/paper/plan/cancel/${planId}`),
+  addPaperCashAdjustment: (param) => postRequest('/quant/decision/paper/cash-adjustment', param),
+  reversePaperLedger: (ledgerId) => getRequest(`/quant/decision/paper/ledger/reverse/${ledgerId}`),
+  exportPaperTrading: () => getDownload('/quant/decision/paper/export'),
 };

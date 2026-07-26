@@ -5,15 +5,23 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.KlineQueryForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.SecurityQueryForm;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncDetailEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncTaskEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineBatchSyncStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituStockDataVO;
+import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituDataService;
 import net.lab1024.sa.admin.module.business.quant.market.job.QuantDailyKlineSyncJob;
 import net.lab1024.sa.base.common.domain.PageResult;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -31,6 +39,10 @@ public class QuantMarketController {
     private QuantMarketService marketService;
     @Resource
     private QuantDailyKlineSyncJob quantDailyKlineSyncJob;
+    @Resource
+    private QuantDataQualityService quantDataQualityService;
+    @Resource
+    private QuantZhituDataService quantZhituDataService;
 
     @PostMapping("/query")
     @Operation(summary = "分页查询标的", description = "按代码、名称、证券类型和市场查询本地A股及ETF主数据。")
@@ -57,20 +69,30 @@ public class QuantMarketController {
     @Operation(summary = "启动全部标的日K同步", description = "后台同步全部上市A股和ETF最近5根前复权日K。")
     @SaCheckPermission("quant:security:sync")
     public ResponseDTO<String> startBatchKlineSync() {
-        if (!quantDailyKlineSyncJob.startAsync(5)) {
+        if (!quantDailyKlineSyncJob.startAsync(QuantKlineSyncConstants.INCREMENTAL_COUNT)) {
             return ResponseDTO.userErrorParam("日K批量同步正在执行中，请勿重复启动");
         }
         return ResponseDTO.okMsg("已启动全部标的日K后台同步");
     }
 
     @GetMapping("/syncKlines/batch/start/full")
-    @Operation(summary = "启动全部标的完整日K同步", description = "后台同步全部上市A股和ETF最近500根前复权日K，用于首次初始化和历史回测。")
+    @Operation(summary = "启动全部标的完整日K同步", description = "后台同步全部上市A股和ETF最近1500根前复权日K，用于多年度历史回测。")
     @SaCheckPermission("quant:security:sync")
     public ResponseDTO<String> startFullBatchKlineSync() {
-        if (!quantDailyKlineSyncJob.startAsync(500)) {
+        if (!quantDailyKlineSyncJob.startAsync(QuantKlineSyncConstants.FULL_HISTORY_COUNT)) {
             return ResponseDTO.userErrorParam("日K批量同步正在执行中，请等待当前任务完成");
         }
         return ResponseDTO.okMsg("已启动全部标的完整日K后台同步");
+    }
+
+    @GetMapping("/syncKlines/batch/start/retry")
+    @Operation(summary = "重试同步失败或质量不完整标的", description = "只请求未检查、同步失败或质量不合格的标的，已完整标的自动跳过。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> startRetryKlineSync() {
+        if (!quantDailyKlineSyncJob.startRetryAsync()) {
+            return ResponseDTO.userErrorParam("日K批量同步正在执行中，请等待当前任务完成");
+        }
+        return ResponseDTO.okMsg("已启动失败/不完整标的重试");
     }
 
     @GetMapping("/syncKlines/batch/status")
@@ -80,10 +102,59 @@ public class QuantMarketController {
         return ResponseDTO.ok(quantDailyKlineSyncJob.getStatus());
     }
 
+    @GetMapping("/syncKlines/tasks")
+    @Operation(summary = "查询日K同步任务历史")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<List<QuantKlineSyncTaskEntity>> syncTasks(@RequestParam(defaultValue = "20") int limit) {
+        return ResponseDTO.ok(quantDailyKlineSyncJob.listTasks(limit));
+    }
+
+    @GetMapping("/syncKlines/tasks/{taskId}/details")
+    @Operation(summary = "查询日K同步任务标的明细")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<List<QuantKlineSyncDetailEntity>> syncTaskDetails(@PathVariable Long taskId) {
+        return ResponseDTO.ok(quantDailyKlineSyncJob.listDetails(taskId));
+    }
+
+    @GetMapping("/quality/check")
+    @Operation(summary = "检查全部标的日K数据质量", description = "依据本地交易日历检查历史深度、最新日期、中间缺口、重复日和OHLC/成交量异常。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> checkDataQuality() {
+        return ResponseDTO.okMsg(quantDataQualityService.checkAll());
+    }
+
     @PostMapping("/klines")
     @Operation(summary = "查询日K及均线", description = "查询本地日K并计算MA5、MA10、MA20、MA26和MA60；需要时可先同步远端数据。")
     @SaCheckPermission("quant:security:query")
     public ResponseDTO<List<KlineVO>> klines(@RequestBody @Valid KlineQueryForm form) {
         return marketService.getKlines(form);
+    }
+
+    @GetMapping("/zhitu/{securityId}")
+    @Operation(summary = "查询知兔补充数据", description = "读取已缓存的实时行情、盘中日K、公司详情、财务指标和历史涨跌停价格，不消耗远端额度。")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<ZhituStockDataVO> zhituData(@PathVariable Long securityId) {
+        return quantZhituDataService.getStockData(securityId, false);
+    }
+
+    @PostMapping("/zhitu/{securityId}/refresh")
+    @Operation(summary = "刷新知兔补充数据", description = "按需调用实时行情、盘中日K、公司详情、财务指标和历史涨跌停五个接口，并持久化缓存。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<ZhituStockDataVO> refreshZhituData(@PathVariable Long securityId) {
+        return quantZhituDataService.getStockData(securityId, true);
+    }
+
+    @PostMapping("/zhitu/{securityId}/intradayDailyK/refresh")
+    @Operation(summary = "刷新知兔盘中日K", description = "只请求一次最新日线接口并更新60秒缓存；未收盘K线不写入正式日K表。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<ZhituStockDataVO> refreshIntradayDailyK(@PathVariable Long securityId) {
+        return quantZhituDataService.refreshIntradayDailyK(securityId);
+    }
+
+    @PostMapping("/zhitu/syncSecurities")
+    @Operation(summary = "从知兔同步沪深A股清单", description = "一次请求补充或校验沪深A股代码和名称，不替换ETF数据源。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> syncZhituSecurities() {
+        return quantZhituDataService.syncStockList();
     }
 }

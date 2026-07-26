@@ -9,5 +9,6 @@ public class PortfolioSettingVO {
     private BigDecimal totalCapital;
     private BigDecimal maxTotalPositionPct;
     private BigDecimal maxSinglePositionPct;
+    private BigDecimal riskBudgetPct;
     private String riskProfile;
 }

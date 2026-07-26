@@ -21,7 +21,7 @@
 
     <a-alert class="research-alert" type="info" show-icon message="决策来自规则化量价模型，仅用于研究；系统不连接券商，也不会自动下单。" />
 
-    <a-tabs v-model:activeKey="activeTab" class="decision-tabs">
+    <a-tabs v-model:activeKey="activeTab" class="decision-tabs" @change="handleTabChange">
       <a-tab-pane key="positions" tab="现有持仓">
         <a-table row-key="positionId" :loading="overviewLoading" :columns="positionColumns" :data-source="overview.positions" :scroll="{ x: 1380 }">
           <template #bodyCell="{ column, record }">
@@ -108,7 +108,7 @@
 
             <div class="factor-section">
               <h3>因子评分</h3>
-              <a-alert class="factor-help" type="info" show-icon message="五项因子权重可在“量化系统 → 因子配置”中维护，修改后同时用于候选池、个股分析和历史回测。" />
+              <a-alert class="factor-help" type="info" show-icon message="六项因子权重可在“量化系统 → 因子配置”中维护；基本面只读取信号日之前已披露财报，修改后同时用于候选池、个股分析和历史回测。" />
               <div class="factor-list">
                 <div v-for="factor in decision.factors" :key="factor.factorCode" class="factor-row">
                   <div><strong>{{ factor.factorName }}</strong><span>{{ factor.status }} · {{ factor.description }}</span></div>
@@ -127,19 +127,32 @@
       </a-tab-pane>
 
       <a-tab-pane key="backtest" tab="历史回测">
-        <a-segmented v-model:value="backtestMode" class="backtest-mode" :options="[{ label: '单股回测', value: 'single' }, { label: '批量回测', value: 'batch' }, { label: '分段验证', value: 'segmented' }]" />
+        <a-segmented v-model:value="backtestMode" class="backtest-mode" :options="[{ label: '单股回测', value: 'single' }, { label: '批量回测', value: 'batch' }, { label: '分段验证', value: 'segmented' }, { label: '组合回测', value: 'portfolio' }, { label: '滚动验证', value: 'rolling' }]" />
         <div class="backtest-toolbar">
           <a-button v-if="backtestMode === 'single'" @click="openSecuritySearch('analysis')"><SearchOutlined />{{ selectedSecurity ? `${selectedSecurity.securityName} ${selectedSecurity.symbol}` : '选择回测标的' }}</a-button>
-          <a-select v-else v-model:value="batchBacktestForm.securityType" style="width: 130px" :options="batchTypeOptions" />
+          <a-select v-else-if="!isPortfolioMode || portfolioBacktestForm.poolType === 'MARKET'" v-model:value="batchBacktestForm.securityType" style="width: 130px" :options="batchTypeOptions" />
+          <a-segmented v-if="isPortfolioMode" v-model:value="portfolioBacktestForm.poolType" :options="[{ label: '市场范围', value: 'MARKET' }, { label: '自选分组', value: 'WATCHLIST' }]" />
+          <a-select v-if="isPortfolioMode && portfolioBacktestForm.poolType === 'WATCHLIST'" v-model:value="portfolioBacktestForm.watchlistGroupId" placeholder="选择自选分组" style="width: 180px" :options="watchlistGroupOptions" />
           <a-select v-if="backtestMode !== 'single'" v-model:value="batchBacktestForm.strategyVersionId" allow-clear placeholder="当前配置" style="width: 180px" :options="strategyVersionOptions" />
           <a-range-picker v-if="backtestMode !== 'segmented'" v-model:value="backtestRange" />
           <template v-else><span class="range-label">调参区</span><a-range-picker v-model:value="tuningRange" /><span class="range-label">样本外</span><a-range-picker v-model:value="validationRange" /></template>
           <a-input-number v-model:value="backtestForm.initialCapital" :min="1000" :step="10000" addon-before="初始资金" />
           <a-input-number v-if="backtestMode !== 'single'" v-model:value="batchBacktestForm.limit" :min="1" :max="200" addon-before="最多标的" />
-          <a-button @click="openBacktestCostSetting"><SettingOutlined />交易成本设置</a-button>
-          <a-button type="primary" :disabled="backtestMode === 'single' && !selectedSecurity" :loading="backtestLoading" @click="runBacktest"><PlayCircleOutlined />{{ backtestMode === 'single' ? '执行回测' : backtestMode === 'batch' ? '批量回测' : '开始分段验证' }}</a-button>
+          <a-input-number v-if="isPortfolioMode" v-model:value="portfolioBacktestForm.maxPositions" :min="1" :max="50" addon-before="最多持仓" />
+          <a-select v-if="isPortfolioMode" v-model:value="portfolioBacktestForm.benchmarkCode" style="width: 150px" :options="benchmarkOptions" />
+          <a-button @click="openBacktestCostSetting"><SettingOutlined />成交与风险设置</a-button>
+          <a-button v-if="backtestMode === 'portfolio'" @click="openPortfolioHistory"><HistoryOutlined />回测记录</a-button>
+          <a-button v-if="backtestMode === 'rolling'" @click="openRollingHistory"><HistoryOutlined />滚动记录</a-button>
+          <a-button type="primary" :disabled="backtestMode === 'single' && !selectedSecurity" :loading="backtestLoading" @click="runBacktest"><PlayCircleOutlined />{{ backtestButtonText }}</a-button>
         </div>
-        <a-alert type="info" show-icon :message="`回测使用前一交易日评分、下一交易日开盘成交；当前佣金 ${ratePct(backtestForm.commissionRate)}、股票卖出印花税 ${ratePct(backtestForm.stampDutyRate)}、单边滑点 ${ratePct(backtestForm.slippageRate)}。`" />
+        <div v-if="backtestMode === 'rolling'" class="rolling-parameters">
+          <a-input-number v-model:value="rollingBacktestForm.trainingMonths" :min="3" :max="60" addon-before="训练月数" />
+          <a-input-number v-model:value="rollingBacktestForm.validationMonths" :min="1" :max="24" addon-before="验证月数" />
+          <a-input-number v-model:value="rollingBacktestForm.stepMonths" :min="1" :max="24" addon-before="滚动步长" />
+          <a-input-number v-model:value="rollingBacktestForm.maxWindows" :min="3" :max="12" addon-before="最大窗口" />
+          <a-input-number v-model:value="rollingBacktestForm.sensitivityScoreStep" :min="1" :max="10" addon-before="阈值扰动" addon-after="分" />
+        </div>
+        <a-alert type="info" show-icon :message="backtestHelpText" />
 
         <a-empty v-if="backtestMode === 'single' && !backtestResult" description="设置标的和日期后执行回测" />
         <template v-else-if="backtestMode === 'single'">
@@ -150,19 +163,37 @@
             <div><span>最大回撤</span><strong class="price-down">{{ formatPct(backtestResult.maxDrawdownPct) }}</strong></div>
             <div><span>胜率</span><strong>{{ formatPct(backtestResult.winRatePct) }}</strong></div>
             <div><span>交易次数</span><strong>{{ backtestResult.tradeCount }}</strong></div>
+            <div><span>盈亏比 / 利润因子</span><strong>{{ metricNumber(backtestResult.payoffRatio) }} / {{ metricNumber(backtestResult.profitFactor) }}</strong></div>
+            <div><span>夏普 / 卡玛</span><strong>{{ metricNumber(backtestResult.sharpeRatio) }} / {{ metricNumber(backtestResult.calmarRatio) }}</strong></div>
+            <div><span>平均持有天数</span><strong>{{ metricNumber(backtestResult.averageHoldingDays) }}</strong></div>
+            <div><span>费用合计</span><strong>{{ formatMoney(backtestResult.totalFee) }}</strong></div>
+            <div><span>最大连续亏损</span><strong>{{ backtestResult.consecutiveLossCount }} 次</strong></div>
+            <div><span>失败成交</span><strong>{{ backtestResult.failedOrderCount }} 次</strong></div>
           </section>
           <div ref="equityChartRef" class="equity-chart"></div>
           <h3 class="trade-title">交易记录</h3>
           <a-table size="small" row-key="buyDate" :columns="tradeColumns" :data-source="backtestResult.trades" :pagination="{ pageSize: 10 }">
             <template #bodyCell="{ column, record }">
               <template v-if="['buyPrice', 'sellPrice'].includes(column.dataIndex)">{{ formatPrice(record[column.dataIndex]) }}</template>
+              <template v-else-if="['totalFee', 'plannedRiskAmount'].includes(column.dataIndex)">{{ formatMoney(record[column.dataIndex]) }}</template>
               <template v-else-if="column.dataIndex === 'profitAmount'"><span :class="profitClass(record.profitAmount)">{{ signedMoney(record.profitAmount) }}</span></template>
               <template v-else-if="column.dataIndex === 'returnPct'"><span :class="profitClass(record.returnPct)">{{ signedPct(record.returnPct) }}</span></template>
+            </template>
+          </a-table>
+          <h3 class="trade-title">委托与失败原因</h3>
+          <a-table size="small" :row-key="(record, index) => `${record.orderDate}-${record.side}-${index}`" :columns="orderColumns" :data-source="backtestResult.orders" :pagination="{ pageSize: 10 }">
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.dataIndex === 'status'"><a-tag :color="record.status === 'FILLED' ? 'green' : 'orange'">{{ record.status === 'FILLED' ? '已成交' : '未成交' }}</a-tag></template>
+              <template v-else-if="column.dataIndex === 'side'">{{ record.side === 'BUY' ? '买入' : '卖出' }}</template>
+              <template v-else-if="column.dataIndex === 'fillPrice'">{{ formatPrice(record.fillPrice) }}</template>
+              <template v-else-if="column.dataIndex === 'fee'">{{ formatMoney(record.fee) }}</template>
             </template>
           </a-table>
         </template>
         <a-empty v-else-if="backtestMode === 'batch' && !batchBacktestResult" description="选择标的范围和日期后执行批量回测" />
         <template v-else-if="backtestMode === 'batch'">
+          <a-alert v-if="batchBacktestResult.dataQualitySkippedCount" class="qualification-alert" type="warning" show-icon
+            message="部分标的因数据质量未达标被跳过" :description="batchBacktestResult.dataQualityNote" />
           <section class="backtest-summary batch-summary">
             <div><span>成功 / 尝试</span><strong>{{ batchBacktestResult.successCount }} / {{ batchBacktestResult.testedCount }}</strong></div>
             <div><span>平均策略收益</span><strong :class="profitClass(batchBacktestResult.averageStrategyReturnPct)">{{ signedPct(batchBacktestResult.averageStrategyReturnPct) }}</strong></div>
@@ -217,8 +248,8 @@
             </template>
           </a-table>
         </template>
-        <a-empty v-else-if="!segmentedBacktestResult" description="设置调参区和之后的样本外区间进行验证" />
-        <template v-else>
+        <a-empty v-else-if="backtestMode === 'segmented' && !segmentedBacktestResult" description="设置调参区和之后的样本外区间进行验证" />
+        <template v-else-if="backtestMode === 'segmented'">
           <a-alert class="qualification-alert" :type="segmentedBacktestResult.conclusion === 'STABLE' ? 'success' : 'warning'" show-icon :message="segmentedBacktestResult.conclusionLabel" :description="segmentedBacktestResult.description" />
           <a-table size="small" :pagination="false" row-key="stage" :columns="segmentedColumns" :data-source="segmentedRows">
             <template #bodyCell="{ column, record }">
@@ -230,6 +261,164 @@
             <section><h3>调参区说明</h3><div v-for="item in segmentedBacktestResult.tuningResult.qualificationNotes" :key="item">{{ item }}</div></section>
             <section><h3>样本外说明</h3><div v-for="item in segmentedBacktestResult.validationResult.qualificationNotes" :key="item">{{ item }}</div></section>
           </div>
+        </template>
+        <a-empty v-else-if="backtestMode === 'rolling' && !rollingBacktestResult" description="设置总体区间和至少三个完整窗口后执行滚动验证" />
+        <template v-else-if="backtestMode === 'rolling'">
+          <a-alert class="qualification-alert" :type="rollingConclusionType" show-icon :message="rollingBacktestResult.conclusionLabel" :description="rollingBacktestResult.description" />
+          <section class="backtest-summary rolling-summary">
+            <div><span>达标 / 全部窗口</span><strong>{{ rollingBacktestResult.qualifiedWindowCount }} / {{ rollingBacktestResult.windowCount }}</strong></div>
+            <div><span>平均验证收益</span><strong :class="profitClass(rollingBacktestResult.averageValidationReturnPct)">{{ signedPct(rollingBacktestResult.averageValidationReturnPct) }}</strong></div>
+            <div><span>平均超额收益</span><strong :class="profitClass(rollingBacktestResult.averageExcessReturnPct)">{{ signedPct(rollingBacktestResult.averageExcessReturnPct) }}</strong></div>
+            <div><span>平均最大回撤</span><strong class="price-down">{{ formatPct(rollingBacktestResult.averageMaxDrawdownPct) }}</strong></div>
+            <div><span>敏感性风险</span><strong>{{ rollingBacktestResult.sensitivityRisk ? '存在' : '未发现' }}</strong></div>
+            <div><span>数据截止日</span><strong>{{ rollingBacktestResult.dataCutoffDate || '--' }}</strong></div>
+          </section>
+          <div class="portfolio-meta">{{ rollingBacktestResult.poolDescription }} · {{ rollingBacktestResult.securityCount }}只 · {{ rollingBacktestResult.strategyVersionName }} · 运行编号 {{ rollingBacktestResult.runId }}</div>
+          <a-alert class="qualification-alert" type="warning" show-icon :message="rollingBacktestResult.survivorBiasNote" />
+          <h3 class="trade-title">滚动窗口</h3>
+          <a-table size="small" row-key="sequenceNo" :columns="rollingWindowColumns" :data-source="rollingBacktestResult.windows" :pagination="{ pageSize: 10 }" :scroll="{ x: 1580 }">
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.dataIndex === 'trainingRange'">{{ record.trainingStartDate }} 至 {{ record.trainingEndDate }}</template>
+              <template v-else-if="column.dataIndex === 'validationRange'">{{ record.validationStartDate }} 至 {{ record.validationEndDate }}</template>
+              <template v-else-if="['trainingReturnPct','validationReturnPct','benchmarkReturnPct','excessReturnPct'].includes(column.dataIndex)"><span :class="profitClass(record[column.dataIndex])">{{ signedPct(record[column.dataIndex]) }}</span></template>
+              <template v-else-if="column.dataIndex === 'maxDrawdownPct'">{{ formatPct(record.maxDrawdownPct) }}</template>
+              <template v-else-if="column.dataIndex === 'sharpeRatio'">{{ metricNumber(record.sharpeRatio) }}</template>
+              <template v-else-if="column.dataIndex === 'qualified'"><a-tooltip :title="(record.qualificationNotes || []).join('；')"><a-tag :color="record.qualified ? 'green' : 'orange'">{{ record.qualified ? '达标' : '未达标' }}</a-tag></a-tooltip></template>
+            </template>
+          </a-table>
+          <h3 class="trade-title rolling-sensitivity-title">买入阈值敏感性</h3>
+          <a-table size="small" row-key="scenarioCode" :columns="rollingSensitivityColumns" :data-source="rollingBacktestResult.sensitivities" :pagination="false">
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.dataIndex === 'averageReturnPct'"><span :class="profitClass(record.averageReturnPct)">{{ signedPct(record.averageReturnPct) }}</span></template>
+              <template v-else-if="column.dataIndex === 'averageMaxDrawdownPct'">{{ formatPct(record.averageMaxDrawdownPct) }}</template>
+              <template v-else-if="column.dataIndex === 'sensitiveFlag'"><a-tag :color="record.sensitiveFlag ? 'orange' : 'green'">{{ record.sensitiveFlag ? '敏感' : '稳定' }}</a-tag></template>
+            </template>
+          </a-table>
+        </template>
+        <a-empty v-else-if="backtestMode === 'portfolio' && !portfolioBacktestResult" description="设置共享账户、股票池和真实市场基准后执行组合回测" />
+        <template v-else-if="backtestMode === 'portfolio'">
+          <a-alert class="qualification-alert" :type="portfolioBacktestResult.benchmarkStatus === 'AVAILABLE' ? 'info' : 'warning'" show-icon
+            :message="portfolioBacktestResult.benchmarkStatus === 'AVAILABLE' ? `已使用真实${portfolioBacktestResult.benchmarkName}日线` : '市场基准缺失'" :description="portfolioBacktestResult.benchmarkNote" />
+          <section class="backtest-summary portfolio-summary">
+            <div><span>组合收益</span><strong :class="profitClass(portfolioBacktestResult.totalReturnPct)">{{ signedPct(portfolioBacktestResult.totalReturnPct) }}</strong></div>
+            <div><span>基准收益</span><strong :class="profitClass(portfolioBacktestResult.benchmarkReturnPct)">{{ signedPct(portfolioBacktestResult.benchmarkReturnPct) }}</strong></div>
+            <div><span>超额收益</span><strong :class="profitClass(portfolioBacktestResult.excessReturnPct)">{{ signedPct(portfolioBacktestResult.excessReturnPct) }}</strong></div>
+            <div><span>最大回撤</span><strong class="price-down">{{ formatPct(portfolioBacktestResult.maxDrawdownPct) }}</strong></div>
+            <div><span>夏普 / 卡玛</span><strong>{{ metricNumber(portfolioBacktestResult.sharpeRatio) }} / {{ metricNumber(portfolioBacktestResult.calmarRatio) }}</strong></div>
+            <div><span>换手率</span><strong>{{ formatPct(portfolioBacktestResult.turnoverRatePct) }}</strong></div>
+            <div><span>最终现金</span><strong>{{ formatMoney(portfolioBacktestResult.finalCash) }}</strong></div>
+            <div><span>费用 / 失败</span><strong>{{ formatMoney(portfolioBacktestResult.totalFee) }} / {{ portfolioBacktestResult.failedOrderCount }}次</strong></div>
+          </section>
+          <div class="portfolio-meta">{{ portfolioBacktestResult.poolDescription }} · {{ portfolioBacktestResult.securityCount }}只 · {{ portfolioBacktestResult.strategyVersionName }} · 运行编号 {{ portfolioBacktestResult.runId }}</div>
+          <div ref="portfolioChartRef" class="equity-chart"></div>
+          <a-tabs class="portfolio-detail-tabs">
+            <a-tab-pane key="account" tab="每日账户">
+              <a-table size="small" row-key="tradeDate" :columns="portfolioPointColumns" :data-source="portfolioBacktestResult.equityCurve" :pagination="{ pageSize: 15 }">
+                <template #bodyCell="{ column, record }"><template v-if="['cash','marketValue','totalEquity','benchmarkEquity'].includes(column.dataIndex)">{{ formatMoney(record[column.dataIndex]) }}</template><template v-else-if="column.dataIndex === 'positionPct'">{{ formatPct(record.positionPct) }}</template></template>
+              </a-table>
+            </a-tab-pane>
+            <a-tab-pane key="orders" tab="订单与成交">
+              <a-table size="small" row-key="orderKey" :columns="portfolioOrderColumns" :data-source="portfolioOrders" :pagination="{ pageSize: 15 }" :scroll="{ x: 1250 }">
+                <template #bodyCell="{ column, record }">
+                  <template v-if="column.dataIndex === 'security'"><div class="security-cell"><strong>{{ record.securityName }}</strong><span>{{ record.symbol }}</span></div></template>
+                  <template v-else-if="column.dataIndex === 'side'">{{ record.side === 'BUY' ? '买入' : '卖出' }}</template>
+                  <template v-else-if="column.dataIndex === 'status'"><a-tag :color="record.status === 'FILLED' ? 'green' : 'orange'">{{ record.status === 'FILLED' ? '已成交' : '未成交' }}</a-tag></template>
+                  <template v-else-if="column.dataIndex === 'fillPrice'">{{ formatPrice(record.fillPrice) }}</template>
+                  <template v-else-if="['amount','fee'].includes(column.dataIndex)">{{ formatMoney(record[column.dataIndex]) }}</template>
+                </template>
+              </a-table>
+            </a-tab-pane>
+            <a-tab-pane key="holdings" tab="每日持仓">
+              <a-table size="small" row-key="holdingKey" :columns="portfolioHoldingColumns" :data-source="portfolioHoldings" :pagination="{ pageSize: 15 }" :scroll="{ x: 1050 }">
+                <template #bodyCell="{ column, record }">
+                  <template v-if="column.dataIndex === 'security'"><div class="security-cell"><strong>{{ record.securityName }}</strong><span>{{ record.symbol }}</span></div></template>
+                  <template v-else-if="['averageCost','closePrice'].includes(column.dataIndex)">{{ formatPrice(record[column.dataIndex]) }}</template>
+                  <template v-else-if="['marketValue','unrealizedProfit'].includes(column.dataIndex)"><span :class="column.dataIndex === 'unrealizedProfit' ? profitClass(record[column.dataIndex]) : ''">{{ formatMoney(record[column.dataIndex]) }}</span></template>
+                  <template v-else-if="column.dataIndex === 'positionPct'">{{ formatPct(record.positionPct) }}</template>
+                </template>
+              </a-table>
+              <a-alert type="info" show-icon :message="portfolioBacktestResult.industryConcentrationStatus" />
+            </a-tab-pane>
+          </a-tabs>
+        </template>
+      </a-tab-pane>
+
+      <a-tab-pane key="paper" tab="模拟盘">
+        <div class="paper-toolbar">
+          <a-button type="primary" @click="openPaperAccount"><PlusOutlined />{{ paperOverview.account ? '查看开户参数' : '创建模拟账户' }}</a-button>
+          <a-button :disabled="!paperOverview.account" :loading="paperPlanLoading" @click="generatePaperPlans"><ThunderboltOutlined />生成次日计划</a-button>
+          <a-date-picker v-model:value="paperMatchDate" placeholder="撮合交易日（可选）" />
+          <a-button :disabled="!paperOverview.account" :loading="paperMatchLoading" @click="matchPaperPlans"><PlayCircleOutlined />执行日线撮合</a-button>
+          <a-button :disabled="!paperOverview.account" @click="openPaperCash"><PlusOutlined />记录分红/流水</a-button>
+          <a-tooltip title="刷新模拟账户"><a-button :loading="paperLoading" @click="loadPaperOverview"><ReloadOutlined /></a-button></a-tooltip>
+          <a-button :disabled="!paperOverview.account" @click="quantDecisionApi.exportPaperTrading()"><DownloadOutlined />导出台账</a-button>
+        </div>
+        <a-alert class="qualification-alert" type="info" show-icon message="模拟盘只使用本地日K执行向前验证，不连接券商。生成计划不会立即成交，必须等信号日之后的交易日日K可用再执行撮合。" />
+        <a-empty v-if="!paperOverview.account" description="尚未创建模拟账户，开户后才能生成不可变的次日计划">
+          <a-button type="primary" @click="openPaperAccount">创建模拟账户</a-button>
+        </a-empty>
+        <template v-else>
+          <section class="account-summary paper-summary">
+            <div class="summary-item"><span>账户权益</span><strong>{{ formatMoney(paperOverview.account.totalEquity) }}</strong></div>
+            <div class="summary-item"><span>可用 / 冻结</span><strong>{{ formatMoney(paperOverview.account.availableCash) }}</strong><small>冻结 {{ formatMoney(paperOverview.account.frozenCash) }}</small></div>
+            <div class="summary-item"><span>模拟收益</span><strong :class="profitClass(paperOverview.deviation?.paperReturnPct)">{{ signedPct(paperOverview.deviation?.paperReturnPct) }}</strong><small>回撤 {{ formatPct(paperOverview.deviation?.paperMaxDrawdownPct) }}</small></div>
+            <div class="summary-item"><span>成交率</span><strong>{{ formatPct(paperOverview.deviation?.fillRatePct) }}</strong><small>{{ paperOverview.deviation?.filledOrderCount || 0 }} / {{ paperOverview.deviation?.orderCount || 0 }} 笔</small></div>
+          </section>
+          <div class="portfolio-meta">{{ paperOverview.account.accountName }} · {{ paperOverview.account.strategyVersionName }} · {{ paperOverview.account.securityType }} · 最多持仓 {{ paperOverview.account.maxPositions }}只</div>
+          <a-tabs class="paper-detail-tabs" @change="handlePaperDetailTabChange">
+            <a-tab-pane key="paper-position" tab="当前持仓">
+              <a-table size="small" row-key="securityId" :columns="paperPositionColumns" :data-source="paperOverview.positions" :pagination="false" :scroll="{ x: 1050 }">
+                <template #bodyCell="{ column, record }">
+                  <template v-if="column.dataIndex === 'security'"><div class="security-cell"><strong>{{ record.securityName }}</strong><span>{{ record.symbol }}</span></div></template>
+                  <template v-else-if="['averageCost','latestPrice'].includes(column.dataIndex)">{{ formatPrice(record[column.dataIndex]) }}</template>
+                  <template v-else-if="['marketValue','unrealizedProfit'].includes(column.dataIndex)"><span :class="column.dataIndex === 'unrealizedProfit' ? profitClass(record.unrealizedProfit) : ''">{{ formatMoney(record[column.dataIndex]) }}</span></template>
+                  <template v-else-if="column.dataIndex === 'positionPct'">{{ formatPct(record.positionPct) }}</template>
+                </template>
+              </a-table>
+            </a-tab-pane>
+            <a-tab-pane key="paper-plan" tab="次日计划">
+              <a-table size="small" row-key="planId" :columns="paperPlanColumns" :data-source="paperOverview.plans" :pagination="{ pageSize: 15 }" :scroll="{ x: 1300 }">
+                <template #bodyCell="{ column, record }">
+                  <template v-if="column.dataIndex === 'security'"><div class="security-cell"><strong>{{ record.securityName }}</strong><span>{{ record.symbol }}</span></div></template>
+                  <template v-else-if="column.dataIndex === 'side'"><a-tag :color="record.side === 'BUY' ? 'red' : 'green'">{{ record.side === 'BUY' ? '买入' : '卖出' }}</a-tag></template>
+                  <template v-else-if="column.dataIndex === 'planStatus'"><a-tag :color="paperStatusColor(record.planStatus)">{{ paperStatusName(record.planStatus) }}</a-tag></template>
+                  <template v-else-if="column.dataIndex === 'reasonJson'">{{ paperReasonText(record.reasonJson) }}</template>
+                  <template v-else-if="['stopLoss','takeProfit'].includes(column.dataIndex)">{{ formatPrice(record[column.dataIndex]) }}</template>
+                  <template v-else-if="column.dataIndex === 'action' && record.planStatus === 'PENDING'"><a-button type="link" danger @click="cancelPaperPlan(record)">取消</a-button></template>
+                </template>
+              </a-table>
+            </a-tab-pane>
+            <a-tab-pane key="paper-order" tab="订单">
+              <a-table size="small" row-key="orderId" :columns="paperOrderColumns" :data-source="paperOverview.orders" :pagination="{ pageSize: 15 }" :scroll="{ x: 1100 }">
+                <template #bodyCell="{ column, record }"><template v-if="column.dataIndex === 'security'"><div class="security-cell"><strong>{{ record.securityName }}</strong><span>{{ record.symbol }}</span></div></template><template v-else-if="column.dataIndex === 'side'">{{ record.side === 'BUY' ? '买入' : '卖出' }}</template><template v-else-if="column.dataIndex === 'orderStatus'"><a-tag :color="paperStatusColor(record.orderStatus)">{{ paperStatusName(record.orderStatus) }}</a-tag></template></template>
+              </a-table>
+            </a-tab-pane>
+            <a-tab-pane key="paper-fill" tab="成交">
+              <a-table size="small" row-key="fillId" :columns="paperFillColumns" :data-source="paperOverview.fills" :pagination="{ pageSize: 15 }" :scroll="{ x: 1000 }">
+                <template #bodyCell="{ column, record }"><template v-if="column.dataIndex === 'security'"><div class="security-cell"><strong>{{ record.securityName }}</strong><span>{{ record.symbol }}</span></div></template><template v-else-if="column.dataIndex === 'side'">{{ record.side === 'BUY' ? '买入' : '卖出' }}</template><template v-else-if="column.dataIndex === 'fillPrice'">{{ formatPrice(record.fillPrice) }}</template><template v-else-if="['amount','fee','realizedProfit'].includes(column.dataIndex)"><span :class="column.dataIndex === 'realizedProfit' ? profitClass(record.realizedProfit) : ''">{{ formatMoney(record[column.dataIndex]) }}</span></template></template>
+              </a-table>
+            </a-tab-pane>
+            <a-tab-pane key="paper-ledger" tab="资金流水">
+              <a-table size="small" row-key="ledgerId" :columns="paperLedgerColumns" :data-source="paperOverview.ledger" :pagination="{ pageSize: 15 }">
+                <template #bodyCell="{ column, record }"><template v-if="['cashChange','cashBalance'].includes(column.dataIndex)"><span :class="column.dataIndex === 'cashChange' ? profitClass(record.cashChange) : ''">{{ signedMoney(record[column.dataIndex]) }}</span></template><template v-else-if="column.dataIndex === 'action' && ['DIVIDEND','ADJUSTMENT'].includes(record.businessType)"><a-button type="link" danger @click="reversePaperLedger(record)">冲正</a-button></template></template>
+              </a-table>
+            </a-tab-pane>
+            <a-tab-pane key="paper-nav" tab="每日净值">
+              <div ref="paperChartRef" class="equity-chart"></div>
+              <a-table size="small" row-key="tradeDate" :columns="paperNavColumns" :data-source="paperOverview.nav" :pagination="{ pageSize: 15 }"><template #bodyCell="{ column, record }"><template v-if="['availableCash','marketValue','totalEquity','realizedProfit','unrealizedProfit'].includes(column.dataIndex)">{{ formatMoney(record[column.dataIndex]) }}</template></template></a-table>
+            </a-tab-pane>
+            <a-tab-pane key="paper-deviation" tab="回测偏差">
+              <section class="backtest-summary paper-deviation-summary">
+                <div><span>模拟收益</span><strong :class="profitClass(paperOverview.deviation?.paperReturnPct)">{{ signedPct(paperOverview.deviation?.paperReturnPct) }}</strong></div>
+                <div><span>滚动平均收益</span><strong :class="profitClass(paperOverview.deviation?.rollingAverageReturnPct)">{{ signedPct(paperOverview.deviation?.rollingAverageReturnPct) }}</strong></div>
+                <div><span>模拟最大回撤</span><strong>{{ formatPct(paperOverview.deviation?.paperMaxDrawdownPct) }}</strong></div>
+                <div><span>滚动平均回撤</span><strong>{{ formatPct(paperOverview.deviation?.rollingAverageMaxDrawdownPct) }}</strong></div>
+                <div><span>已完成卖出</span><strong>{{ paperOverview.deviation?.completedSellCount || 0 }}笔</strong></div>
+                <div><span>配置滑点</span><strong>{{ formatPct(paperOverview.deviation?.configuredSlippagePct) }}</strong></div>
+              </section>
+              <a-alert type="info" show-icon :message="paperOverview.deviation?.comparisonNote" />
+            </a-tab-pane>
+          </a-tabs>
         </template>
       </a-tab-pane>
     </a-tabs>
@@ -256,22 +445,28 @@
         <a-form-item label="账户总资金" required><a-input-number v-model:value="settingForm.totalCapital" :min="1" :precision="2" style="width:100%" /></a-form-item>
         <a-form-item label="总仓位上限" required><a-input-number v-model:value="settingForm.maxTotalPositionPct" :min="1" :max="100" addon-after="%" style="width:100%" /></a-form-item>
         <a-form-item label="单只仓位上限" required><a-input-number v-model:value="settingForm.maxSinglePositionPct" :min="1" :max="100" addon-after="%" style="width:100%" /></a-form-item>
+        <a-form-item label="单笔风险预算" required><a-input-number v-model:value="settingForm.riskBudgetPct" :min="0.01" :max="20" :step="0.1" :precision="2" addon-after="%" style="width:100%" /><div class="setting-help">按入场价到止损价的预计最大损失约束建议数量。</div></a-form-item>
         <a-form-item label="风险偏好"><a-segmented v-model:value="settingForm.riskProfile" :options="riskOptions" block /><div class="setting-help">稳健=建议仓位×60%，均衡=×80%，进取=×100%；只影响建议仓位，不改变技术评分。</div></a-form-item>
       </a-form>
     </a-modal>
 
-    <a-modal v-model:open="backtestCostVisible" title="交易成本设置" @ok="saveBacktestCostSetting">
+    <a-modal v-model:open="backtestCostVisible" title="成交与风险设置" width="620px" @ok="saveBacktestCostSetting">
       <a-form :model="backtestCostForm" :label-col="{ span: 8 }">
+        <a-form-item label="总仓位上限"><a-input-number v-model:value="backtestCostForm.maxTotalPositionPct" :min="1" :max="100" addon-after="%" style="width:100%" /></a-form-item>
+        <a-form-item label="单只仓位上限"><a-input-number v-model:value="backtestCostForm.maxSinglePositionPct" :min="1" :max="100" addon-after="%" style="width:100%" /></a-form-item>
+        <a-form-item label="单笔风险预算"><a-input-number v-model:value="backtestCostForm.riskBudgetPct" :min="0.01" :max="20" :step="0.1" :precision="2" addon-after="%" style="width:100%" /></a-form-item>
         <a-form-item label="买卖佣金">
           <a-input-number v-model:value="backtestCostForm.commissionPct" :min="0" :max="2" :step="0.005" :precision="4" addon-after="%" style="width:100%" />
         </a-form-item>
+        <a-form-item label="单笔最低佣金"><a-input-number v-model:value="backtestCostForm.minimumCommission" :min="0" :max="100" :step="1" :precision="2" addon-after="元" style="width:100%" /></a-form-item>
         <a-form-item label="股票卖出印花税">
           <a-input-number v-model:value="backtestCostForm.stampDutyPct" :min="0" :max="2" :step="0.01" :precision="4" addon-after="%" style="width:100%" />
         </a-form-item>
+        <a-form-item label="股票过户费"><a-input-number v-model:value="backtestCostForm.transferFeePct" :min="0" :max="2" :step="0.0001" :precision="5" addon-after="%" style="width:100%" /></a-form-item>
         <a-form-item label="单边滑点">
           <a-input-number v-model:value="backtestCostForm.slippagePct" :min="0" :max="2" :step="0.01" :precision="4" addon-after="%" style="width:100%" />
         </a-form-item>
-        <a-alert type="info" show-icon message="佣金在买入和卖出时收取；印花税仅在股票卖出时收取，ETF不收；滑点会使买入价上浮、卖出价下调。" />
+        <a-alert type="info" show-icon message="买入数量同时受资金、风险预算、总/单只仓位和100股整数手约束；股票卖出另收印花税，ETF不收。" />
       </a-form>
       <template #footer>
         <a-button @click="restoreBacktestCostDefaults"><ReloadOutlined />恢复默认值</a-button>
@@ -293,6 +488,57 @@
       </div>
     </a-modal>
 
+    <a-modal v-model:open="portfolioHistoryVisible" title="组合回测记录" width="980px" :footer="null">
+      <a-table size="small" row-key="runId" :loading="portfolioHistoryLoading" :columns="portfolioHistoryColumns" :data-source="portfolioHistory" :pagination="{ pageSize: 10 }">
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.dataIndex === 'totalReturnPct'"><span :class="profitClass(record.totalReturnPct)">{{ signedPct(record.totalReturnPct) }}</span></template>
+          <template v-else-if="column.dataIndex === 'maxDrawdownPct'">{{ formatPct(record.maxDrawdownPct) }}</template>
+          <template v-else-if="column.dataIndex === 'action'"><a-button type="link" @click="loadPortfolioHistory(record)">查看结果</a-button></template>
+        </template>
+      </a-table>
+    </a-modal>
+
+    <a-modal v-model:open="rollingHistoryVisible" title="滚动验证记录" width="1120px" :footer="null">
+      <a-table size="small" row-key="runId" :loading="rollingHistoryLoading" :columns="rollingHistoryColumns" :data-source="rollingHistory" :pagination="{ pageSize: 10 }" :scroll="{ x: 1050 }">
+        <template #bodyCell="{ column, record }">
+          <template v-if="['averageValidationReturnPct','averageExcessReturnPct'].includes(column.dataIndex)"><span :class="profitClass(record[column.dataIndex])">{{ signedPct(record[column.dataIndex]) }}</span></template>
+          <template v-else-if="column.dataIndex === 'conclusionLabel'"><a-tag :color="record.conclusion === 'READY_FOR_PAPER' ? 'green' : record.conclusion === 'NEED_MORE_DATA' ? 'blue' : 'orange'">{{ record.conclusionLabel }}</a-tag></template>
+          <template v-else-if="column.dataIndex === 'action'"><a-button type="link" @click="loadRollingHistory(record)">查看结果</a-button></template>
+        </template>
+      </a-table>
+    </a-modal>
+
+    <a-modal v-model:open="paperAccountVisible" title="模拟账户参数" width="720px" :confirm-loading="paperAccountSaving" :ok-button-props="{ disabled: paperAccountLocked }" @ok="savePaperAccount">
+      <a-alert type="warning" show-icon message="账户产生计划、订单或持仓后，开户参数不能覆盖修改；策略与费用会保存为不可变快照。" />
+      <a-form :model="paperAccountForm" :label-col="{ span: 8 }" class="paper-account-form" :disabled="paperAccountLocked">
+        <a-row :gutter="16">
+          <a-col :span="12"><a-form-item label="账户名称" required><a-input v-model:value="paperAccountForm.accountName" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="策略版本"><a-select v-model:value="paperAccountForm.strategyVersionId" allow-clear placeholder="当前启用配置" :options="strategyVersionOptions" style="width:100%" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="候选范围"><a-select v-model:value="paperAccountForm.securityType" :options="batchTypeOptions" style="width:100%" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="候选数量"><a-input-number v-model:value="paperAccountForm.candidateLimit" :min="5" :max="100" style="width:100%" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="初始资金" required><a-input-number v-model:value="paperAccountForm.initialCash" :min="1000" :step="10000" style="width:100%" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="最多持仓"><a-input-number v-model:value="paperAccountForm.maxPositions" :min="1" :max="50" style="width:100%" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="总仓位上限"><a-input-number v-model:value="paperAccountForm.maxTotalPositionPct" :min="1" :max="100" addon-after="%" style="width:100%" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="单只仓位"><a-input-number v-model:value="paperAccountForm.maxSinglePositionPct" :min="1" :max="100" addon-after="%" style="width:100%" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="风险预算"><a-input-number v-model:value="paperAccountForm.riskBudgetPct" :min="0.01" :max="20" addon-after="%" style="width:100%" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="佣金"><a-input-number v-model:value="paperAccountForm.commissionPct" :min="0" :max="2" :precision="4" addon-after="%" style="width:100%" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="最低佣金"><a-input-number v-model:value="paperAccountForm.minimumCommission" :min="0" addon-after="元" style="width:100%" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="印花税"><a-input-number v-model:value="paperAccountForm.stampDutyPct" :min="0" :max="2" :precision="4" addon-after="%" style="width:100%" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="过户费"><a-input-number v-model:value="paperAccountForm.transferFeePct" :min="0" :max="2" :precision="5" addon-after="%" style="width:100%" /></a-form-item></a-col>
+          <a-col :span="12"><a-form-item label="滑点"><a-input-number v-model:value="paperAccountForm.slippagePct" :min="0" :max="2" :precision="4" addon-after="%" style="width:100%" /></a-form-item></a-col>
+        </a-row>
+      </a-form>
+    </a-modal>
+
+    <a-modal v-model:open="paperCashVisible" title="记录模拟分红或补充流水" :confirm-loading="paperCashSaving" @ok="savePaperCash">
+      <a-form :model="paperCashForm" :label-col="{ span: 7 }">
+        <a-form-item label="业务日期" required><a-date-picker v-model:value="paperCashForm.tradeDate" style="width:100%" /></a-form-item>
+        <a-form-item label="业务类型"><a-select v-model:value="paperCashForm.businessType" :options="[{ label: '现金分红', value: 'DIVIDEND' }, { label: '补充资金流水', value: 'ADJUSTMENT' }]" /></a-form-item>
+        <a-form-item label="金额" required><a-input-number v-model:value="paperCashForm.amount" :min="0.01" :precision="2" addon-after="元" style="width:100%" /></a-form-item>
+        <a-form-item label="说明" required><a-textarea v-model:value="paperCashForm.note" :rows="3" maxlength="500" /></a-form-item>
+      </a-form>
+    </a-modal>
+
     <a-modal v-model:open="securityVisible" title="选择股票、ETF或基金" :footer="null" width="760px">
       <a-input-search v-model:value="securityKeyword" placeholder="输入代码或名称" :loading="securityLoading" @search="searchSecurities" />
       <a-table class="security-table" size="small" row-key="securityId" :loading="securityLoading" :columns="securityColumns" :data-source="securityResults" :pagination="false">
@@ -308,7 +554,7 @@
   import dayjs from 'dayjs';
   import * as echarts from 'echarts';
   import { message, Modal } from 'ant-design-vue';
-  import { CheckCircleOutlined, ClockCircleOutlined, CopyOutlined, DeleteOutlined, EditOutlined, LineChartOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, ThunderboltOutlined, WarningOutlined } from '@ant-design/icons-vue';
+  import { CheckCircleOutlined, ClockCircleOutlined, CopyOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, HistoryOutlined, LineChartOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, ThunderboltOutlined, WarningOutlined } from '@ant-design/icons-vue';
   import { quantApi } from '/@/api/business/quant/quant-api';
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
   import QuantCandidatePool from './components/quant-candidate-pool.vue';
@@ -323,7 +569,7 @@
   const positionSecurity = reactive({});
   const settingVisible = ref(false);
   const settingSaving = ref(false);
-  const settingForm = reactive({ totalCapital: 100000, maxTotalPositionPct: 70, maxSinglePositionPct: 10, riskProfile: 'BALANCED' });
+  const settingForm = reactive({ totalCapital: 100000, maxTotalPositionPct: 70, maxSinglePositionPct: 10, riskBudgetPct: 1, riskProfile: 'BALANCED' });
   const securityVisible = ref(false);
   const securityLoading = ref(false);
   const securityKeyword = ref('');
@@ -338,6 +584,15 @@
   const backtestResult = ref(null);
   const batchBacktestResult = ref(null);
   const segmentedBacktestResult = ref(null);
+  const portfolioBacktestResult = ref(null);
+  const portfolioHistoryVisible = ref(false);
+  const portfolioHistoryLoading = ref(false);
+  const portfolioHistory = ref([]);
+  const rollingBacktestResult = ref(null);
+  const rollingHistoryVisible = ref(false);
+  const rollingHistoryLoading = ref(false);
+  const rollingHistory = ref([]);
+  const watchlistGroups = ref([]);
   const backtestRange = ref([]);
   const tuningRange = ref([]);
   const validationRange = ref([]);
@@ -345,12 +600,29 @@
   const suggestionVersionVisible = ref(false);
   const suggestionVersionSaving = ref(false);
   const suggestionVersionName = ref('');
-  const backtestForm = reactive({ initialCapital: 100000, commissionRate: 0.00025, stampDutyRate: 0.0005, slippageRate: 0.001 });
-  const backtestCostForm = reactive({ commissionPct: 0.025, stampDutyPct: 0.05, slippagePct: 0.1 });
+  const backtestForm = reactive({ initialCapital: 100000, maxTotalPositionPct: 70, maxSinglePositionPct: 10, riskBudgetPct: 1, commissionRate: 0.00025, minimumCommission: 5, stampDutyRate: 0.0005, transferFeeRate: 0.00001, slippageRate: 0.001 });
+  const backtestCostForm = reactive({ maxTotalPositionPct: 70, maxSinglePositionPct: 10, riskBudgetPct: 1, commissionPct: 0.025, minimumCommission: 5, stampDutyPct: 0.05, transferFeePct: 0.001, slippagePct: 0.1 });
   const batchBacktestForm = reactive({ securityType: 'ALL', strategyVersionId: undefined, limit: 100 });
+  const portfolioBacktestForm = reactive({ poolType: 'MARKET', watchlistGroupId: undefined, maxPositions: 10, benchmarkCode: '000300.SH' });
+  const rollingBacktestForm = reactive({ trainingMonths: 12, validationMonths: 3, stepMonths: 3, maxWindows: 6, sensitivityScoreStep: 2 });
   const strategyVersions = ref([]);
   const equityChartRef = ref();
+  const portfolioChartRef = ref();
+  const paperChartRef = ref();
+  const paperLoading = ref(false);
+  const paperPlanLoading = ref(false);
+  const paperMatchLoading = ref(false);
+  const paperAccountVisible = ref(false);
+  const paperAccountSaving = ref(false);
+  const paperCashVisible = ref(false);
+  const paperCashSaving = ref(false);
+  const paperMatchDate = ref();
+  const paperOverview = reactive({ account: null, positions: [], plans: [], orders: [], fills: [], ledger: [], nav: [], deviation: {} });
+  const paperAccountForm = reactive({ accountName: '衡策模拟账户', strategyVersionId: undefined, securityType: 'ALL', candidateLimit: 20, initialCash: 100000, maxTotalPositionPct: 70, maxSinglePositionPct: 10, riskBudgetPct: 1, maxPositions: 10, commissionPct: 0.025, minimumCommission: 5, stampDutyPct: 0.05, transferFeePct: 0.001, slippagePct: 0.1 });
+  const paperCashForm = reactive({ tradeDate: dayjs(), businessType: 'DIVIDEND', amount: undefined, note: '' });
   let equityChart;
+  let portfolioChart;
+  let paperChart;
 
   const riskOptions = [{ label: '稳健 60%', value: 'CONSERVATIVE' }, { label: '均衡 80%', value: 'BALANCED' }, { label: '进取 100%', value: 'AGGRESSIVE' }];
   const positionColumns = [
@@ -362,8 +634,10 @@
     { title: '首次买入', dataIndex: 'firstBuyDate', width: 120 }, { title: '操作', dataIndex: 'action', width: 170, fixed: 'right' },
   ];
   const securityColumns = [{ title: '代码', dataIndex: 'symbol', width: 150 }, { title: '名称', dataIndex: 'securityName' }, { title: '类型', dataIndex: 'securityType', width: 100 }, { title: '市场', dataIndex: 'market', width: 80 }, { title: '操作', dataIndex: 'action', width: 80 }];
-  const tradeColumns = [{ title: '买入日期', dataIndex: 'buyDate' }, { title: '买入价', dataIndex: 'buyPrice', align: 'right' }, { title: '卖出日期', dataIndex: 'sellDate' }, { title: '卖出价', dataIndex: 'sellPrice', align: 'right' }, { title: '数量', dataIndex: 'quantity', align: 'right' }, { title: '盈亏', dataIndex: 'profitAmount', align: 'right' }, { title: '收益率', dataIndex: 'returnPct', align: 'right' }, { title: '退出原因', dataIndex: 'exitReason' }];
+  const tradeColumns = [{ title: '买入日期', dataIndex: 'buyDate' }, { title: '买入价', dataIndex: 'buyPrice', align: 'right' }, { title: '卖出日期', dataIndex: 'sellDate' }, { title: '卖出价', dataIndex: 'sellPrice', align: 'right' }, { title: '数量', dataIndex: 'quantity', align: 'right' }, { title: '费用', dataIndex: 'totalFee', align: 'right' }, { title: '计划风险', dataIndex: 'plannedRiskAmount', align: 'right' }, { title: '持有天数', dataIndex: 'holdingDays', align: 'right' }, { title: '盈亏', dataIndex: 'profitAmount', align: 'right' }, { title: '收益率', dataIndex: 'returnPct', align: 'right' }, { title: '退出原因', dataIndex: 'exitReason', width: 220 }];
+  const orderColumns = [{ title: '信号日', dataIndex: 'signalDate' }, { title: '委托日', dataIndex: 'orderDate' }, { title: '方向', dataIndex: 'side' }, { title: '状态', dataIndex: 'status' }, { title: '申请数量', dataIndex: 'requestedQuantity', align: 'right' }, { title: '成交数量', dataIndex: 'filledQuantity', align: 'right' }, { title: '成交价', dataIndex: 'fillPrice', align: 'right' }, { title: '费用', dataIndex: 'fee', align: 'right' }, { title: '说明', dataIndex: 'reason', width: 260 }];
   const batchTypeOptions = [{ label: '全部', value: 'ALL' }, { label: 'A股', value: 'STOCK' }, { label: 'ETF', value: 'ETF' }];
+  const benchmarkOptions = [{ label: '沪深300', value: '000300.SH' }, { label: '中证500', value: '000905.SH' }];
   const batchBacktestColumns = [
     { title: '标的', dataIndex: 'security', width: 190, fixed: 'left' },
     { title: '策略收益', dataIndex: 'strategyReturnPct', width: 110, align: 'right', sorter: (a, b) => Number(a.strategyReturnPct) - Number(b.strategyReturnPct) },
@@ -375,6 +649,7 @@
     { title: '相对基准', dataIndex: 'outperform', width: 100 },
   ];
   const strategyVersionOptions = computed(() => strategyVersions.value.map((item) => ({ label: `${item.versionName}${item.activeFlag ? '（启用）' : ''}`, value: item.versionId })));
+  const paperAccountLocked = computed(() => Boolean(paperOverview.account && ((paperOverview.plans || []).length || (paperOverview.orders || []).length || (paperOverview.positions || []).length)));
   const segmentedColumns = [
     { title: '验证区间', dataIndex: 'stage', width: 120 }, { title: '平均收益', dataIndex: 'averageStrategyReturnPct', align: 'right' },
     { title: '收益中位数', dataIndex: 'medianStrategyReturnPct', align: 'right' }, { title: '平均超额收益', dataIndex: 'averageExcessReturnPct', align: 'right' },
@@ -385,7 +660,78 @@
     { stage: '调参区', ...segmentedBacktestResult.value.tuningResult },
     { stage: '样本外', ...segmentedBacktestResult.value.validationResult },
   ] : []);
-  const strategyConfigKeys = ['trendWeight', 'momentumWeight', 'volumeWeight', 'riskWeight', 'stabilityWeight', 'buyScore', 'holdScore', 'sellScore', 'reducePositionPct', 'atrStopMultiplier', 'atrTakeProfitMultiplier', 'maxHoldingDays', 'cooldownDays'];
+  const isPortfolioMode = computed(() => ['portfolio', 'rolling'].includes(backtestMode.value));
+  const backtestButtonText = computed(() => ({ single: '执行回测', batch: '批量回测', segmented: '开始分段验证', portfolio: '组合回测', rolling: '开始滚动验证' }[backtestMode.value]));
+  const backtestHelpText = computed(() => {
+    if (backtestMode.value === 'rolling') return '固定同一策略版本，按月份生成互不重叠的验证窗口，并仅对买入分数做上下邻域扰动；结论最多到“可进入模拟盘”。';
+    if (backtestMode.value === 'portfolio') return '组合回测使用一个共享账户，每日先卖后买；同日候选按评分降序和标的ID稳定排序，现金不会重复分配。';
+    return `前一交易日收盘信号、下一交易日成交；单只仓位 ${backtestForm.maxSinglePositionPct}%、风险预算 ${backtestForm.riskBudgetPct}%、佣金 ${ratePct(backtestForm.commissionRate)}（最低 ${formatMoney(backtestForm.minimumCommission)}）。`;
+  });
+  const rollingConclusionType = computed(() => rollingBacktestResult.value?.conclusion === 'READY_FOR_PAPER' ? 'success' : rollingBacktestResult.value?.conclusion === 'NEED_MORE_DATA' ? 'info' : 'warning');
+  const watchlistGroupOptions = computed(() => watchlistGroups.value.map((item) => ({ label: `${item.groupName}（${item.itemCount || 0}）`, value: item.groupId })));
+  const portfolioOrders = computed(() => (portfolioBacktestResult.value?.orders || []).map((item, index) => ({ ...item, orderKey: `${item.tradeDate}-${item.securityId}-${item.side}-${index}` })));
+  const portfolioHoldings = computed(() => (portfolioBacktestResult.value?.holdings || []).map((item, index) => ({ ...item, holdingKey: `${item.tradeDate}-${item.securityId}-${index}` })));
+  const portfolioPointColumns = [{ title: '日期', dataIndex: 'tradeDate' }, { title: '现金', dataIndex: 'cash', align: 'right' }, { title: '持仓市值', dataIndex: 'marketValue', align: 'right' }, { title: '总资产', dataIndex: 'totalEquity', align: 'right' }, { title: '仓位', dataIndex: 'positionPct', align: 'right' }, { title: '持仓数', dataIndex: 'positionCount', align: 'right' }, { title: '基准资产', dataIndex: 'benchmarkEquity', align: 'right' }];
+  const portfolioOrderColumns = [{ title: '信号日', dataIndex: 'signalDate', width: 110 }, { title: '交易日', dataIndex: 'tradeDate', width: 110 }, { title: '标的', dataIndex: 'security', width: 180 }, { title: '评分', dataIndex: 'score', width: 70, align: 'right' }, { title: '方向', dataIndex: 'side', width: 70 }, { title: '状态', dataIndex: 'status', width: 90 }, { title: '成交数量', dataIndex: 'filledQuantity', width: 100, align: 'right' }, { title: '成交价', dataIndex: 'fillPrice', width: 90, align: 'right' }, { title: '成交额', dataIndex: 'amount', width: 110, align: 'right' }, { title: '费用', dataIndex: 'fee', width: 90, align: 'right' }, { title: '原因', dataIndex: 'reason', width: 280 }];
+  const portfolioHoldingColumns = [{ title: '日期', dataIndex: 'tradeDate', width: 110 }, { title: '标的', dataIndex: 'security', width: 180 }, { title: '数量', dataIndex: 'quantity', width: 100, align: 'right' }, { title: '平均成本', dataIndex: 'averageCost', width: 100, align: 'right' }, { title: '收盘价', dataIndex: 'closePrice', width: 90, align: 'right' }, { title: '市值', dataIndex: 'marketValue', width: 120, align: 'right' }, { title: '浮动盈亏', dataIndex: 'unrealizedProfit', width: 120, align: 'right' }, { title: '账户占比', dataIndex: 'positionPct', width: 100, align: 'right' }];
+  const portfolioHistoryColumns = [{ title: '编号', dataIndex: 'runId', width: 80 }, { title: '股票池', dataIndex: 'poolDescription' }, { title: '区间', customRender: ({ record }) => `${record.startDate} 至 ${record.endDate}`, width: 210 }, { title: '收益', dataIndex: 'totalReturnPct', width: 100 }, { title: '最大回撤', dataIndex: 'maxDrawdownPct', width: 100 }, { title: '时间', dataIndex: 'createTime', width: 170 }, { title: '操作', dataIndex: 'action', width: 90 }];
+  const rollingWindowColumns = [
+    { title: '窗口', dataIndex: 'sequenceNo', width: 70, fixed: 'left' }, { title: '训练区', dataIndex: 'trainingRange', width: 220 }, { title: '验证区', dataIndex: 'validationRange', width: 220 },
+    { title: '训练收益', dataIndex: 'trainingReturnPct', width: 100, align: 'right' }, { title: '验证收益', dataIndex: 'validationReturnPct', width: 100, align: 'right' },
+    { title: '基准收益', dataIndex: 'benchmarkReturnPct', width: 100, align: 'right' }, { title: '超额收益', dataIndex: 'excessReturnPct', width: 100, align: 'right' },
+    { title: '最大回撤', dataIndex: 'maxDrawdownPct', width: 100, align: 'right' }, { title: '夏普', dataIndex: 'sharpeRatio', width: 80, align: 'right' },
+    { title: '卖出交易', dataIndex: 'tradeCount', width: 90, align: 'right' }, { title: '市场环境', dataIndex: 'marketRegimeLabel', width: 100 }, { title: '评价', dataIndex: 'qualified', width: 90, fixed: 'right' },
+  ];
+  const rollingSensitivityColumns = [
+    { title: '场景', dataIndex: 'scenarioLabel', width: 150 }, { title: '买入分数', dataIndex: 'buyScore', width: 100, align: 'right' },
+    { title: '平均验证收益', dataIndex: 'averageReturnPct', width: 130, align: 'right' }, { title: '平均最大回撤', dataIndex: 'averageMaxDrawdownPct', width: 130, align: 'right' },
+    { title: '盈利窗口', dataIndex: 'profitableWindowCount', width: 100, align: 'right' }, { title: '达标窗口', dataIndex: 'qualifiedWindowCount', width: 100, align: 'right' },
+    { title: '敏感性', dataIndex: 'sensitiveFlag', width: 90 }, { title: '说明', dataIndex: 'note' },
+  ];
+  const rollingHistoryColumns = [
+    { title: '编号', dataIndex: 'runId', width: 75, fixed: 'left' }, { title: '股票池', dataIndex: 'poolDescription', width: 180 },
+    { title: '总体区间', customRender: ({ record }) => `${record.startDate} 至 ${record.endDate}`, width: 210 }, { title: '达标窗口', customRender: ({ record }) => `${record.qualifiedWindowCount}/${record.windowCount}`, width: 100 },
+    { title: '平均收益', dataIndex: 'averageValidationReturnPct', width: 105 }, { title: '平均超额', dataIndex: 'averageExcessReturnPct', width: 105 },
+    { title: '结论', dataIndex: 'conclusionLabel', width: 130 }, { title: '时间', dataIndex: 'createTime', width: 170 }, { title: '操作', dataIndex: 'action', width: 90, fixed: 'right' },
+  ];
+  const paperPositionColumns = [
+    { title: '标的', dataIndex: 'security', width: 180, fixed: 'left' }, { title: '持仓数量', dataIndex: 'quantity', width: 110, align: 'right' },
+    { title: '可卖数量', dataIndex: 'availableQuantity', width: 110, align: 'right' }, { title: '平均成本', dataIndex: 'averageCost', width: 105, align: 'right' },
+    { title: '最新价', dataIndex: 'latestPrice', width: 95, align: 'right' }, { title: '持仓市值', dataIndex: 'marketValue', width: 120, align: 'right' },
+    { title: '浮动盈亏', dataIndex: 'unrealizedProfit', width: 120, align: 'right' }, { title: '仓位', dataIndex: 'positionPct', width: 90, align: 'right' },
+    { title: '最近买入日', dataIndex: 'latestBuyDate', width: 120 },
+  ];
+  const paperPlanColumns = [
+    { title: '信号日', dataIndex: 'signalDate', width: 110 }, { title: '数据截止日', dataIndex: 'dataCutoffDate', width: 110 }, { title: '标的', dataIndex: 'security', width: 180 }, { title: '方向', dataIndex: 'side', width: 75 },
+    { title: '评分', dataIndex: 'score', width: 75, align: 'right' }, { title: '目标仓位', dataIndex: 'targetPositionPct', width: 100, align: 'right' },
+    { title: '止损价', dataIndex: 'stopLoss', width: 95, align: 'right' }, { title: '止盈价', dataIndex: 'takeProfit', width: 95, align: 'right' },
+    { title: '策略版本', dataIndex: 'strategyVersionName', width: 150 }, { title: '状态', dataIndex: 'planStatus', width: 100 },
+    { title: '建议理由', dataIndex: 'reasonJson', width: 300 }, { title: '状态说明', dataIndex: 'statusNote', width: 260 }, { title: '操作', dataIndex: 'action', width: 80, fixed: 'right' },
+  ];
+  const paperOrderColumns = [
+    { title: '订单日', dataIndex: 'orderDate', width: 110 }, { title: '标的', dataIndex: 'security', width: 180 }, { title: '方向', dataIndex: 'side', width: 75 },
+    { title: '申请数量', dataIndex: 'requestedQuantity', width: 110, align: 'right' }, { title: '成交数量', dataIndex: 'filledQuantity', width: 110, align: 'right' },
+    { title: '状态', dataIndex: 'orderStatus', width: 100 }, { title: '说明', dataIndex: 'reason', width: 300 },
+  ];
+  const paperFillColumns = [
+    { title: '成交日', dataIndex: 'tradeDate', width: 110 }, { title: '标的', dataIndex: 'securityName', width: 150 }, { title: '代码', dataIndex: 'symbol', width: 120 },
+    { title: '方向', dataIndex: 'side', width: 75, customRender: ({ text }) => text === 'BUY' ? '买入' : '卖出' },
+    { title: '数量', dataIndex: 'quantity', width: 110, align: 'right' }, { title: '成交价', dataIndex: 'fillPrice', width: 100, align: 'right' },
+    { title: '成交额', dataIndex: 'amount', width: 120, align: 'right' }, { title: '费用', dataIndex: 'fee', width: 90, align: 'right' },
+    { title: '已实现盈亏', dataIndex: 'realizedProfit', width: 120, align: 'right' },
+  ];
+  const paperLedgerColumns = [
+    { title: '日期', dataIndex: 'tradeDate', width: 110 }, { title: '类型', dataIndex: 'businessType', width: 110, customRender: ({ text }) => paperStatusName(text) },
+    { title: '资金变动', dataIndex: 'cashChange', width: 130, align: 'right' }, { title: '变动后余额', dataIndex: 'cashBalance', width: 130, align: 'right' },
+    { title: '说明', dataIndex: 'note' }, { title: '操作', dataIndex: 'action', width: 80 },
+  ];
+  const paperNavColumns = [
+    { title: '日期', dataIndex: 'tradeDate', width: 110 }, { title: '可用现金', dataIndex: 'availableCash', align: 'right' },
+    { title: '持仓市值', dataIndex: 'marketValue', align: 'right' }, { title: '账户权益', dataIndex: 'totalEquity', align: 'right' },
+    { title: '已实现盈亏', dataIndex: 'realizedProfit', align: 'right' }, { title: '浮动盈亏', dataIndex: 'unrealizedProfit', align: 'right' },
+    { title: '持仓数', dataIndex: 'positionCount', width: 90, align: 'right' },
+  ];
+  const strategyConfigKeys = ['trendWeight', 'momentumWeight', 'volumeWeight', 'riskWeight', 'stabilityWeight', 'fundamentalWeight', 'buyScore', 'holdScore', 'sellScore', 'reducePositionPct', 'atrStopMultiplier', 'atrTakeProfitMultiplier', 'maxHoldingDays', 'cooldownDays'];
 
   function emptyPosition() { return { positionId: undefined, securityId: undefined, quantity: undefined, availableQuantity: undefined, costPrice: undefined, positionAmount: undefined, firstBuyDate: undefined, remark: '' }; }
 
@@ -441,7 +787,18 @@
     try {
       const range = backtestRange.value || [];
       const dates = { startDate: range[0]?.format('YYYY-MM-DD'), endDate: range[1]?.format('YYYY-MM-DD') };
-      if (backtestMode.value === 'batch') {
+      if (backtestMode.value === 'portfolio') {
+        if (portfolioBacktestForm.poolType === 'WATCHLIST' && !portfolioBacktestForm.watchlistGroupId) return message.warning('请选择自选分组');
+        portfolioBacktestResult.value = (await quantDecisionApi.portfolioBacktest({ ...backtestForm, ...batchBacktestForm, ...portfolioBacktestForm, ...dates })).data;
+        message.success(`组合回测完成，共使用 ${portfolioBacktestResult.value.securityCount} 只标的`);
+        await nextTick(); renderPortfolioChart();
+      } else if (backtestMode.value === 'rolling') {
+        if (portfolioBacktestForm.poolType === 'WATCHLIST' && !portfolioBacktestForm.watchlistGroupId) return message.warning('请选择自选分组');
+        if (!dates.startDate || !dates.endDate) return message.warning('请完整设置滚动验证总体区间');
+        if (Number(rollingBacktestForm.stepMonths) < Number(rollingBacktestForm.validationMonths)) return message.warning('滚动步长不能小于验证月数');
+        rollingBacktestResult.value = (await quantDecisionApi.rollingBacktest({ ...backtestForm, ...batchBacktestForm, ...portfolioBacktestForm, ...rollingBacktestForm, ...dates })).data;
+        message.success(`滚动验证完成，共生成 ${rollingBacktestResult.value.windowCount} 个窗口`);
+      } else if (backtestMode.value === 'batch') {
         batchBacktestResult.value = (await quantDecisionApi.batchBacktest({ ...backtestForm, ...batchBacktestForm, ...dates })).data;
         selectedAdjustmentSuggestion.value = null;
         message.success(`批量回测完成，成功 ${batchBacktestResult.value.successCount} 只`);
@@ -461,6 +818,36 @@
   }
 
   async function loadStrategyVersions() { strategyVersions.value = (await quantDecisionApi.listStrategyVersions()).data || []; }
+  async function loadWatchlistGroups() { watchlistGroups.value = (await quantApi.listWatchlistGroups()).data || []; }
+
+  async function openPortfolioHistory() {
+    portfolioHistoryVisible.value = true; portfolioHistoryLoading.value = true;
+    try { portfolioHistory.value = (await quantDecisionApi.portfolioBacktestHistory()).data || []; }
+    finally { portfolioHistoryLoading.value = false; }
+  }
+
+  async function loadPortfolioHistory(record) {
+    backtestLoading.value = true;
+    try {
+      portfolioBacktestResult.value = (await quantDecisionApi.portfolioBacktestDetail(record.runId)).data;
+      portfolioHistoryVisible.value = false;
+      await nextTick(); renderPortfolioChart();
+    } finally { backtestLoading.value = false; }
+  }
+
+  async function openRollingHistory() {
+    rollingHistoryVisible.value = true; rollingHistoryLoading.value = true;
+    try { rollingHistory.value = (await quantDecisionApi.rollingBacktestHistory()).data || []; }
+    finally { rollingHistoryLoading.value = false; }
+  }
+
+  async function loadRollingHistory(record) {
+    backtestLoading.value = true;
+    try {
+      rollingBacktestResult.value = (await quantDecisionApi.rollingBacktestDetail(record.runId)).data;
+      rollingHistoryVisible.value = false;
+    } finally { backtestLoading.value = false; }
+  }
 
   function selectAdjustmentSuggestion(suggestion) {
     if (!suggestion.applicable) return message.info('该项需要先补全日K数据和有效样本，暂时没有可应用的因子参数');
@@ -498,26 +885,37 @@
 
   function openBacktestCostSetting() {
     Object.assign(backtestCostForm, {
+      maxTotalPositionPct: Number(backtestForm.maxTotalPositionPct),
+      maxSinglePositionPct: Number(backtestForm.maxSinglePositionPct),
+      riskBudgetPct: Number(backtestForm.riskBudgetPct),
       commissionPct: Number(backtestForm.commissionRate) * 100,
+      minimumCommission: Number(backtestForm.minimumCommission),
       stampDutyPct: Number(backtestForm.stampDutyRate) * 100,
+      transferFeePct: Number(backtestForm.transferFeeRate) * 100,
       slippagePct: Number(backtestForm.slippageRate) * 100,
     });
     backtestCostVisible.value = true;
   }
 
   function restoreBacktestCostDefaults() {
-    Object.assign(backtestCostForm, { commissionPct: 0.025, stampDutyPct: 0.05, slippagePct: 0.1 });
-    message.info('已恢复默认交易成本，点击确定后用于回测');
+    Object.assign(backtestCostForm, { maxTotalPositionPct: 70, maxSinglePositionPct: 10, riskBudgetPct: 1, commissionPct: 0.025, minimumCommission: 5, stampDutyPct: 0.05, transferFeePct: 0.001, slippagePct: 0.1 });
+    message.info('已恢复默认成交与风险参数，点击确定后用于回测');
   }
 
   function saveBacktestCostSetting() {
+    if (Number(backtestCostForm.maxSinglePositionPct) > Number(backtestCostForm.maxTotalPositionPct)) return message.warning('单只仓位上限不能大于总仓位上限');
     Object.assign(backtestForm, {
+      maxTotalPositionPct: Number(backtestCostForm.maxTotalPositionPct),
+      maxSinglePositionPct: Number(backtestCostForm.maxSinglePositionPct),
+      riskBudgetPct: Number(backtestCostForm.riskBudgetPct),
       commissionRate: Number(backtestCostForm.commissionPct || 0) / 100,
+      minimumCommission: Number(backtestCostForm.minimumCommission || 0),
       stampDutyRate: Number(backtestCostForm.stampDutyPct || 0) / 100,
+      transferFeeRate: Number(backtestCostForm.transferFeePct || 0) / 100,
       slippageRate: Number(backtestCostForm.slippagePct || 0) / 100,
     });
     backtestCostVisible.value = false;
-    message.success('交易成本设置已更新');
+    message.success('成交与风险设置已更新');
   }
 
   function renderEquityChart() {
@@ -528,12 +926,163 @@
     equityChart.resize();
   }
 
+  function renderPortfolioChart() {
+    if (!portfolioChartRef.value || !portfolioBacktestResult.value) return;
+    portfolioChart ||= echarts.init(portfolioChartRef.value);
+    const points = portfolioBacktestResult.value.equityCurve || [];
+    const benchmarkAvailable = portfolioBacktestResult.value.benchmarkStatus === 'AVAILABLE';
+    const series = [
+      { name: '组合总资产', type: 'line', showSymbol: false, data: points.map((item) => item.totalEquity), lineStyle: { color: '#1677ff', width: 2 } },
+      { name: '可用现金', type: 'line', showSymbol: false, data: points.map((item) => item.cash), lineStyle: { color: '#168f63', width: 1 } },
+    ];
+    if (benchmarkAvailable) {
+      series.splice(1, 0, { name: portfolioBacktestResult.value.benchmarkName || '市场基准', type: 'line', showSymbol: false, data: points.map((item) => item.benchmarkEquity), lineStyle: { color: '#7a8089', width: 1 } });
+    }
+    portfolioChart.setOption({
+      animation: false,
+      tooltip: { trigger: 'axis' },
+      legend: { data: series.map((item) => item.name) },
+      grid: { left: 68, right: 24, top: 48, bottom: 40 },
+      xAxis: { type: 'category', boundaryGap: false, data: points.map((item) => item.tradeDate) },
+      yAxis: { type: 'value', scale: true },
+      series,
+    }, true);
+    portfolioChart.resize();
+  }
+
+  function handleTabChange(key) {
+    if (key === 'paper') loadPaperOverview();
+  }
+
+  async function handlePaperDetailTabChange(key) {
+    if (key !== 'paper-nav') return;
+    await nextTick();
+    renderPaperChart();
+  }
+
+  async function loadPaperOverview() {
+    paperLoading.value = true;
+    try {
+      const data = (await quantDecisionApi.paperOverview()).data || {};
+      Object.assign(paperOverview, { account: null, positions: [], plans: [], orders: [], fills: [], ledger: [], nav: [], deviation: {}, ...data });
+      await nextTick();
+      renderPaperChart();
+    } finally { paperLoading.value = false; }
+  }
+
+  function openPaperAccount() {
+    const account = paperOverview.account;
+    Object.assign(paperAccountForm, account ? {
+      accountName: account.accountName,
+      strategyVersionId: account.strategyVersionId,
+      securityType: account.securityType,
+      candidateLimit: account.candidateLimit,
+      initialCash: Number(account.initialCash),
+      maxTotalPositionPct: Number(account.maxTotalPositionPct),
+      maxSinglePositionPct: Number(account.maxSinglePositionPct),
+      riskBudgetPct: Number(account.riskBudgetPct),
+      maxPositions: account.maxPositions,
+      commissionPct: Number(account.commissionRate) * 100,
+      minimumCommission: Number(account.minimumCommission),
+      stampDutyPct: Number(account.stampDutyRate) * 100,
+      transferFeePct: Number(account.transferFeeRate) * 100,
+      slippagePct: Number(account.slippageRate) * 100,
+    } : { accountName: '衡策模拟账户', strategyVersionId: undefined, securityType: 'ALL', candidateLimit: 20, initialCash: 100000, maxTotalPositionPct: 70, maxSinglePositionPct: 10, riskBudgetPct: 1, maxPositions: 10, commissionPct: 0.025, minimumCommission: 5, stampDutyPct: 0.05, transferFeePct: 0.001, slippagePct: 0.1 });
+    paperAccountVisible.value = true;
+  }
+
+  async function savePaperAccount() {
+    if (!paperAccountForm.accountName?.trim()) return message.warning('请填写模拟账户名称');
+    if (Number(paperAccountForm.maxSinglePositionPct) > Number(paperAccountForm.maxTotalPositionPct)) return message.warning('单只仓位上限不能大于总仓位上限');
+    paperAccountSaving.value = true;
+    try {
+      await quantDecisionApi.savePaperAccount({
+        ...paperAccountForm,
+        accountName: paperAccountForm.accountName.trim(),
+        commissionRate: Number(paperAccountForm.commissionPct || 0) / 100,
+        stampDutyRate: Number(paperAccountForm.stampDutyPct || 0) / 100,
+        transferFeeRate: Number(paperAccountForm.transferFeePct || 0) / 100,
+        slippageRate: Number(paperAccountForm.slippagePct || 0) / 100,
+      });
+      paperAccountVisible.value = false;
+      message.success('模拟账户已保存，策略和参数已生成开户快照');
+      await loadPaperOverview();
+    } finally { paperAccountSaving.value = false; }
+  }
+
+  async function generatePaperPlans() {
+    paperPlanLoading.value = true;
+    try {
+      const result = (await quantDecisionApi.generatePaperPlans({ accountId: paperOverview.account.accountId })).data;
+      message.success(`已生成 ${result?.createdPlanCount || 0} 条次日计划，计划尚未成交`);
+      await loadPaperOverview();
+    } finally { paperPlanLoading.value = false; }
+  }
+
+  async function matchPaperPlans() {
+    paperMatchLoading.value = true;
+    try {
+      const result = (await quantDecisionApi.matchPaperPlans({ accountId: paperOverview.account.accountId, tradeDate: paperMatchDate.value?.format('YYYY-MM-DD') })).data;
+      message.success(`撮合完成：成交 ${result?.filledOrderCount || 0} 笔，部分成交 ${result?.partialOrderCount || 0} 笔，失败 ${result?.failedOrderCount || 0} 笔`);
+      await loadPaperOverview();
+    } finally { paperMatchLoading.value = false; }
+  }
+
+  function cancelPaperPlan(record) {
+    Modal.confirm({ title: '取消模拟计划', content: `确认取消 ${record.securityName} 的待执行${record.side === 'BUY' ? '买入' : '卖出'}计划吗？取消后不会生成订单。`, onOk: async () => { await quantDecisionApi.cancelPaperPlan(record.planId); message.success('计划已取消'); await loadPaperOverview(); } });
+  }
+
+  function openPaperCash() {
+    Object.assign(paperCashForm, { tradeDate: dayjs(), businessType: 'DIVIDEND', amount: undefined, note: '' });
+    paperCashVisible.value = true;
+  }
+
+  async function savePaperCash() {
+    if (!paperCashForm.tradeDate || !Number(paperCashForm.amount) || !paperCashForm.note?.trim()) return message.warning('请完整填写业务日期、金额和说明');
+    paperCashSaving.value = true;
+    try {
+      await quantDecisionApi.addPaperCashAdjustment({ ...paperCashForm, accountId: paperOverview.account.accountId, tradeDate: paperCashForm.tradeDate.format('YYYY-MM-DD'), note: paperCashForm.note.trim() });
+      paperCashVisible.value = false;
+      message.success('资金流水已记录');
+      await loadPaperOverview();
+    } finally { paperCashSaving.value = false; }
+  }
+
+  function reversePaperLedger(record) {
+    Modal.confirm({ title: '冲正资金流水', content: `系统会新增一笔 ${signedMoney(-Number(record.cashChange))} 的冲正流水，原流水仍会保留。确认继续吗？`, okType: 'danger', onOk: async () => { await quantDecisionApi.reversePaperLedger(record.ledgerId); message.success('冲正流水已新增'); await loadPaperOverview(); } });
+  }
+
+  function paperStatusColor(status) { return ({ PENDING: 'processing', EXECUTED: 'success', FILLED: 'success', PARTIAL: 'warning', FAILED: 'error', CANCELLED: 'default' })[status] || 'default'; }
+  function paperStatusName(status) { return ({ PENDING: '待执行', EXECUTED: '已执行', FILLED: '已成交', PARTIAL: '部分成交', FAILED: '失败', CANCELLED: '已取消', INITIAL: '初始资金', BUY: '买入', SELL: '卖出', FEE: '交易费用', DIVIDEND: '现金分红', ADJUSTMENT: '补充流水', REVERSAL: '冲正' })[status] || status || '--'; }
+  function paperReasonText(value) { try { const reasons = JSON.parse(value || '[]'); return Array.isArray(reasons) ? reasons.join('；') : value; } catch { return value || '--'; } }
+
+  function renderPaperChart() {
+    if (!paperChartRef.value) return;
+    paperChart ||= echarts.init(paperChartRef.value);
+    const points = paperOverview.nav || [];
+    paperChart.setOption({
+      animation: false,
+      tooltip: { trigger: 'axis' },
+      legend: { data: ['账户权益', '可用现金', '持仓市值'] },
+      grid: { left: 68, right: 24, top: 48, bottom: 40 },
+      xAxis: { type: 'category', boundaryGap: false, data: points.map((item) => item.tradeDate) },
+      yAxis: { type: 'value', scale: true },
+      series: [
+        { name: '账户权益', type: 'line', showSymbol: false, data: points.map((item) => item.totalEquity), lineStyle: { color: '#1677ff', width: 2 } },
+        { name: '可用现金', type: 'line', showSymbol: false, data: points.map((item) => item.availableCash), lineStyle: { color: '#168f63', width: 1 } },
+        { name: '持仓市值', type: 'line', showSymbol: false, data: points.map((item) => item.marketValue), lineStyle: { color: '#d46b08', width: 1 } },
+      ],
+    }, true);
+    paperChart.resize();
+  }
+
   function formatMoney(value) { return value == null ? '--' : `¥${Number(value).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`; }
   function signedMoney(value) { if (value == null) return '--'; const n = Number(value); return `${n > 0 ? '+' : ''}${formatMoney(n)}`; }
   function formatPrice(value) { return value == null ? '--' : Number(value).toFixed(Number(value) < 10 ? 3 : 2); }
   function formatQuantity(value) { return value == null ? '--' : Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 4 }); }
   function formatPct(value) { return value == null ? '--' : `${Number(value).toFixed(2)}%`; }
   function ratePct(value) { return `${(Number(value || 0) * 100).toFixed(4).replace(/0+$/, '').replace(/\.$/, '')}%`; }
+  function metricNumber(value) { return value == null ? '--' : Number(value).toFixed(2); }
   function signedPct(value) { if (value == null) return '--'; return `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%`; }
   function profitClass(value) { return Number(value) > 0 ? 'price-up' : Number(value) < 0 ? 'price-down' : ''; }
   function securityTypeName(type) { return ({ STOCK: '股票', ETF: 'ETF', FUND: '基金', INDEX: '指数' })[type] || type || '其他'; }
@@ -542,9 +1091,9 @@
   function factorPercent(factor) { return Math.round(Number(factor.score) / Number(factor.maxScore) * 100); }
   function factorColor(factor) { const pct = factorPercent(factor); return pct >= 75 ? '#168f63' : pct >= 50 ? '#1677ff' : '#d46b08'; }
 
-  function resizeChart() { equityChart?.resize(); }
-  onMounted(() => { loadOverview(); loadStrategyVersions(); window.addEventListener('resize', resizeChart); });
-  onBeforeUnmount(() => { window.removeEventListener('resize', resizeChart); equityChart?.dispose(); });
+  function resizeChart() { equityChart?.resize(); portfolioChart?.resize(); paperChart?.resize(); }
+  onMounted(() => { loadOverview(); loadStrategyVersions(); loadWatchlistGroups(); window.addEventListener('resize', resizeChart); });
+  onBeforeUnmount(() => { window.removeEventListener('resize', resizeChart); equityChart?.dispose(); portfolioChart?.dispose(); paperChart?.dispose(); });
 </script>
 
 <style scoped lang="less">
@@ -567,8 +1116,15 @@
   .price-up { color: #cf1322; }
   .price-down { color: #07885a; }
   .analysis-toolbar, .backtest-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
+  .paper-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+  .paper-detail-tabs { margin-top: 6px; }
+  .paper-detail-tabs :deep(.ant-table-wrapper) { width: 100%; }
+  .paper-account-form :deep(.ant-form-item) { margin-bottom: 14px; }
+  .paper-summary { margin-top: 4px; }
+  .paper-deviation-summary { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .backtest-mode { margin-bottom: 12px; }
   .range-label { color: #707780; font-size: 12px; }
+  .rolling-parameters { display: flex; align-items: center; gap: 10px; margin: -4px 0 12px; flex-wrap: wrap; }
   .target-picker { width: min(460px, 100%); min-height: 40px; padding: 7px 12px; border: 1px solid #d9d9d9; border-radius: 6px; display: flex; align-items: center; gap: 10px; cursor: pointer; background: #fff; }
   .target-picker > div { display: flex; gap: 8px; align-items: baseline; }
   .target-picker span { color: #7a8089; }
@@ -647,6 +1203,10 @@
   .batch-metrics strong { margin-top: 4px; font-size: 16px; }
   .segment-notes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin-top: 16px; padding-top: 16px; border-top: 1px solid #edf0f3; color: #565c65; line-height: 1.8; }
   .segment-notes h3 { margin: 0 0 6px; font-size: 14px; }
+  .portfolio-meta { margin: 12px 0 4px; color: #707780; font-size: 13px; line-height: 1.6; }
+  .rolling-sensitivity-title { margin-top: 20px; }
+  .portfolio-detail-tabs { margin-top: 4px; }
+  .portfolio-detail-tabs :deep(.ant-table-wrapper) { width: 100%; }
   .equity-chart { width: 100%; height: 360px; margin: 8px 0 20px; }
   .selected-target { min-height: 32px; padding: 5px 10px; border: 1px solid #d9d9d9; border-radius: 6px; display: flex; align-items: center; justify-content: space-between; }
   .security-table { margin-top: 12px; }
@@ -654,7 +1214,9 @@
     .level-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .position-plan-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .level-grid > div:nth-child(3) { border-right: 0; }
-    .backtest-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .backtest-summary, .paper-deviation-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .portfolio-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .rolling-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .batch-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .batch-metrics > div:nth-child(2n) { border-right: 0; }
   }
@@ -663,6 +1225,11 @@
     .page-toolbar, .decision-head { align-items: flex-start; flex-direction: column; }
     .toolbar-actions { width: 100%; flex-wrap: wrap; }
     .account-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .backtest-summary, .portfolio-summary, .rolling-summary, .paper-deviation-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .backtest-summary > div:nth-child(2n), .portfolio-summary > div:nth-child(2n), .rolling-summary > div:nth-child(2n), .paper-deviation-summary > div:nth-child(2n) { border-right: 0; }
+    .paper-toolbar > .ant-picker { width: 100%; }
+    .paper-account-form :deep(.ant-col-12) { max-width: 100%; flex: 0 0 100%; }
+    .equity-chart { height: 300px; }
     .summary-item:nth-child(2) { border-right: 0; }
     .factor-list, .explanation-grid { grid-template-columns: 1fr; }
     .adjustment-list { grid-template-columns: 1fr; }

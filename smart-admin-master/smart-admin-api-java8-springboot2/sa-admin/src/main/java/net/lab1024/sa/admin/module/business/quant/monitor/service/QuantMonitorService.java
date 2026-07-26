@@ -1,0 +1,268 @@
+package net.lab1024.sa.admin.module.business.quant.monitor.service;
+
+import com.alibaba.fastjson.JSON;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantStrategyVersionDao;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantStrategyVersionEntity;
+import net.lab1024.sa.admin.module.business.quant.monitor.dao.QuantAlertEventDao;
+import net.lab1024.sa.admin.module.business.quant.monitor.dao.QuantMonitorAuditDao;
+import net.lab1024.sa.admin.module.business.quant.monitor.dao.QuantMonitorPolicyDao;
+import net.lab1024.sa.admin.module.business.quant.monitor.dao.QuantMonitorReportDao;
+import net.lab1024.sa.admin.module.business.quant.monitor.dao.QuantStrategyLifecycleDao;
+import net.lab1024.sa.admin.module.business.quant.monitor.domain.entity.QuantAlertEventEntity;
+import net.lab1024.sa.admin.module.business.quant.monitor.domain.entity.QuantMonitorAuditEntity;
+import net.lab1024.sa.admin.module.business.quant.monitor.domain.entity.QuantMonitorPolicyEntity;
+import net.lab1024.sa.admin.module.business.quant.monitor.domain.entity.QuantMonitorReportEntity;
+import net.lab1024.sa.admin.module.business.quant.monitor.domain.entity.QuantStrategyLifecycleEntity;
+import net.lab1024.sa.admin.module.business.quant.monitor.domain.form.AlertAcknowledgeForm;
+import net.lab1024.sa.admin.module.business.quant.monitor.domain.form.MonitorPolicySaveForm;
+import net.lab1024.sa.admin.module.business.quant.monitor.domain.form.MonitorReportGenerateForm;
+import net.lab1024.sa.admin.module.business.quant.monitor.domain.form.StrategyStateChangeForm;
+import net.lab1024.sa.admin.module.business.quant.monitor.domain.vo.QuantMonitorOverviewVO;
+import net.lab1024.sa.admin.module.business.quant.strategy.dao.QuantStrategyDao;
+import net.lab1024.sa.admin.module.business.quant.strategy.domain.entity.QuantStrategyEntity;
+import net.lab1024.sa.admin.util.AdminRequestUtil;
+import net.lab1024.sa.base.common.domain.ResponseDTO;
+import net.lab1024.sa.base.common.exception.BusinessException;
+import net.lab1024.sa.base.common.util.SmartBeanUtil;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import javax.annotation.Resource;
+import java.time.DayOfWeek;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.temporal.TemporalAdjusters;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+@Service
+public class QuantMonitorService {
+
+    private static final List<String> STATES = Arrays.asList("TESTING", "PAPER", "ACTIVE", "PAUSED", "RETIRED");
+
+    @Resource private QuantRiskGateService riskGateService;
+    @Resource private QuantMonitorPolicyDao policyDao;
+    @Resource private QuantStrategyLifecycleDao lifecycleDao;
+    @Resource private QuantAlertEventDao alertDao;
+    @Resource private QuantMonitorAuditDao auditDao;
+    @Resource private QuantMonitorReportDao reportDao;
+    @Resource private QuantStrategyVersionDao strategyVersionDao;
+    @Resource private QuantStrategyDao strategyDao;
+
+    public ResponseDTO<QuantMonitorOverviewVO> overview() {
+        Long employeeId = currentEmployeeId();
+        return ResponseDTO.ok(buildOverview(employeeId, true));
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseDTO<QuantMonitorOverviewVO> savePolicy(MonitorPolicySaveForm form) {
+        Long employeeId = currentEmployeeId();
+        QuantMonitorPolicyEntity policy = riskGateService.getOrCreatePolicy(employeeId);
+        String before = JSON.toJSONString(policy);
+        policy.setMaxStaleTradingDays(form.getMaxStaleTradingDays());
+        policy.setMinCompleteRatioPct(form.getMinCompleteRatioPct());
+        policy.setTaskFailureThreshold(form.getTaskFailureThreshold());
+        policy.setMaxDailyLossPct(form.getMaxDailyLossPct());
+        policy.setMaxDrawdownPct(form.getMaxDrawdownPct());
+        policy.setMaxConsecutiveLosses(form.getMaxConsecutiveLosses());
+        policy.setEnabledFlag(form.getEnabledFlag());
+        policy.setUpdateTime(LocalDateTime.now());
+        policyDao.updateById(policy);
+        audit(employeeId, "POLICY_UPDATE", "MONITOR_POLICY", policy.getPolicyId(), before,
+                JSON.toJSONString(policy), form.getOperationReason());
+        return ResponseDTO.ok(buildOverview(employeeId, true));
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseDTO<QuantMonitorOverviewVO> changeStrategyState(StrategyStateChangeForm form) {
+        Long employeeId = currentEmployeeId();
+        String scope = form.getStrategyScope().toUpperCase();
+        String state = form.getStrategyState().toUpperCase();
+        if (!Arrays.asList("FACTOR_VERSION", "CUSTOM").contains(scope)) return ResponseDTO.userErrorParam("策略范围不正确");
+        if (!STATES.contains(state)) return ResponseDTO.userErrorParam("策略状态不正确");
+        syncStrategyLifecycles(employeeId);
+        QuantStrategyLifecycleEntity lifecycle = lifecycleDao.selectOne(new LambdaQueryWrapper<QuantStrategyLifecycleEntity>()
+                .eq(QuantStrategyLifecycleEntity::getEmployeeId, employeeId)
+                .eq(QuantStrategyLifecycleEntity::getStrategyScope, scope)
+                .eq(QuantStrategyLifecycleEntity::getStrategyRefId, form.getStrategyRefId()).last("LIMIT 1"));
+        if (lifecycle == null) return ResponseDTO.userErrorParam("策略不存在或无权访问");
+        if ("RETIRED".equals(lifecycle.getStrategyState())) return ResponseDTO.userErrorParam("已停用策略不可恢复，请复制为新策略后重新验证");
+        String before = JSON.toJSONString(lifecycle);
+        lifecycle.setStrategyState(state);
+        lifecycle.setStateReason(form.getReason().trim());
+        lifecycle.setChangedBy(employeeId);
+        lifecycle.setStateChangedTime(LocalDateTime.now());
+        lifecycle.setUpdateTime(LocalDateTime.now());
+        lifecycleDao.updateById(lifecycle);
+        audit(employeeId, "STRATEGY_STATE_CHANGE", scope, lifecycle.getLifecycleId(), before,
+                JSON.toJSONString(lifecycle), form.getReason());
+        return ResponseDTO.ok(buildOverview(employeeId, true));
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseDTO<QuantMonitorOverviewVO> acknowledgeAlert(AlertAcknowledgeForm form) {
+        Long employeeId = currentEmployeeId();
+        QuantAlertEventEntity alert = alertDao.selectOne(new LambdaQueryWrapper<QuantAlertEventEntity>()
+                .eq(QuantAlertEventEntity::getAlertId, form.getAlertId())
+                .eq(QuantAlertEventEntity::getEmployeeId, employeeId));
+        if (alert == null) return ResponseDTO.userErrorParam("告警不存在或无权访问");
+        if ("RESOLVED".equals(alert.getAlertStatus())) return ResponseDTO.userErrorParam("已恢复告警无需确认");
+        String before = JSON.toJSONString(alert);
+        alert.setAlertStatus("ACKNOWLEDGED");
+        alert.setAcknowledgedTime(LocalDateTime.now());
+        alert.setUpdateTime(LocalDateTime.now());
+        alertDao.updateById(alert);
+        audit(employeeId, "ALERT_ACKNOWLEDGE", "ALERT", alert.getAlertId(), before,
+                JSON.toJSONString(alert), form.getNote());
+        return ResponseDTO.ok(buildOverview(employeeId, false));
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseDTO<QuantMonitorOverviewVO> generateReport(MonitorReportGenerateForm form) {
+        Long employeeId = currentEmployeeId();
+        String type = form.getReportType().toUpperCase();
+        if (!Arrays.asList("WEEKLY", "MONTHLY").contains(type)) return ResponseDTO.userErrorParam("报告类型只支持周报或月报");
+        QuantMonitorOverviewVO overview = buildOverview(employeeId, true);
+        LocalDate end = form.getPeriodEnd() == null ? LocalDate.now() : form.getPeriodEnd();
+        LocalDate start = "WEEKLY".equals(type)
+                ? end.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+                : end.withDayOfMonth(1);
+        QuantMonitorReportEntity report = new QuantMonitorReportEntity();
+        report.setEmployeeId(employeeId);
+        report.setReportType(type);
+        report.setPeriodStart(start);
+        report.setPeriodEnd(end);
+        report.setOverallStatus(overview.getRiskGate().getGateStatus());
+        report.setSummary(buildReportSummary(overview));
+        report.setSnapshotJson(JSON.toJSONString(reportSnapshot(overview)));
+        report.setCreateTime(LocalDateTime.now());
+        reportDao.insert(report);
+        audit(employeeId, "REPORT_GENERATE", "MONITOR_REPORT", report.getReportId(), null,
+                JSON.toJSONString(report), "生成" + ("WEEKLY".equals(type) ? "周报" : "月报") + "快照");
+        return ResponseDTO.ok(buildOverview(employeeId, false));
+    }
+
+    private QuantMonitorOverviewVO buildOverview(Long employeeId, boolean syncAlerts) {
+        syncStrategyLifecycles(employeeId);
+        QuantRiskGateService.EvaluationSnapshot snapshot = riskGateService.evaluate(employeeId, null, null, syncAlerts);
+        QuantMonitorOverviewVO overview = new QuantMonitorOverviewVO();
+        overview.setRiskGate(snapshot.getResult());
+        overview.setPolicy(snapshot.getPolicy());
+        overview.getDataHealth().setExpectedTradeDate(snapshot.getExpectedTradeDate());
+        overview.getDataHealth().setLatestQuoteDate(snapshot.getLatestQuoteDate());
+        overview.getDataHealth().setStaleTradingDays(snapshot.getStaleTradingDays());
+        overview.getDataHealth().setQualityTotalCount(snapshot.getQualityTotalCount());
+        overview.getDataHealth().setCompleteCount(snapshot.getCompleteCount());
+        overview.getDataHealth().setCompleteRatioPct(snapshot.getCompleteRatioPct());
+        overview.getTaskHealth().setLatestTaskStatus(snapshot.getLatestTaskStatus());
+        overview.getTaskHealth().setLatestTaskMessage(snapshot.getLatestTaskMessage());
+        overview.getTaskHealth().setLatestTaskTime(snapshot.getLatestTaskTime());
+        overview.getTaskHealth().setConsecutiveFailures(snapshot.getConsecutiveTaskFailures());
+        overview.getAccountHealth().setAccountPresent(snapshot.isAccountPresent());
+        overview.getAccountHealth().setAccountId(snapshot.getAccountId());
+        overview.getAccountHealth().setAccountName(snapshot.getAccountName());
+        overview.getAccountHealth().setAccountStatus(snapshot.getAccountStatus());
+        overview.getAccountHealth().setTotalEquity(snapshot.getTotalEquity());
+        overview.getAccountHealth().setDailyReturnPct(snapshot.getDailyReturnPct());
+        overview.getAccountHealth().setMaxDrawdownPct(snapshot.getMaxDrawdownPct());
+        overview.getAccountHealth().setConsecutiveLosses(snapshot.getConsecutiveLosses());
+        overview.getAccountHealth().setTotalPositionPct(snapshot.getTotalPositionPct());
+        overview.setDrift20(SmartBeanUtil.copy(snapshot.getDrift20(), QuantMonitorOverviewVO.DriftMetrics.class));
+        overview.setDrift60(SmartBeanUtil.copy(snapshot.getDrift60(), QuantMonitorOverviewVO.DriftMetrics.class));
+        overview.setStrategies(lifecycleDao.selectList(new LambdaQueryWrapper<QuantStrategyLifecycleEntity>()
+                .eq(QuantStrategyLifecycleEntity::getEmployeeId, employeeId)
+                .orderByAsc(QuantStrategyLifecycleEntity::getStrategyScope).orderByDesc(QuantStrategyLifecycleEntity::getLifecycleId)));
+        overview.setAlerts(alertDao.selectList(new LambdaQueryWrapper<QuantAlertEventEntity>()
+                .eq(QuantAlertEventEntity::getEmployeeId, employeeId)
+                .orderByDesc(QuantAlertEventEntity::getLastOccurrenceTime).last("LIMIT 50")));
+        overview.setReports(reportDao.selectList(new LambdaQueryWrapper<QuantMonitorReportEntity>()
+                .eq(QuantMonitorReportEntity::getEmployeeId, employeeId)
+                .orderByDesc(QuantMonitorReportEntity::getReportId).last("LIMIT 20")));
+        overview.setAudits(auditDao.selectList(new LambdaQueryWrapper<QuantMonitorAuditEntity>()
+                .eq(QuantMonitorAuditEntity::getEmployeeId, employeeId)
+                .orderByDesc(QuantMonitorAuditEntity::getAuditId).last("LIMIT 50")));
+        return overview;
+    }
+
+    private Map<String, Object> reportSnapshot(QuantMonitorOverviewVO overview) {
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("riskGate", overview.getRiskGate());
+        snapshot.put("policy", overview.getPolicy());
+        snapshot.put("dataHealth", overview.getDataHealth());
+        snapshot.put("taskHealth", overview.getTaskHealth());
+        snapshot.put("accountHealth", overview.getAccountHealth());
+        snapshot.put("drift20", overview.getDrift20());
+        snapshot.put("drift60", overview.getDrift60());
+        snapshot.put("industryConcentrationStatus", overview.getIndustryConcentrationStatus());
+        snapshot.put("strategies", overview.getStrategies());
+        snapshot.put("alerts", overview.getAlerts());
+        return snapshot;
+    }
+
+    private void syncStrategyLifecycles(Long employeeId) {
+        for (QuantStrategyVersionEntity version : strategyVersionDao.selectList(new LambdaQueryWrapper<QuantStrategyVersionEntity>()
+                .orderByDesc(QuantStrategyVersionEntity::getVersionId))) {
+            ensureLifecycle(employeeId, "FACTOR_VERSION", version.getVersionId(), version.getVersionName(),
+                    Boolean.TRUE.equals(version.getActiveFlag()) ? "ACTIVE" : "TESTING");
+        }
+        for (QuantStrategyEntity strategy : strategyDao.selectList(new LambdaQueryWrapper<QuantStrategyEntity>()
+                .eq(QuantStrategyEntity::getEmployeeId, employeeId)
+                .eq(QuantStrategyEntity::getDeletedFlag, false)
+                .orderByDesc(QuantStrategyEntity::getStrategyId))) {
+            ensureLifecycle(employeeId, "CUSTOM", strategy.getStrategyId(), strategy.getStrategyName(),
+                    Boolean.TRUE.equals(strategy.getEnabledFlag()) ? "PAPER" : "PAUSED");
+        }
+    }
+
+    private void ensureLifecycle(Long employeeId, String scope, Long refId, String name, String initialState) {
+        Long count = lifecycleDao.selectCount(new LambdaQueryWrapper<QuantStrategyLifecycleEntity>()
+                .eq(QuantStrategyLifecycleEntity::getEmployeeId, employeeId)
+                .eq(QuantStrategyLifecycleEntity::getStrategyScope, scope)
+                .eq(QuantStrategyLifecycleEntity::getStrategyRefId, refId));
+        if (count > 0) return;
+        QuantStrategyLifecycleEntity lifecycle = new QuantStrategyLifecycleEntity();
+        lifecycle.setEmployeeId(employeeId);
+        lifecycle.setStrategyScope(scope);
+        lifecycle.setStrategyRefId(refId);
+        lifecycle.setStrategyName(name);
+        lifecycle.setStrategyState(initialState);
+        lifecycle.setStateReason("系统首次纳入运行监控");
+        lifecycle.setChangedBy(employeeId);
+        lifecycle.setStateChangedTime(LocalDateTime.now());
+        lifecycle.setCreateTime(LocalDateTime.now());
+        lifecycle.setUpdateTime(LocalDateTime.now());
+        lifecycleDao.insert(lifecycle);
+    }
+
+    private String buildReportSummary(QuantMonitorOverviewVO overview) {
+        String gate = overview.getRiskGate().isBuyAllowed() ? "允许新增买入" : "暂停新增买入";
+        String reasons = overview.getRiskGate().getReasons().isEmpty() ? "无拦截项" : overview.getRiskGate().reasonText();
+        return gate + "；数据完整率" + overview.getDataHealth().getCompleteRatioPct() + "%；连续任务失败"
+                + overview.getTaskHealth().getConsecutiveFailures() + "次；模拟账户最大回撤"
+                + overview.getAccountHealth().getMaxDrawdownPct() + "%；" + reasons;
+    }
+
+    private void audit(Long employeeId, String operation, String targetType, Long targetId,
+                       String before, String after, String reason) {
+        QuantMonitorAuditEntity entity = new QuantMonitorAuditEntity();
+        entity.setEmployeeId(employeeId);
+        entity.setOperationType(operation);
+        entity.setTargetType(targetType);
+        entity.setTargetId(targetId);
+        entity.setBeforeValue(before);
+        entity.setAfterValue(after);
+        entity.setOperationReason(reason == null ? "" : reason.trim());
+        entity.setOperatorId(employeeId);
+        entity.setCreateTime(LocalDateTime.now());
+        auditDao.insert(entity);
+    }
+
+    private Long currentEmployeeId() {
+        Long employeeId = AdminRequestUtil.getRequestUserId();
+        if (employeeId == null) throw new BusinessException("无法获取当前登录用户");
+        return employeeId;
+    }
+}

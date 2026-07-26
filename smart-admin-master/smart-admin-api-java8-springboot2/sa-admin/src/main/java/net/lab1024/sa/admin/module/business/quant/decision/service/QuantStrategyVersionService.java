@@ -33,6 +33,12 @@ public class QuantStrategyVersionService {
         return config;
     }
 
+    public String getVersionName(Long versionId) {
+        if (versionId == null) return "当前启用配置";
+        QuantStrategyVersionEntity version = quantStrategyVersionDao.selectById(versionId);
+        return version == null ? "未知版本" : version.getVersionName();
+    }
+
     public ResponseDTO<QuantStrategyVersionEntity> save(StrategyVersionSaveForm form) {
         ResponseDTO<String> validation = quantFactorConfigService.validate(form);
         if (!validation.getOk()) return ResponseDTO.userErrorParam(validation.getMsg());

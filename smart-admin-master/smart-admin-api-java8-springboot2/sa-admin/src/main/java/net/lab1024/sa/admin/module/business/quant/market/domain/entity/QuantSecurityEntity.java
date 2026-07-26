@@ -42,6 +42,10 @@ public class QuantSecurityEntity {
     private Boolean fullKlineSyncedFlag;
     /** 最近一次完整日K同步完成时间。 */
     private LocalDateTime fullKlineSyncTime;
+    /** 最近一次成功完整同步所请求的日K根数。 */
+    private Integer fullKlineSyncCount;
+    /** 是否允许当日回转；股票固定为false，ETF按产品能力配置。 */
+    private Boolean t0AllowedFlag;
     /** 记录创建时间。 */
     private LocalDateTime createTime;
     /** 记录最后更新时间。 */

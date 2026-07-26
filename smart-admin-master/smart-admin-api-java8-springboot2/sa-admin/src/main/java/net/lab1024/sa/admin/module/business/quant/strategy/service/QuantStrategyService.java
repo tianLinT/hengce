@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeQuoteVO;
+import net.lab1024.sa.admin.module.business.quant.monitor.service.QuantRiskGateService;
 import net.lab1024.sa.admin.module.business.quant.signal.dao.QuantSignalDao;
 import net.lab1024.sa.admin.module.business.quant.signal.domain.entity.QuantSignalEntity;
 import net.lab1024.sa.admin.module.business.quant.strategy.dao.QuantStrategyBindingDao;
@@ -53,6 +54,7 @@ public class QuantStrategyService {
     @Resource private QuantSignalDao signalDao;
     @Resource private QuantDailyQuoteDao dailyQuoteDao;
     @Resource private QuantWatchlistService watchlistService;
+    @Resource private QuantRiskGateService riskGateService;
 
     public ResponseDTO<PageResult<StrategyVO>> query(StrategyQueryForm form) {
         Long employeeId = currentEmployeeId();
@@ -146,6 +148,9 @@ public class QuantStrategyService {
         int shortPeriod = rule.getIntValue("shortPeriod");
         int longPeriod = rule.getIntValue("longPeriod");
         int signalCount = 0;
+        int blockedCount = 0;
+        QuantRiskGateService.EvaluationSnapshot gateSnapshot = riskGateService == null ? null
+                : riskGateService.evaluateCurrent("CUSTOM", strategy.getStrategyId());
         for (WatchlistQuoteVO quote : quotes) {
             if (quote.getLastPrice() == null) {
                 continue;
@@ -169,10 +174,17 @@ public class QuantStrategyService {
             } else {
                 continue;
             }
+            if (gateSnapshot != null && !gateSnapshot.getResult().isBuyAllowed()
+                    && ("BUY_WATCH".equals(signalType) || "TREND_UP".equals(signalType))) {
+                blockedCount++;
+                continue;
+            }
             upsertSignal(strategy, quote, form.getSignalStage(), signalType, message, shortMa, longMa);
             signalCount++;
         }
-        return ResponseDTO.okMsg("策略执行完成，生成或更新" + signalCount + "条信号");
+        String blockedNote = blockedCount == 0 ? "" : "；统一买入门禁拦截" + blockedCount + "条买入类信号（"
+                + gateSnapshot.getResult().reasonText() + "），减仓和风险信号仍正常生成";
+        return ResponseDTO.okMsg("策略执行完成，生成或更新" + signalCount + "条信号" + blockedNote);
     }
 
     private BigDecimal calculateMa(Long securityId, BigDecimal currentPrice, int period, LocalDate quoteDate) {

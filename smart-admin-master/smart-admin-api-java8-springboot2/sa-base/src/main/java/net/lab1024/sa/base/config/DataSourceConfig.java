@@ -114,6 +114,10 @@ public class DataSourceConfig {
         druidDataSource.setTimeBetweenEvictionRunsMillis(timeBetweenEvictionRunsMillis);
         druidDataSource.setMinEvictableIdleTimeMillis(minEvictableIdleTimeMillis);
         druidDataSource.setValidationQuery("SELECT 1");
+        druidDataSource.setValidationQueryTimeout(3);
+        druidDataSource.setTestWhileIdle(true);
+        druidDataSource.setTestOnBorrow(false);
+        druidDataSource.setKeepAlive(true);
         try {
             druidDataSource.setFilters(filters);
             ArrayList<Filter> arrayList = new ArrayList<>();

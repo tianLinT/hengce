@@ -28,6 +28,8 @@ public class QuantPortfolioSettingEntity {
     private BigDecimal maxTotalPositionPct;
     /** 单只标的最大仓位百分比。 */
     private BigDecimal maxSinglePositionPct;
+    /** 每笔交易从入场价到止损价允许损失的账户资金百分比。 */
+    private BigDecimal riskBudgetPct;
     /** 风险偏好：CONSERVATIVE、BALANCED或AGGRESSIVE。 */
     private String riskProfile;
     /** 记录创建时间。 */

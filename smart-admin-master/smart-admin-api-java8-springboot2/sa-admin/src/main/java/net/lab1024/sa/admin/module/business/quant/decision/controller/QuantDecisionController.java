@@ -8,6 +8,8 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.form.BatchBack
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.SegmentedBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.DecisionAnalyzeForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PortfolioSettingSaveForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PortfolioBacktestForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.form.RollingBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PositionSaveForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BatchBacktestResultVO;
@@ -15,7 +17,13 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.SegmentedBa
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioOverviewVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioSettingVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.StockDecisionVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestResultVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RollingBacktestResultVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioBacktestRunEntity;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRollingBacktestRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantDecisionService;
+import net.lab1024.sa.admin.module.business.quant.decision.service.QuantPortfolioBacktestService;
+import net.lab1024.sa.admin.module.business.quant.decision.service.QuantRollingBacktestService;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -27,6 +35,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import javax.annotation.Resource;
 import javax.validation.Valid;
+import java.util.List;
 
 @RestController
 @RequestMapping("/quant/decision")
@@ -35,6 +44,10 @@ public class QuantDecisionController {
 
     @Resource
     private QuantDecisionService decisionService;
+    @Resource
+    private QuantPortfolioBacktestService portfolioBacktestService;
+    @Resource
+    private QuantRollingBacktestService rollingBacktestService;
 
     @GetMapping("/overview")
     @Operation(summary = "查询当前用户持仓总览", description = "按最新可用行情计算持仓市值、累计浮盈亏和账户仓位；forceRefresh=true时优先刷新行情。")
@@ -97,5 +110,47 @@ public class QuantDecisionController {
     @SaCheckPermission("quant:decision:analyze")
     public ResponseDTO<SegmentedBacktestResultVO> segmentedBacktest(@RequestBody @Valid SegmentedBacktestForm form) {
         return decisionService.segmentedBacktest(form);
+    }
+
+    @PostMapping("/backtest/portfolio")
+    @Operation(summary = "执行共享资金组合回测", description = "所有标的共用现金和仓位上限，每日先卖后买并按前一日评分确定买入顺序。")
+    @SaCheckPermission("quant:decision:analyze")
+    public ResponseDTO<PortfolioBacktestResultVO> portfolioBacktest(@RequestBody @Valid PortfolioBacktestForm form) {
+        return portfolioBacktestService.run(form);
+    }
+
+    @GetMapping("/backtest/portfolio/history")
+    @Operation(summary = "查询组合回测历史")
+    @SaCheckPermission("quant:decision:query")
+    public ResponseDTO<List<QuantPortfolioBacktestRunEntity>> portfolioHistory(@RequestParam(defaultValue = "20") int limit) {
+        return portfolioBacktestService.history(limit);
+    }
+
+    @GetMapping("/backtest/portfolio/{runId}")
+    @Operation(summary = "查询组合回测明细")
+    @SaCheckPermission("quant:decision:query")
+    public ResponseDTO<PortfolioBacktestResultVO> portfolioDetail(@PathVariable Long runId) {
+        return portfolioBacktestService.detail(runId);
+    }
+
+    @PostMapping("/backtest/rolling")
+    @Operation(summary = "执行滚动样本外与参数敏感性验证", description = "固定策略版本，使用互不重叠验证窗口重复执行共享资金组合回测。")
+    @SaCheckPermission("quant:decision:analyze")
+    public ResponseDTO<RollingBacktestResultVO> rollingBacktest(@RequestBody @Valid RollingBacktestForm form) {
+        return rollingBacktestService.run(form);
+    }
+
+    @GetMapping("/backtest/rolling/history")
+    @Operation(summary = "查询滚动验证历史")
+    @SaCheckPermission("quant:decision:query")
+    public ResponseDTO<List<QuantRollingBacktestRunEntity>> rollingHistory(@RequestParam(defaultValue = "20") int limit) {
+        return rollingBacktestService.history(limit);
+    }
+
+    @GetMapping("/backtest/rolling/{runId}")
+    @Operation(summary = "查询滚动验证明细")
+    @SaCheckPermission("quant:decision:query")
+    public ResponseDTO<RollingBacktestResultVO> rollingDetail(@PathVariable Long runId) {
+        return rollingBacktestService.detail(runId);
     }
 }

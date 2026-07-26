@@ -4,12 +4,16 @@
       <a-form-item label="交易日期">
         <a-date-picker v-model:value="tradeDate" value-format="YYYY-MM-DD" :disabled-date="disabledFutureDate" />
       </a-form-item>
-      <a-form-item label="行业主题">
+      <a-form-item label="板块范围">
+        <a-segmented v-model:value="sectorType" :options="sectorTypeOptions" @change="changeSectorType" />
+      </a-form-item>
+      <a-form-item label="行业/主题">
         <a-auto-complete
           v-model:value="keyword"
-          :options="themeOptions"
-          placeholder="例如：科技芯片、人工智能"
-          style="width: 260px"
+          :options="queryOptions"
+          placeholder="选择行业，或输入自定义主题"
+          style="width: 280px"
+          @select="selectKeyword"
           @pressEnter="analyze"
         />
       </a-form-item>
@@ -36,7 +40,7 @@
     <section class="market-summary">
       <div class="summary-item">
         <span class="summary-label">匹配板块</span>
-        <strong>{{ analysis.relatedSectors.length }}</strong>
+        <strong>{{ filteredSectors.length }}<small v-if="sectorFilter"> / {{ analysis.relatedSectors.length }}</small></strong>
       </div>
       <div class="summary-item">
         <span class="summary-label">平均涨跌</span>
@@ -48,7 +52,7 @@
       </div>
       <div class="summary-item">
         <span class="summary-label">相关事件</span>
-        <strong>{{ analysis.events.length }}</strong>
+        <strong>{{ filteredEvents.length }}<small v-if="newsFilter || newsMedia !== 'ALL'"> / {{ analysis.events.length }}</small></strong>
       </div>
       <div class="summary-source">
         <span>{{ analysis.marketSource || '--' }}</span>
@@ -59,15 +63,21 @@
     <div class="analysis-grid">
       <section class="analysis-section">
         <div class="section-header">
-          <div><FireOutlined /><h2>{{ keyword || '全市场' }}板块表现</h2></div>
+          <div><FireOutlined /><h2>{{ analysisTitle }}</h2></div>
           <span>{{ analysis.tradeDate }}</span>
+        </div>
+        <div class="section-filter">
+          <a-input v-model:value="sectorFilter" allow-clear placeholder="筛选板块名称或类型">
+            <template #prefix><SearchOutlined /></template>
+          </a-input>
+          <span>显示 {{ filteredSectors.length }} / {{ analysis.relatedSectors.length }}</span>
         </div>
         <a-table
           size="small"
           row-key="sectorCode"
           :columns="sectorColumns"
-          :data-source="analysis.relatedSectors"
-          :pagination="false"
+          :data-source="filteredSectors"
+          :pagination="sectorPagination"
           :scroll="{ y: 420 }"
         >
           <template #bodyCell="{ column, record }">
@@ -89,25 +99,31 @@
 
       <section class="analysis-section event-section">
         <div class="section-header">
-          <div><NotificationOutlined /><h2>热点新闻与大事件</h2></div>
+          <div><NotificationOutlined /><h2>{{ newsTitle }}</h2></div>
           <span>{{ analysis.newsSource || '--' }}</span>
         </div>
+        <div class="event-filter">
+          <a-input v-model:value="newsFilter" allow-clear placeholder="筛选标题、摘要或媒体">
+            <template #prefix><SearchOutlined /></template>
+          </a-input>
+          <a-select v-model:value="newsMedia" :options="newsMediaOptions" style="width: 150px" />
+        </div>
         <a-spin :spinning="loading">
-          <div v-if="analysis.events.length" class="event-list">
-            <article v-for="item in analysis.events" :key="item.eventId || item.sourceUrl" class="event-item">
+          <div v-if="filteredEvents.length" class="event-list">
+            <article v-for="item in filteredEvents" :key="item.eventId || item.sourceUrl" class="event-item">
               <a :href="item.sourceUrl" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
               <p v-if="item.summary">{{ item.summary }}</p>
               <div class="event-meta"><span>{{ item.mediaName || '公开资讯' }}</span><time>{{ item.publishTime }}</time></div>
             </article>
           </div>
-          <a-empty v-else description="所选日期暂无相关公开资讯" />
+          <a-empty v-else :description="analysis.events.length ? '没有符合筛选条件的资讯' : '所选日期暂无相关公开资讯'" />
         </a-spin>
       </section>
     </div>
 
     <section class="analysis-section security-section">
       <div class="section-header">
-        <div><FundOutlined /><h2>主题代表标的</h2></div>
+        <div><FundOutlined /><h2>{{ keyword === '全市场' ? '市场代表标的' : `${keyword}代表标的` }}</h2></div>
         <span>按相关板块成分股筛选</span>
       </div>
       <a-table
@@ -137,7 +153,7 @@
     <section class="analysis-section hot-section">
       <div class="section-header">
         <div><RiseOutlined /><h2>今日市场热榜</h2></div>
-        <span>当前行业与概念板块涨幅排序</span>
+        <span>{{ sectorTypeName }}涨幅排序</span>
       </div>
       <div class="hot-sector-list">
         <div v-for="(item, index) in analysis.hotSectors" :key="item.sectorCode" class="hot-sector-item">
@@ -163,13 +179,22 @@
   import MajorIndexMarket from './components/major-index-market.vue';
   import FundFlowPanel from './components/fund-flow-panel.vue';
 
-  const themeOptions = ['全市场', '科技芯片', '人工智能', '新能源', '医药生物', '金融', '军工', '消费'].map((value) => ({ value }));
+  const themeNames = ['科技芯片', '人工智能', '新能源', '医药生物', '金融', '军工', '消费'];
+  const sectorTypeOptions = [
+    { label: '行业', value: 'INDUSTRY' },
+    { label: '概念', value: 'CONCEPT' },
+    { label: '全部', value: 'ALL' },
+  ];
   const tradeDate = ref(dayjs().format('YYYY-MM-DD'));
-  const keyword = ref('科技芯片');
+  const sectorType = ref('INDUSTRY');
+  const keyword = ref('全市场');
+  const sectorFilter = ref('');
+  const newsFilter = ref('');
+  const newsMedia = ref('ALL');
   const loading = ref(false);
   const emptyAnalysis = () => ({
-    keyword: '', tradeDate: '', realtimeFlag: true, dataTime: '', marketSource: '', newsSource: '', dataNote: '',
-    matchedKeywords: [], hotSectors: [], relatedSectors: [], relatedSecurities: [], events: [], warnings: [],
+    keyword: '', sectorType: 'INDUSTRY', tradeDate: '', realtimeFlag: true, dataTime: '', marketSource: '', newsSource: '', dataNote: '',
+    matchedKeywords: [], industryOptions: [], conceptOptions: [], hotSectors: [], relatedSectors: [], relatedSecurities: [], events: [], warnings: [],
   });
   const analysis = reactive(emptyAnalysis());
 
@@ -192,7 +217,44 @@
     { title: '换手率', dataIndex: 'turnoverRate', width: 90, align: 'right' },
   ];
 
-  const validSectorChanges = computed(() => analysis.relatedSectors.map((item) => Number(item.changePct)).filter(Number.isFinite));
+  const sectorPagination = { pageSize: 20, showSizeChanger: true, pageSizeOptions: ['20', '50', '100'], showTotal: (total) => `共 ${total} 个板块` };
+  const queryOptions = computed(() => {
+    const allLabel = sectorType.value === 'INDUSTRY' ? '全部行业' : sectorType.value === 'CONCEPT' ? '全部概念' : '全市场';
+    const names = [];
+    if (sectorType.value === 'ALL') {
+      names.push(...themeNames);
+    }
+    if (sectorType.value !== 'CONCEPT') {
+      names.push(...analysis.industryOptions);
+    }
+    if (sectorType.value !== 'INDUSTRY') {
+      names.push(...analysis.conceptOptions);
+    }
+    return [{ label: allLabel, value: '全市场' }, ...Array.from(new Set(names)).map((value) => ({ label: value, value }))];
+  });
+  const filteredSectors = computed(() => {
+    const filter = sectorFilter.value.trim().toLowerCase();
+    if (!filter) return analysis.relatedSectors;
+    return analysis.relatedSectors.filter((item) => `${item.sectorName || ''} ${item.sectorType || ''}`.toLowerCase().includes(filter));
+  });
+  const newsMediaOptions = computed(() => [
+    { label: '全部媒体', value: 'ALL' },
+    ...Array.from(new Set(analysis.events.map((item) => item.mediaName || '公开资讯'))).map((value) => ({ label: value, value })),
+  ]);
+  const filteredEvents = computed(() => {
+    const filter = newsFilter.value.trim().toLowerCase();
+    return analysis.events.filter((item) => {
+      const media = item.mediaName || '公开资讯';
+      const mediaMatched = newsMedia.value === 'ALL' || media === newsMedia.value;
+      const textMatched = !filter || `${item.title || ''} ${item.summary || ''} ${media}`.toLowerCase().includes(filter);
+      return mediaMatched && textMatched;
+    });
+  });
+  const sectorTypeName = computed(() => ({ INDUSTRY: '行业板块', CONCEPT: '概念板块', ALL: '行业与概念板块' })[sectorType.value]);
+  const analysisTitle = computed(() => keyword.value === '全市场' ? `${sectorTypeName.value}表现` : `${keyword.value}板块表现`);
+  const newsTitle = computed(() => keyword.value === '全市场' ? '全市场热点新闻与大事件' : `${keyword.value}新闻与大事件`);
+
+  const validSectorChanges = computed(() => filteredSectors.value.map((item) => Number(item.changePct)).filter(Number.isFinite));
   const averageChange = computed(() => validSectorChanges.value.length
     ? validSectorChanges.value.reduce((total, value) => total + value, 0) / validSectorChanges.value.length
     : undefined);
@@ -204,14 +266,17 @@
     if (!keyword.value?.trim()) return message.warning('请输入行业主题');
     loading.value = true;
     try {
-      const result = await quantApi.getMarketAnalysis({ tradeDate: tradeDate.value, keyword: keyword.value.trim() });
+      const result = await quantApi.getMarketAnalysis({ tradeDate: tradeDate.value, keyword: keyword.value.trim(), sectorType: sectorType.value });
       Object.assign(analysis, emptyAnalysis(), result.data || {});
+      newsMedia.value = 'ALL';
     } catch (error) {
       smartSentry.captureError(error);
     } finally {
       loading.value = false;
     }
   }
+  function selectKeyword(value) { keyword.value = value; analyze(); }
+  function changeSectorType() { keyword.value = '全市场'; sectorFilter.value = ''; newsFilter.value = ''; analyze(); }
   function refresh() { analyze(); }
   function formatPrice(value) { return value == null ? '--' : Number(value).toFixed(Number(value) < 10 ? 3 : 2); }
   function formatPercent(value) { return value == null || !Number.isFinite(Number(value)) ? '--' : `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%`; }
@@ -229,13 +294,14 @@
 
 <style scoped lang="less">
   .analysis-page { min-width: 0; padding: 14px 18px 24px; background: #fff; }
-  .analysis-query { margin-bottom: 12px; }
+  .analysis-query { display: flex; flex-wrap: wrap; margin-bottom: 12px; }
   .ml8 { margin-left: 8px; }
   .data-note, .warning-note { margin-bottom: 10px; }
   .market-summary { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)) minmax(220px, 1.4fr); align-items: stretch; border: 1px solid #e7ebef; border-radius: 6px; margin-bottom: 18px; }
   .summary-item { display: flex; flex-direction: column; justify-content: center; min-height: 76px; padding: 12px 18px; border-right: 1px solid #edf0f3; }
   .summary-label { color: #7a8089; font-size: 12px; }
   .summary-item strong { margin-top: 5px; color: #172b3a; font-size: 22px; line-height: 1; }
+  .summary-item strong small { color: #87919b; font-size: 12px; font-weight: 400; }
   .summary-source { display: flex; flex-direction: column; justify-content: center; gap: 5px; padding: 12px 18px; color: #68727d; font-size: 12px; }
   .analysis-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(340px, 0.85fr); gap: 20px; }
   .analysis-section { min-width: 0; margin-bottom: 22px; }
@@ -243,6 +309,10 @@
   .section-header > div { display: flex; align-items: center; gap: 7px; color: #0f766e; }
   .section-header h2 { margin: 0; color: #172b3a; font-size: 16px; font-weight: 600; letter-spacing: 0; }
   .section-header > span { color: #87919b; font-size: 12px; }
+  .section-filter, .event-filter { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .section-filter .ant-input-affix-wrapper { max-width: 300px; }
+  .section-filter > span { flex: none; color: #87919b; font-size: 12px; }
+  .event-filter .ant-input-affix-wrapper { min-width: 0; }
   .sector-name { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .event-list { max-height: 470px; overflow-y: auto; padding-right: 4px; }
   .event-item { padding: 2px 0 13px; border-bottom: 1px solid #edf0f3; margin-bottom: 12px; }
@@ -270,5 +340,7 @@
     .analysis-page { padding: 10px; }
     .market-summary, .hot-sector-list { grid-template-columns: 1fr; }
     .summary-item { border-right: 0; border-bottom: 1px solid #edf0f3; }
+    .section-filter, .event-filter { align-items: stretch; flex-direction: column; }
+    .section-filter .ant-input-affix-wrapper, .event-filter .ant-select { width: 100% !important; max-width: none; }
   }
 </style>

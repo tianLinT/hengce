@@ -72,9 +72,11 @@ public class QuantAnalysisService {
             return ResponseDTO.userErrorParam("不能查询未来日期的行情与资讯");
         }
         String keyword = StringUtils.defaultIfBlank(form.getKeyword(), "全市场").trim();
+        String sectorType = normalizeSectorType(form.getSectorType());
         List<String> tokens = resolveTokens(keyword);
         MarketAnalysisVO vo = new MarketAnalysisVO();
         vo.setKeyword(keyword);
+        vo.setSectorType(sectorType);
         vo.setTradeDate(tradeDate);
         vo.setRealtimeFlag(today.equals(tradeDate));
         vo.setDataTime(LocalDateTime.now(CHINA_ZONE));
@@ -90,14 +92,23 @@ public class QuantAnalysisService {
         try {
             sectors = analysisClient.getAllSectors();
             sectors.sort(changeComparator());
-            vo.setHotSectors(limit(sectors, 12));
-            List<SectorHeatVO> related = "全市场".equals(keyword)
-                    ? new ArrayList<>(vo.getHotSectors())
-                    : sectors.stream().filter(item -> matchScore(item.getSectorName(), tokens) > 0)
+            vo.setIndustryOptions(sectorNames(sectors, "行业"));
+            vo.setConceptOptions(sectorNames(sectors, "概念"));
+            List<SectorHeatVO> scopedSectors = sectors.stream()
+                    .filter(item -> matchesSectorType(item, sectorType))
+                    .collect(Collectors.toList());
+            vo.setHotSectors(limit(scopedSectors, 12));
+            List<SectorHeatVO> related = isWholeMarket(keyword)
+                    ? limit(scopedSectors, "INDUSTRY".equals(sectorType) ? scopedSectors.size() : 200)
+                    : scopedSectors.stream().filter(item -> matchScore(item.getSectorName(), tokens) > 0)
                     .sorted(Comparator.<SectorHeatVO>comparingInt(item -> matchScore(item.getSectorName(), tokens)).reversed()
                             .thenComparing(changeComparator()))
-                    .limit(12).collect(Collectors.toList());
+                    .limit(50).collect(Collectors.toList());
             if (!today.equals(tradeDate)) {
+                if (isWholeMarket(keyword) && related.size() > 30) {
+                    related = limit(related, 30);
+                    vo.getWarnings().add("历史总览展示当前热度靠前的30个板块；可选择具体行业或概念查询其历史行情");
+                }
                 enrichHistoricalSectors(related, tradeDate, vo.getWarnings());
                 related.sort(changeComparator());
             }
@@ -124,7 +135,7 @@ public class QuantAnalysisService {
         }
         if (events.isEmpty()) {
             try {
-                String newsKeyword = "全市场".equals(keyword) ? "A股" : keyword;
+                String newsKeyword = isWholeMarket(keyword) ? "A股" : keyword;
                 events = newsClient == null
                         ? analysisClient.searchNews(newsKeyword, tradeDate, 20)
                         : newsClient.searchNews(newsKeyword, tradeDate, 20);
@@ -238,7 +249,7 @@ public class QuantAnalysisService {
     }
 
     private List<String> resolveTokens(String keyword) {
-        if ("全市场".equals(keyword)) {
+        if (isWholeMarket(keyword)) {
             return Collections.singletonList("A股");
         }
         Set<String> tokens = new LinkedHashSet<>();
@@ -249,6 +260,35 @@ public class QuantAnalysisService {
         }
         tokens.add(keyword);
         return new ArrayList<>(tokens);
+    }
+
+    private String normalizeSectorType(String sectorType) {
+        String value = StringUtils.defaultIfBlank(sectorType, "ALL").trim().toUpperCase();
+        return "INDUSTRY".equals(value) || "CONCEPT".equals(value) ? value : "ALL";
+    }
+
+    private boolean matchesSectorType(SectorHeatVO sector, String sectorType) {
+        if ("INDUSTRY".equals(sectorType)) {
+            return "行业".equals(sector.getSectorType());
+        }
+        if ("CONCEPT".equals(sectorType)) {
+            return "概念".equals(sector.getSectorType());
+        }
+        return true;
+    }
+
+    private List<String> sectorNames(List<SectorHeatVO> sectors, String sectorType) {
+        return sectors.stream()
+                .filter(item -> sectorType.equals(item.getSectorType()))
+                .map(SectorHeatVO::getSectorName)
+                .filter(StringUtils::isNotBlank)
+                .distinct()
+                .sorted()
+                .collect(Collectors.toList());
+    }
+
+    private boolean isWholeMarket(String keyword) {
+        return "全市场".equals(keyword) || "全部行业".equals(keyword) || "全部概念".equals(keyword);
     }
 
     private int matchScore(String sectorName, List<String> tokens) {

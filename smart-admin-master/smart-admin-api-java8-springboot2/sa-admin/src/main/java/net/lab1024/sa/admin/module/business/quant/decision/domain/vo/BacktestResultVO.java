@@ -21,9 +21,18 @@ public class BacktestResultVO {
     private BigDecimal benchmarkReturnPct;
     private BigDecimal maxDrawdownPct;
     private BigDecimal winRatePct;
+    private BigDecimal payoffRatio;
+    private BigDecimal profitFactor;
+    private BigDecimal sharpeRatio;
+    private BigDecimal calmarRatio;
+    private BigDecimal averageHoldingDays;
+    private BigDecimal totalFee;
+    private Integer consecutiveLossCount;
+    private Integer failedOrderCount;
     private Integer tradeCount;
     private Integer tradingDays;
     private String strategyDescription;
     private List<BacktestTradeVO> trades = new ArrayList<>();
+    private List<BacktestOrderVO> orders = new ArrayList<>();
     private List<BacktestPointVO> equityCurve = new ArrayList<>();
 }

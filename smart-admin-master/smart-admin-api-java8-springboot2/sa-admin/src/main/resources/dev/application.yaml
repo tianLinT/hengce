@@ -29,3 +29,15 @@ tickflow:
     max-requests-per-minute: 10
     max-symbols-per-request: 5
     cache-seconds: 30
+
+# 知兔免费版每日200次。证书只通过环境变量配置，禁止写入前端或提交到仓库。
+zhitu:
+  enabled: ${ZHITU_ENABLED:true}
+  base-url: https://api.zhituapi.com
+  token: ${ZHITU_TOKEN:005DA5DD-AD5E-40CB-8A87-D1617422316E}
+  daily-limit: ${ZHITU_DAILY_LIMIT:200}
+  quote-cache-seconds: 60
+  intraday-k-cache-seconds: 60
+  profile-cache-hours: 168
+  financial-cache-hours: 24
+  limit-price-cache-hours: 12

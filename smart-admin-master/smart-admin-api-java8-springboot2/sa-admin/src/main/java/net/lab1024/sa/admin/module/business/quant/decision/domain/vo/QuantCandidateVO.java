@@ -26,6 +26,7 @@ public class QuantCandidateVO {
     private Integer volumeScore;
     private Integer riskScore;
     private Integer stabilityScore;
+    private Integer fundamentalScore;
     private String candidateLevel;
     private String riskLevel;
     private BigDecimal entryLow;

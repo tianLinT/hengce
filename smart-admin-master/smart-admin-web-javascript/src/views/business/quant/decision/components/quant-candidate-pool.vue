@@ -38,7 +38,7 @@
         <template v-else-if="column.dataIndex === 'totalScore'"><strong class="score-value">{{ record.totalScore }}</strong></template>
         <template v-else-if="column.dataIndex === 'closePrice'">{{ formatPrice(record.closePrice) }}</template>
         <template v-else-if="['changePct', 'return20Pct'].includes(column.dataIndex)"><span :class="priceClass(record[column.dataIndex])">{{ signedPct(record[column.dataIndex]) }}</span></template>
-        <template v-else-if="column.dataIndex === 'factorScores'"><span class="factor-text">趋{{ record.trendScore }} · 动{{ record.momentumScore }} · 量{{ record.volumeScore }} · 风{{ record.riskScore }}</span></template>
+        <template v-else-if="column.dataIndex === 'factorScores'"><span class="factor-text">趋{{ record.trendScore }} · 动{{ record.momentumScore }} · 量{{ record.volumeScore }} · 风{{ record.riskScore }} · 财{{ record.fundamentalScore ?? 0 }}</span></template>
         <template v-else-if="column.dataIndex === 'entryRange'">{{ formatPrice(record.entryLow) }} - {{ formatPrice(record.entryHigh) }}</template>
         <template v-else-if="column.dataIndex === 'stopLoss'"><span class="price-down">{{ formatPrice(record.stopLoss) }}</span></template>
         <template v-else-if="column.dataIndex === 'targetPrice'"><span class="price-up">{{ formatPrice(record.targetPrice) }}</span></template>

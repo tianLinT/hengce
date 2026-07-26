@@ -14,6 +14,7 @@ public class QuantFactorConfigEntity {
     private Integer volumeWeight;
     private Integer riskWeight;
     private Integer stabilityWeight;
+    private Integer fundamentalWeight;
     private Integer buyScore;
     private Integer holdScore;
     private Integer sellScore;

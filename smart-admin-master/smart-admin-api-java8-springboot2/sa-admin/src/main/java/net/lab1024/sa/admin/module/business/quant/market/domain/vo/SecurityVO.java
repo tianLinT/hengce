@@ -16,5 +16,14 @@ public class SecurityVO {
     private String region;
     private LocalDate listingDate;
     private Boolean listedFlag;
+    private String qualityStatus;
+    private String qualityStatusLabel;
+    private Integer actualKlineCount;
+    private Integer expectedKlineCount;
+    private LocalDate earliestKlineDate;
+    private LocalDate latestKlineDate;
+    private Integer missingCount;
+    private String qualityProblemReason;
+    private LocalDateTime qualityCheckTime;
     private LocalDateTime updateTime;
 }

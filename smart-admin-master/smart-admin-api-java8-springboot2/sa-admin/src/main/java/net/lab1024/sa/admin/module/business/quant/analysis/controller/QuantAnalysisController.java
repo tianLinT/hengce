@@ -24,7 +24,7 @@ public class QuantAnalysisController {
     private QuantAnalysisService analysisService;
 
     @PostMapping("/overview")
-    @Operation(summary = "查询行情分析与大事件", description = "按日期和主题聚合行业/概念热度、代表标的及财经新闻；历史日期使用对应交易日快照。")
+    @Operation(summary = "查询行情分析与大事件", description = "按日期、行业主题和板块范围聚合行业/概念热度、代表标的及财经新闻；历史日期使用对应交易日快照。")
     @SaCheckPermission("quant:analysis:query")
     public ResponseDTO<MarketAnalysisVO> overview(@RequestBody @Valid MarketAnalysisQueryForm form) {
         return analysisService.analyze(form);

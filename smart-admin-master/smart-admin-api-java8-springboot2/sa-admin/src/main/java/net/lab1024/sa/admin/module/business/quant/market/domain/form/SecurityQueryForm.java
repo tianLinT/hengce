@@ -13,4 +13,6 @@ public class SecurityQueryForm extends PageParam {
     private String securityType;
     @Schema(description = "SH/SZ/BJ")
     private String market;
+    @Schema(description = "COMPLETE/INSUFFICIENT_HISTORY/MISSING_LATEST/MIDDLE_GAP/PRICE_ANOMALY/SYNC_FAILED/UNCHECKED")
+    private String qualityStatus;
 }

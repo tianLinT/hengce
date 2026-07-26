@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS `t_quant_strategy_version` (
   `volume_weight` int NOT NULL,
   `risk_weight` int NOT NULL,
   `stability_weight` int NOT NULL,
+  `fundamental_weight` int NOT NULL,
   `buy_score` int NOT NULL,
   `hold_score` int NOT NULL,
   `sell_score` int NOT NULL,

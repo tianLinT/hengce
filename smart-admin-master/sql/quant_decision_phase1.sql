@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS `t_quant_portfolio_setting` (
   `total_capital` decimal(20,2) NOT NULL DEFAULT 100000 COMMENT '账户总资金',
   `max_total_position_pct` decimal(7,2) NOT NULL DEFAULT 70 COMMENT '总仓位上限百分比',
   `max_single_position_pct` decimal(7,2) NOT NULL DEFAULT 10 COMMENT '单只仓位上限百分比',
+  `risk_budget_pct` decimal(7,2) NOT NULL DEFAULT 1.00 COMMENT '单笔风险预算占账户资金百分比',
   `risk_profile` varchar(20) NOT NULL DEFAULT 'BALANCED' COMMENT 'CONSERVATIVE/BALANCED/AGGRESSIVE',
   `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,

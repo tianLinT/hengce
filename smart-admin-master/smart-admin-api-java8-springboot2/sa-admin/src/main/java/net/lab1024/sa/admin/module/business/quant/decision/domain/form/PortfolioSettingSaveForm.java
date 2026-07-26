@@ -25,6 +25,11 @@ public class PortfolioSettingSaveForm {
     @DecimalMax(value = "100", message = "单只仓位上限不能大于100%")
     private BigDecimal maxSinglePositionPct;
 
+    @NotNull(message = "单笔风险预算不能为空")
+    @DecimalMin(value = "0.01", message = "单笔风险预算不能小于0.01%")
+    @DecimalMax(value = "20", message = "单笔风险预算不能大于20%")
+    private BigDecimal riskBudgetPct;
+
     @Pattern(regexp = "CONSERVATIVE|BALANCED|AGGRESSIVE", message = "风险偏好不正确")
     private String riskProfile = "BALANCED";
 }

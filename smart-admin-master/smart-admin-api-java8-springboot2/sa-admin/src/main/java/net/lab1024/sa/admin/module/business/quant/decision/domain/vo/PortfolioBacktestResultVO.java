@@ -1,0 +1,41 @@
+package net.lab1024.sa.admin.module.business.quant.decision.domain.vo;
+
+import lombok.Data;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+
+@Data
+public class PortfolioBacktestResultVO {
+    private Long runId;
+    private LocalDate startDate;
+    private LocalDate endDate;
+    private String poolDescription;
+    private Integer securityCount;
+    private String strategyVersionName;
+    private BigDecimal initialCapital;
+    private BigDecimal finalEquity;
+    private BigDecimal finalCash;
+    private BigDecimal totalReturnPct;
+    private BigDecimal annualizedReturnPct;
+    private BigDecimal maxDrawdownPct;
+    private BigDecimal sharpeRatio;
+    private BigDecimal calmarRatio;
+    private BigDecimal turnoverRatePct;
+    private BigDecimal totalFee;
+    private Integer tradeCount;
+    private Integer failedOrderCount;
+    private Integer maxObservedPositionCount;
+    private String benchmarkCode;
+    private String benchmarkName;
+    private String benchmarkStatus;
+    private String benchmarkNote;
+    private BigDecimal benchmarkReturnPct;
+    private BigDecimal excessReturnPct;
+    private String industryConcentrationStatus;
+    private List<PortfolioBacktestPointVO> equityCurve = new ArrayList<>();
+    private List<PortfolioBacktestOrderVO> orders = new ArrayList<>();
+    private List<PortfolioBacktestHoldingVO> holdings = new ArrayList<>();
+}

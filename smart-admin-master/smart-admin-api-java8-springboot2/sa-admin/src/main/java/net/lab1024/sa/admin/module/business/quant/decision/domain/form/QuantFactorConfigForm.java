@@ -15,6 +15,7 @@ public class QuantFactorConfigForm {
     @NotNull @Min(0) private Integer volumeWeight;
     @NotNull @Min(0) private Integer riskWeight;
     @NotNull @Min(0) private Integer stabilityWeight;
+    @NotNull @Min(0) private Integer fundamentalWeight;
     @NotNull @Min(1) @Max(100) private Integer buyScore;
     @NotNull @Min(1) @Max(100) private Integer holdScore;
     @NotNull @Min(1) @Max(100) private Integer sellScore;

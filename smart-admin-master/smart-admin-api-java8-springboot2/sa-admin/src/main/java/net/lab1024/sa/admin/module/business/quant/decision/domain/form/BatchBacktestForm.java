@@ -21,10 +21,20 @@ public class BatchBacktestForm {
 
     @DecimalMin(value = "1000", message = "初始资金不能小于1000")
     private BigDecimal initialCapital = new BigDecimal("100000");
+    @DecimalMin("1") @DecimalMax("100")
+    private BigDecimal maxTotalPositionPct = new BigDecimal("70");
+    @DecimalMin("1") @DecimalMax("100")
+    private BigDecimal maxSinglePositionPct = new BigDecimal("10");
+    @DecimalMin("0.01") @DecimalMax("20")
+    private BigDecimal riskBudgetPct = new BigDecimal("1");
     @DecimalMin("0") @DecimalMax("0.02")
     private BigDecimal commissionRate = new BigDecimal("0.00025");
+    @DecimalMin("0") @DecimalMax("100")
+    private BigDecimal minimumCommission = new BigDecimal("5");
     @DecimalMin("0") @DecimalMax("0.02")
     private BigDecimal stampDutyRate = new BigDecimal("0.0005");
+    @DecimalMin("0") @DecimalMax("0.02")
+    private BigDecimal transferFeeRate = new BigDecimal("0.00001");
     @DecimalMin("0") @DecimalMax("0.02")
     private BigDecimal slippageRate = new BigDecimal("0.001");
 

@@ -5,14 +5,17 @@ import net.lab1024.sa.admin.module.business.quant.analysis.service.QuantFundFlow
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantCandidateDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.dto.CandidateQuoteRowDTO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.CandidateQueryForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidatePoolVO;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -33,10 +36,18 @@ class QuantCandidateServiceTest {
     private QuantFundFlowService quantFundFlowService;
     @Mock
     private EastmoneyAnalysisClient eastmoneyAnalysisClient;
+    @Mock
+    private QuantFactorConfigService quantFactorConfigService;
     @Spy
     private QuantDecisionEngine quantDecisionEngine = new QuantDecisionEngine();
     @InjectMocks
     private QuantCandidateService service;
+
+    @BeforeEach
+    void setUpFactorConfig() {
+        when(quantFactorConfigService.getConfig()).thenReturn(defaultConfig());
+        ReflectionTestUtils.setField(quantDecisionEngine, "factorConfigService", quantFactorConfigService);
+    }
 
     @Test
     void shouldBuildCandidateFromCompleteLocalDailyQuotes() {
@@ -55,7 +66,7 @@ class QuantCandidateServiceTest {
         assertTrue(result.getCandidates().get(0).getTotalScore() >= 70);
         assertEquals("未匹配强流入板块", result.getCandidates().get(0).getCapitalFlowStatus());
         assertEquals(1, result.getLocalDataSecurityCount());
-        assertTrue(result.getDiagnostics().stream().anyMatch(item -> item.contains("最高技术评分")));
+        assertTrue(result.getDiagnostics().stream().anyMatch(item -> item.contains("最高综合评分")));
     }
 
     @Test
@@ -96,5 +107,15 @@ class QuantCandidateServiceTest {
             result.add(row);
         }
         return result;
+    }
+
+    private QuantFactorConfigEntity defaultConfig() {
+        QuantFactorConfigEntity config = new QuantFactorConfigEntity();
+        config.setTrendWeight(30);
+        config.setMomentumWeight(20);
+        config.setVolumeWeight(15);
+        config.setRiskWeight(20);
+        config.setStabilityWeight(15);
+        return config;
     }
 }

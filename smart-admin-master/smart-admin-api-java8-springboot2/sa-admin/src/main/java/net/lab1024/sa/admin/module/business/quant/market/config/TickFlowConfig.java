@@ -15,6 +15,11 @@ public class TickFlowConfig {
 
     private String apiKey = "";
 
+    /** 无独立交易日历接口时，用于生成A股交易日历的基准指数。 */
+    private String calendarBenchmarkSymbol = "000001.SH";
+
+    private int calendarLookbackCount = 1800;
+
     private Realtime realtime = new Realtime();
 
     @Data

@@ -1,0 +1,404 @@
+package net.lab1024.sa.admin.module.business.quant.decision.service;
+
+import lombok.AllArgsConstructor;
+import lombok.Data;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.form.BacktestForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PortfolioBacktestForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestHoldingVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestOrderVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestPointVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestResultVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeSet;
+
+/** Shared-cash, deterministic daily portfolio backtest. */
+public class QuantPortfolioBacktestEngine {
+
+    private static final BigDecimal ONE_HUNDRED = new BigDecimal("100");
+    private final QuantDecisionEngine decisionEngine = new QuantDecisionEngine();
+    private final QuantTradeExecutionEngine executionEngine = new QuantTradeExecutionEngine();
+
+    public PortfolioBacktestResultVO run(List<SecurityData> inputs, QuantFactorConfigEntity config,
+                                         PortfolioBacktestForm form, Map<LocalDate, BigDecimal> benchmarkCloses) {
+        List<SecurityData> securities = prepareInputs(inputs);
+        List<LocalDate> dates = resolveDates(securities, form.getStartDate(), form.getEndDate());
+        if (dates.isEmpty()) throw new IllegalArgumentException("组合回测区间内没有可用行情");
+        if (form.getStartDate() == null && dates.size() > 250) dates = new ArrayList<>(dates.subList(dates.size() - 250, dates.size()));
+
+        PortfolioBacktestResultVO result = new PortfolioBacktestResultVO();
+        result.setStartDate(dates.get(0)); result.setEndDate(dates.get(dates.size() - 1));
+        result.setInitialCapital(money(form.getInitialCapital())); result.setSecurityCount(securities.size());
+        result.setIndustryConcentrationStatus("行业归属数据尚未接入，当前不生成虚假的行业集中度");
+
+        BacktestForm tradeForm = toTradeForm(form);
+        Map<Long, PositionState> positions = new LinkedHashMap<>();
+        Map<Long, Integer> lastExitDayIndexes = new HashMap<>();
+        Map<Long, BigDecimal> lastClose = new HashMap<>();
+        BigDecimal cash = form.getInitialCapital();
+        BigDecimal totalFee = BigDecimal.ZERO;
+        BigDecimal turnover = BigDecimal.ZERO;
+        BigDecimal peak = form.getInitialCapital();
+        BigDecimal maxDrawdown = BigDecimal.ZERO;
+        int tradeCount = 0;
+        int maxObservedPositions = 0;
+
+        BenchmarkContext benchmark = createBenchmarkContext(benchmarkCloses, dates, form.getInitialCapital());
+        for (int dayIndex = 0; dayIndex < dates.size(); dayIndex++) {
+            LocalDate date = dates.get(dayIndex);
+            Map<Long, QuantDailyQuoteEntity> todayQuotes = new HashMap<>();
+            for (SecurityData data : securities) {
+                QuantDailyQuoteEntity quote = data.quoteByDate.get(date);
+                if (quote != null) {
+                    todayQuotes.put(data.security.getSecurityId(), quote);
+                    if (quote.getClosePrice() != null && quote.getClosePrice().signum() > 0) lastClose.put(data.security.getSecurityId(), quote.getClosePrice());
+                }
+            }
+
+            Map<Long, SignalContext> signals = buildSignals(securities, date, config);
+            List<Long> heldIds = new ArrayList<>(positions.keySet());
+            Collections.sort(heldIds);
+            Map<Long, Boolean> soldToday = new HashMap<>();
+
+            for (Long securityId : heldIds) {
+                PositionState position = positions.get(securityId);
+                SecurityData data = position.data;
+                QuantDailyQuoteEntity quote = todayQuotes.get(securityId);
+                SignalContext signal = signals.get(securityId);
+                String reason = null;
+                BigDecimal rawPrice = null;
+                boolean stop = quote != null && quote.getLowPrice() != null && position.stopLoss != null
+                        && quote.getLowPrice().compareTo(position.stopLoss) <= 0;
+                boolean target = quote != null && quote.getHighPrice() != null && position.targetPrice != null
+                        && quote.getHighPrice().compareTo(position.targetPrice) >= 0;
+                if (stop) {
+                    rawPrice = quote.getOpenPrice() != null && quote.getOpenPrice().compareTo(position.stopLoss) < 0
+                            ? quote.getOpenPrice() : position.stopLoss;
+                    reason = target ? "同日止损止盈均触发，保守按ATR止损" : "ATR止损";
+                } else if (target) {
+                    rawPrice = position.targetPrice; reason = "ATR止盈";
+                } else if (signal != null && signal.score < config.getSellScore()) {
+                    rawPrice = quote == null ? BigDecimal.ZERO : quote.getOpenPrice(); reason = "评分转弱，清仓";
+                } else if (signal != null && signal.score < config.getHoldScore()) {
+                    rawPrice = quote == null ? BigDecimal.ZERO : quote.getOpenPrice(); reason = "评分转弱，减仓" + config.getReducePositionPct() + "%";
+                } else if (dayIndex - position.buyDayIndex >= config.getMaxHoldingDays()) {
+                    rawPrice = quote == null ? BigDecimal.ZERO : quote.getOpenPrice(); reason = "达到最大持有天数";
+                }
+                if (reason == null) continue;
+
+                boolean partial = reason.contains("减仓");
+                BigDecimal requested = partial ? boardLot(position.quantity.multiply(BigDecimal.valueOf(config.getReducePositionPct()))
+                        .divide(ONE_HUNDRED, 0, RoundingMode.UP), data.security.getSecurityType()) : position.quantity;
+                if (requested.signum() <= 0) continue;
+                QuantDailyQuoteEntity executableQuote = quote == null ? blankQuote(date) : quote;
+                QuantTradeExecutionEngine.Execution execution = executionEngine.sell(data.security, executableQuote,
+                        signal == null ? date.minusDays(1) : signal.signalDate, position.lastBuyDate,
+                        requested.min(position.quantity), rawPrice == null ? BigDecimal.ZERO : rawPrice, tradeForm, reason);
+                result.getOrders().add(toOrder(data.security, execution, requested, signal));
+                if (!execution.isAccepted()) continue;
+
+                BigDecimal gross = execution.getPrice().multiply(execution.getQuantity());
+                BigDecimal costBasis = position.positionCost.multiply(execution.getQuantity())
+                        .divide(position.quantity, 8, RoundingMode.HALF_UP);
+                cash = cash.add(gross.subtract(execution.getFee()));
+                position.positionCost = position.positionCost.subtract(costBasis).max(BigDecimal.ZERO);
+                position.quantity = position.quantity.subtract(execution.getQuantity());
+                totalFee = totalFee.add(execution.getFee()); turnover = turnover.add(gross); tradeCount++;
+                soldToday.put(securityId, true);
+                if (position.quantity.signum() == 0) {
+                    positions.remove(securityId);
+                    lastExitDayIndexes.put(securityId, dayIndex);
+                }
+            }
+
+            List<BuyCandidate> candidates = new ArrayList<>();
+            for (SecurityData data : securities) {
+                SignalContext signal = signals.get(data.security.getSecurityId());
+                if (signal != null && signal.score >= config.getBuyScore() && !Boolean.TRUE.equals(soldToday.get(data.security.getSecurityId()))) {
+                    candidates.add(new BuyCandidate(data, signal));
+                }
+            }
+            candidates.sort(Comparator.comparingInt((BuyCandidate item) -> item.signal.score).reversed()
+                    .thenComparing(item -> item.data.security.getSecurityId()));
+
+            for (BuyCandidate candidate : candidates) {
+                SecurityData data = candidate.data;
+                Long securityId = data.security.getSecurityId();
+                Integer lastExitDayIndex = lastExitDayIndexes.get(securityId);
+                if (lastExitDayIndex != null && dayIndex - lastExitDayIndex <= config.getCooldownDays()) continue;
+                PositionState existing = positions.get(securityId);
+                QuantDailyQuoteEntity quote = todayQuotes.get(securityId);
+                if (existing == null && positions.size() >= form.getMaxPositions()) {
+                    result.getOrders().add(rejectedOrder(data.security, date, candidate.signal, "达到最大持仓数量"));
+                    continue;
+                }
+                BigDecimal marketValue = portfolioMarketValue(positions, todayQuotes, lastClose);
+                BigDecimal totalCap = form.getInitialCapital().multiply(form.getMaxTotalPositionPct())
+                        .divide(ONE_HUNDRED, 8, RoundingMode.DOWN);
+                BigDecimal remainingTotalCap = totalCap.subtract(marketValue).max(BigDecimal.ZERO);
+                if (remainingTotalCap.compareTo(new BigDecimal("1")) < 0) {
+                    result.getOrders().add(rejectedOrder(data.security, date, candidate.signal, "达到组合总仓位上限"));
+                    continue;
+                }
+
+                QuantDailyQuoteEntity executableQuote = quote == null ? blankQuote(date) : quote;
+                BigDecimal referencePrice = quote == null ? BigDecimal.ZERO : quote.getOpenPrice();
+                BigDecimal atr = candidate.signal.metrics.getAtr14() == null
+                        ? referencePrice.multiply(new BigDecimal("0.03")) : candidate.signal.metrics.getAtr14();
+                BigDecimal estimatedPrice = referencePrice.multiply(BigDecimal.ONE.add(form.getSlippageRate()));
+                BigDecimal stopLoss = estimatedPrice.subtract(atr.multiply(config.getAtrStopMultiplier()))
+                        .max(estimatedPrice.multiply(new BigDecimal("0.85")));
+                BigDecimal available = cash.min(remainingTotalCap);
+                QuantTradeExecutionEngine.Execution execution = executionEngine.buy(data.security, executableQuote,
+                        candidate.signal.signalDate, available, existing == null ? BigDecimal.ZERO : existing.quantity,
+                        existing == null ? BigDecimal.ZERO : existing.positionCost, stopLoss, tradeForm);
+                result.getOrders().add(toOrder(data.security, execution, execution.getQuantity(), candidate.signal));
+                if (!execution.isAccepted()) continue;
+
+                BigDecimal amount = execution.getPrice().multiply(execution.getQuantity());
+                if (existing == null) {
+                    existing = new PositionState(data); existing.buyDayIndex = dayIndex;
+                    existing.firstBuyDate = date; positions.put(securityId, existing);
+                }
+                BigDecimal oldGross = existing.averagePrice.multiply(existing.quantity);
+                BigDecimal newQuantity = existing.quantity.add(execution.getQuantity());
+                existing.averagePrice = oldGross.add(amount).divide(newQuantity, 8, RoundingMode.HALF_UP);
+                existing.quantity = newQuantity;
+                existing.positionCost = existing.positionCost.add(amount).add(execution.getFee());
+                existing.stopLoss = stopLoss;
+                existing.targetPrice = execution.getPrice().add(atr.multiply(config.getAtrTakeProfitMultiplier()));
+                existing.lastBuyDate = date;
+                cash = cash.subtract(amount.add(execution.getFee()));
+                totalFee = totalFee.add(execution.getFee()); turnover = turnover.add(amount);
+            }
+
+            BigDecimal marketValue = portfolioMarketValue(positions, todayQuotes, lastClose);
+            BigDecimal equity = cash.add(marketValue);
+            if (cash.signum() < 0) throw new IllegalStateException("组合回测出现负现金");
+            peak = peak.max(equity);
+            maxDrawdown = maxDrawdown.min(equity.subtract(peak).divide(peak, 8, RoundingMode.HALF_UP));
+            BigDecimal benchmarkEquity = benchmark.equity(date);
+            result.getEquityCurve().add(point(date, cash, marketValue, equity, positions.size(), benchmarkEquity, form.getInitialCapital()));
+            addHoldingSnapshots(result, date, positions, todayQuotes, lastClose, equity);
+            maxObservedPositions = Math.max(maxObservedPositions, positions.size());
+        }
+
+        PortfolioBacktestPointVO last = result.getEquityCurve().get(result.getEquityCurve().size() - 1);
+        result.setFinalCash(last.getCash()); result.setFinalEquity(last.getTotalEquity());
+        result.setTotalReturnPct(percent(last.getTotalEquity().subtract(form.getInitialCapital()), form.getInitialCapital()));
+        long calendarDays = Math.max(1, ChronoUnit.DAYS.between(result.getStartDate(), result.getEndDate()));
+        double annualized = Math.pow(last.getTotalEquity().divide(form.getInitialCapital(), 10, RoundingMode.HALF_UP).doubleValue(), 365.0 / calendarDays) - 1;
+        result.setAnnualizedReturnPct(BigDecimal.valueOf(annualized * 100).setScale(2, RoundingMode.HALF_UP));
+        result.setMaxDrawdownPct(maxDrawdown.multiply(ONE_HUNDRED).setScale(2, RoundingMode.HALF_UP));
+        result.setSharpeRatio(sharpe(result.getEquityCurve()));
+        result.setCalmarRatio(result.getMaxDrawdownPct().signum() == 0 ? BigDecimal.ZERO
+                : result.getAnnualizedReturnPct().divide(result.getMaxDrawdownPct().abs(), 2, RoundingMode.HALF_UP));
+        result.setTurnoverRatePct(turnover.divide(form.getInitialCapital(), 8, RoundingMode.HALF_UP)
+                .multiply(ONE_HUNDRED).setScale(2, RoundingMode.HALF_UP));
+        result.setTotalFee(money(totalFee)); result.setTradeCount(tradeCount);
+        result.setFailedOrderCount((int) result.getOrders().stream().filter(item -> "FAILED".equals(item.getStatus())).count());
+        result.setMaxObservedPositionCount(maxObservedPositions);
+        result.setBenchmarkStatus(benchmark.available ? "AVAILABLE" : "MISSING");
+        result.setBenchmarkNote(benchmark.available ? "使用真实指数日线，并按组合回测交易日对齐" : "未取得真实指数日线，不使用任何标的收益冒充市场基准");
+        result.setBenchmarkReturnPct(benchmark.returnPct());
+        result.setExcessReturnPct(benchmark.available ? result.getTotalReturnPct().subtract(result.getBenchmarkReturnPct()) : null);
+        return result;
+    }
+
+    private List<SecurityData> prepareInputs(List<SecurityData> inputs) {
+        List<SecurityData> result = new ArrayList<>();
+        if (inputs != null) result.addAll(inputs);
+        result.sort(Comparator.comparing(item -> item.security.getSecurityId()));
+        for (SecurityData data : result) {
+            data.quotes.sort(Comparator.comparing(QuantDailyQuoteEntity::getTradeDate));
+            data.quoteByDate = new HashMap<>();
+            for (QuantDailyQuoteEntity quote : data.quotes) data.quoteByDate.put(quote.getTradeDate(), quote);
+        }
+        return result;
+    }
+
+    private List<LocalDate> resolveDates(List<SecurityData> securities, LocalDate start, LocalDate end) {
+        TreeSet<LocalDate> dates = new TreeSet<>();
+        for (SecurityData data : securities) for (QuantDailyQuoteEntity quote : data.quotes) {
+            if ((start == null || !quote.getTradeDate().isBefore(start)) && (end == null || !quote.getTradeDate().isAfter(end))) dates.add(quote.getTradeDate());
+        }
+        return new ArrayList<>(dates);
+    }
+
+    private Map<Long, SignalContext> buildSignals(List<SecurityData> securities, LocalDate date, QuantFactorConfigEntity config) {
+        Map<Long, SignalContext> result = new HashMap<>();
+        for (SecurityData data : securities) {
+            int index = priorIndex(data.quotes, date);
+            if (index < 59) continue;
+            QuantDecisionEngine.Metrics metrics = decisionEngine.evaluate(data.quotes, index, config);
+            if (metrics.isSufficient()) result.put(data.security.getSecurityId(), new SignalContext(metrics.getScore(), data.quotes.get(index).getTradeDate(), metrics));
+        }
+        return result;
+    }
+
+    private int priorIndex(List<QuantDailyQuoteEntity> quotes, LocalDate date) {
+        int low = 0, high = quotes.size() - 1, result = -1;
+        while (low <= high) {
+            int mid = (low + high) >>> 1;
+            if (quotes.get(mid).getTradeDate().isBefore(date)) { result = mid; low = mid + 1; }
+            else high = mid - 1;
+        }
+        return result;
+    }
+
+    private BacktestForm toTradeForm(PortfolioBacktestForm source) {
+        BacktestForm form = new BacktestForm();
+        form.setInitialCapital(source.getInitialCapital()); form.setMaxTotalPositionPct(new BigDecimal("100"));
+        form.setMaxSinglePositionPct(source.getMaxSinglePositionPct()); form.setRiskBudgetPct(source.getRiskBudgetPct());
+        form.setCommissionRate(source.getCommissionRate()); form.setMinimumCommission(source.getMinimumCommission());
+        form.setStampDutyRate(source.getStampDutyRate()); form.setTransferFeeRate(source.getTransferFeeRate());
+        form.setSlippageRate(source.getSlippageRate()); return form;
+    }
+
+    private PortfolioBacktestOrderVO toOrder(QuantSecurityEntity security, QuantTradeExecutionEngine.Execution execution,
+                                             BigDecimal requested, SignalContext signal) {
+        PortfolioBacktestOrderVO order = new PortfolioBacktestOrderVO();
+        order.setSignalDate(execution.getSignalDate()); order.setTradeDate(execution.getOrderDate());
+        order.setSecurityId(security.getSecurityId()); order.setSymbol(security.getSymbol()); order.setSecurityName(security.getSecurityName());
+        order.setSide(execution.getSide()); order.setStatus(execution.isAccepted() ? "FILLED" : "FAILED");
+        order.setRequestedQuantity(requested); order.setFilledQuantity(execution.isAccepted() ? execution.getQuantity() : BigDecimal.ZERO);
+        order.setFillPrice(execution.isAccepted() ? price(execution.getPrice()) : null);
+        order.setAmount(execution.isAccepted() ? money(execution.getPrice().multiply(execution.getQuantity())) : BigDecimal.ZERO);
+        order.setFee(execution.isAccepted() ? money(execution.getFee()) : BigDecimal.ZERO);
+        order.setScore(signal == null ? null : signal.score); order.setReason(execution.getReason()); return order;
+    }
+
+    private PortfolioBacktestOrderVO rejectedOrder(QuantSecurityEntity security, LocalDate date, SignalContext signal, String reason) {
+        PortfolioBacktestOrderVO order = new PortfolioBacktestOrderVO();
+        order.setSignalDate(signal.signalDate); order.setTradeDate(date); order.setSecurityId(security.getSecurityId());
+        order.setSymbol(security.getSymbol()); order.setSecurityName(security.getSecurityName()); order.setSide("BUY");
+        order.setStatus("FAILED"); order.setRequestedQuantity(BigDecimal.ZERO); order.setFilledQuantity(BigDecimal.ZERO);
+        order.setAmount(BigDecimal.ZERO); order.setFee(BigDecimal.ZERO); order.setScore(signal.score); order.setReason(reason); return order;
+    }
+
+    private BigDecimal portfolioMarketValue(Map<Long, PositionState> positions, Map<Long, QuantDailyQuoteEntity> today,
+                                            Map<Long, BigDecimal> lastClose) {
+        BigDecimal result = BigDecimal.ZERO;
+        for (PositionState position : positions.values()) {
+            QuantDailyQuoteEntity quote = today.get(position.data.security.getSecurityId());
+            BigDecimal close = quote != null && quote.getClosePrice() != null ? quote.getClosePrice() : lastClose.get(position.data.security.getSecurityId());
+            if (close != null) result = result.add(close.multiply(position.quantity));
+        }
+        return result;
+    }
+
+    private void addHoldingSnapshots(PortfolioBacktestResultVO result, LocalDate date, Map<Long, PositionState> positions,
+                                     Map<Long, QuantDailyQuoteEntity> today, Map<Long, BigDecimal> lastClose, BigDecimal equity) {
+        List<PositionState> states = new ArrayList<>(positions.values());
+        states.sort(Comparator.comparing(item -> item.data.security.getSecurityId()));
+        for (PositionState position : states) {
+            Long id = position.data.security.getSecurityId();
+            QuantDailyQuoteEntity quote = today.get(id);
+            BigDecimal close = quote != null && quote.getClosePrice() != null ? quote.getClosePrice() : lastClose.get(id);
+            if (close == null) continue;
+            BigDecimal marketValue = close.multiply(position.quantity);
+            PortfolioBacktestHoldingVO holding = new PortfolioBacktestHoldingVO();
+            holding.setTradeDate(date); holding.setSecurityId(id); holding.setSymbol(position.data.security.getSymbol());
+            holding.setSecurityName(position.data.security.getSecurityName()); holding.setQuantity(position.quantity);
+            holding.setAverageCost(price(position.averagePrice)); holding.setClosePrice(price(close)); holding.setMarketValue(money(marketValue));
+            holding.setUnrealizedProfit(money(marketValue.subtract(position.positionCost)));
+            holding.setPositionPct(percent(marketValue, equity)); result.getHoldings().add(holding);
+        }
+    }
+
+    private PortfolioBacktestPointVO point(LocalDate date, BigDecimal cash, BigDecimal marketValue, BigDecimal equity,
+                                           int count, BigDecimal benchmark, BigDecimal initialCapital) {
+        PortfolioBacktestPointVO point = new PortfolioBacktestPointVO();
+        point.setTradeDate(date); point.setCash(money(cash)); point.setMarketValue(money(marketValue));
+        point.setTotalEquity(money(equity)); point.setPositionPct(percent(marketValue, equity)); point.setPositionCount(count);
+        point.setBenchmarkEquity(benchmark == null ? null : money(benchmark)); return point;
+    }
+
+    private QuantDailyQuoteEntity blankQuote(LocalDate date) {
+        QuantDailyQuoteEntity quote = new QuantDailyQuoteEntity(); quote.setTradeDate(date); return quote;
+    }
+
+    private BigDecimal boardLot(BigDecimal quantity, String type) {
+        BigDecimal lot = ("STOCK".equalsIgnoreCase(type) || "ETF".equalsIgnoreCase(type)) ? new BigDecimal("100") : BigDecimal.ONE;
+        return quantity.divide(lot, 0, RoundingMode.DOWN).multiply(lot);
+    }
+
+    private BigDecimal sharpe(List<PortfolioBacktestPointVO> curve) {
+        if (curve.size() < 3) return BigDecimal.ZERO;
+        List<Double> returns = new ArrayList<>();
+        for (int i = 1; i < curve.size(); i++) {
+            BigDecimal previous = curve.get(i - 1).getTotalEquity(), current = curve.get(i).getTotalEquity();
+            if (previous.signum() > 0) returns.add(current.divide(previous, 10, RoundingMode.HALF_UP).subtract(BigDecimal.ONE).doubleValue());
+        }
+        double mean = returns.stream().mapToDouble(Double::doubleValue).average().orElse(0);
+        double variance = returns.stream().mapToDouble(value -> Math.pow(value - mean, 2)).sum() / Math.max(1, returns.size() - 1);
+        return variance <= 0 ? BigDecimal.ZERO : BigDecimal.valueOf(mean / Math.sqrt(variance) * Math.sqrt(252)).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private BenchmarkContext createBenchmarkContext(Map<LocalDate, BigDecimal> closes, List<LocalDate> dates, BigDecimal initial) {
+        Map<LocalDate, BigDecimal> values = closes == null ? Collections.emptyMap() : closes;
+        BigDecimal base = null;
+        for (LocalDate date : dates) if (values.get(date) != null && values.get(date).signum() > 0) { base = values.get(date); break; }
+        return new BenchmarkContext(values, base, initial);
+    }
+
+    private BigDecimal percent(BigDecimal value, BigDecimal base) {
+        return base == null || base.signum() == 0 ? BigDecimal.ZERO : value.multiply(ONE_HUNDRED).divide(base, 2, RoundingMode.HALF_UP);
+    }
+    private BigDecimal money(BigDecimal value) { return value == null ? BigDecimal.ZERO : value.setScale(2, RoundingMode.HALF_UP); }
+    private BigDecimal price(BigDecimal value) { return value == null ? null : value.max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP); }
+
+    @Data
+    public static class SecurityData {
+        private final QuantSecurityEntity security;
+        private final List<QuantDailyQuoteEntity> quotes;
+        private Map<LocalDate, QuantDailyQuoteEntity> quoteByDate;
+    }
+
+    private static class PositionState {
+        private final SecurityData data;
+        private BigDecimal quantity = BigDecimal.ZERO;
+        private BigDecimal averagePrice = BigDecimal.ZERO;
+        private BigDecimal positionCost = BigDecimal.ZERO;
+        private BigDecimal stopLoss;
+        private BigDecimal targetPrice;
+        private LocalDate firstBuyDate;
+        private LocalDate lastBuyDate;
+        private int buyDayIndex;
+        private PositionState(SecurityData data) { this.data = data; }
+    }
+
+    @AllArgsConstructor
+    private static class SignalContext { private int score; private LocalDate signalDate; private QuantDecisionEngine.Metrics metrics; }
+    @AllArgsConstructor
+    private static class BuyCandidate { private SecurityData data; private SignalContext signal; }
+
+    private class BenchmarkContext {
+        private final Map<LocalDate, BigDecimal> closes;
+        private final BigDecimal base;
+        private final BigDecimal initial;
+        private final boolean available;
+        private BigDecimal latest;
+        private BenchmarkContext(Map<LocalDate, BigDecimal> closes, BigDecimal base, BigDecimal initial) {
+            this.closes = closes; this.base = base; this.initial = initial; this.available = base != null;
+        }
+        private BigDecimal equity(LocalDate date) {
+            BigDecimal value = closes.get(date); if (value != null && value.signum() > 0) latest = value;
+            return !available || latest == null ? null : initial.multiply(latest).divide(base, 8, RoundingMode.HALF_UP);
+        }
+        private BigDecimal returnPct() { return !available || latest == null ? null : percent(latest.subtract(base), base); }
+    }
+}

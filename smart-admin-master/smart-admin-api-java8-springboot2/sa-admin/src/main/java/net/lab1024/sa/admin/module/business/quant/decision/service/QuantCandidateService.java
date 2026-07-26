@@ -7,10 +7,13 @@ import net.lab1024.sa.admin.module.business.quant.analysis.service.QuantFundFlow
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantCandidateDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.dto.CandidateQuoteRowDTO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.CandidateQueryForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidatePoolVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorScoreVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantCandidateVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
+import net.lab1024.sa.admin.module.business.quant.monitor.domain.vo.QuantRiskGateResult;
+import net.lab1024.sa.admin.module.business.quant.monitor.service.QuantRiskGateService;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
@@ -31,8 +34,8 @@ import java.util.stream.Collectors;
 /**
  * 量化候选池扫描实现。
  *
- * <p>使用本地前复权日K进行全量技术评分，并把主力净流入板块作为独立共振提示；
- * 资金流不会直接改变100分技术评分。</p>
+ * <p>使用本地前复权日K和按披露日对齐的本地财报进行综合评分，并把主力净流入板块作为独立共振提示；
+ * 扫描过程不调用知兔，资金流也不会直接增加100分综合评分。</p>
  */
 @Service
 public class QuantCandidateService {
@@ -48,15 +51,39 @@ public class QuantCandidateService {
     private QuantFundFlowService quantFundFlowService;
     @Resource
     private EastmoneyAnalysisClient eastmoneyAnalysisClient;
+    @Resource
+    private QuantStrategyVersionService quantStrategyVersionService;
+    @Resource
+    private QuantRiskGateService riskGateService;
 
     public ResponseDTO<CandidatePoolVO> scan(CandidateQueryForm form) {
+        return scan(form, null);
+    }
+
+    public ResponseDTO<CandidatePoolVO> scan(CandidateQueryForm form, QuantFactorConfigEntity fixedConfig) {
         CandidateQueryForm query = form == null ? new CandidateQueryForm() : form;
         String securityType = StringUtils.defaultIfBlank(query.getSecurityType(), "STOCK");
         int minScore = query.getMinScore() == null ? 50 : query.getMinScore();
         int limit = query.getLimit() == null ? 20 : query.getLimit();
         BigDecimal minAverageAmount = query.getMinAverageAmount() == null ? BigDecimal.ZERO : query.getMinAverageAmount();
 
+        if (fixedConfig == null && riskGateService != null) {
+            Long activeVersionId = quantStrategyVersionService == null ? null : quantStrategyVersionService.list().stream()
+                    .filter(item -> Boolean.TRUE.equals(item.getActiveFlag())).map(item -> item.getVersionId()).findFirst().orElse(null);
+            QuantRiskGateService.EvaluationSnapshot gateSnapshot = riskGateService.evaluateCurrent("FACTOR_VERSION", activeVersionId);
+            if (!gateSnapshot.getResult().isBuyAllowed()) {
+                CandidatePoolVO blocked = new CandidatePoolVO();
+                blocked.setQuoteDate(gateSnapshot.getLatestQuoteDate());
+                blocked.setGeneratedTime(LocalDateTime.now());
+                blocked.setScanScope("统一买入门禁已暂停候选生成");
+                blocked.setDataNote("候选池未执行买入筛选；卖出、减仓和清仓等风险退出不受影响。");
+                blocked.getDiagnostics().add("统一买入门禁已关闭：" + gateSnapshot.getResult().reasonText());
+                return ResponseDTO.ok(blocked);
+            }
+        }
+
         List<CandidateQuoteRowDTO> rows = quantCandidateDao.selectRecentCandidateQuotes(HISTORY_COUNT);
+        int dataQualityExcludedCount = quantCandidateDao.countQualityExcludedSecurities();
         Map<Long, List<CandidateQuoteRowDTO>> grouped = rows.stream().collect(Collectors.groupingBy(
                 CandidateQuoteRowDTO::getSecurityId, LinkedHashMap::new, Collectors.toList()));
         LocalDate latestDate = grouped.values().stream().filter(list -> !list.isEmpty())
@@ -96,7 +123,9 @@ public class QuantCandidateService {
                 continue;
             }
             List<QuantDailyQuoteEntity> quotes = toQuotes(securityRows);
-            QuantDecisionEngine.Metrics metrics = quantDecisionEngine.evaluate(quotes, quotes.size() - 1);
+            QuantDecisionEngine.Metrics metrics = fixedConfig == null
+                    ? quantDecisionEngine.evaluate(quotes, quotes.size() - 1, info.getSecurityType())
+                    : quantDecisionEngine.evaluate(quotes, quotes.size() - 1, fixedConfig, info.getSecurityType());
             if (!metrics.isSufficient()) {
                 insufficientMetricCount++;
                 continue;
@@ -120,6 +149,7 @@ public class QuantCandidateService {
         result.setQuoteDate(latestDate);
         result.setGeneratedTime(LocalDateTime.now());
         result.setLocalDataSecurityCount(grouped.size());
+        result.setDataQualityExcludedCount(dataQualityExcludedCount);
         result.setScannedCount(scannedCount);
         result.setQualifiedCount(qualifiedCount);
         result.setInsufficientHistoryCount(insufficientHistoryCount);
@@ -131,10 +161,13 @@ public class QuantCandidateService {
         result.setHighestScore(highestScore);
         result.setFundFlowAvailable(!flowMap.isEmpty());
         result.setScanScope("本地已有前复权日K的" + typeLabel(securityType));
-        result.setDataNote("候选池按最新共同交易日计算，默认最低评分50分、最低成交额0，适合先确认本地数据是否可用；板块资金只作为共振提示，不直接增加技术评分。结果不构成投资建议。");
+        result.setDataNote("候选池按最新共同交易日计算，默认最低评分50分、最低成交额0；基本面只读取该日前已披露的本地财报，板块资金只作共振提示。结果不构成投资建议。");
         result.setDiagnostics(buildDiagnostics(grouped.size(), scannedCount, qualifiedCount, insufficientHistoryCount,
                 staleQuoteCount, excludedNameCount, lowLiquidityCount, insufficientMetricCount, belowScoreCount,
                 highestScore, latestDate, minScore, minAverageAmount));
+        if (dataQualityExcludedCount > 0) {
+            result.getDiagnostics().add(0, dataQualityExcludedCount + "只标的因数据未检查或质量不合格被候选池跳过，可到标的中心查看原因并重试");
+        }
         result.setCandidates(resultList);
         return ResponseDTO.ok(result);
     }
@@ -158,12 +191,12 @@ public class QuantCandidateService {
         addDiagnostic(result, staleQuoteCount, "只标的不是最新共同交易日行情");
         addDiagnostic(result, excludedNameCount, "只标的因ST或退市名称被排除");
         addDiagnostic(result, lowLiquidityCount, "只标的低于20日日均成交额" + formatAmountForDiagnostic(minAverageAmount));
-        addDiagnostic(result, insufficientMetricCount, "只标的关键技术指标不足，无法计算五因子");
+        addDiagnostic(result, insufficientMetricCount, "只标的关键技术指标不足，无法计算综合因子");
         if (belowScoreCount > 0) {
             result.add(belowScoreCount + "只标的低于最低评分" + minScore + "分");
         }
         if (highestScore != null) {
-            result.add("本次可计算标的最高技术评分为" + highestScore + "分");
+            result.add("本次可计算标的最高综合评分为" + highestScore + "分");
         }
         if (result.isEmpty()) {
             result.add(qualifiedCount > 0 ? "当前条件已有候选，可继续查看详细分析。" : "本次没有命中候选，可先把最低评分设为50、日均成交额设为0后复核本地数据。");
@@ -207,6 +240,7 @@ public class QuantCandidateService {
         result.setVolumeScore(factorScore(metrics, "VOLUME"));
         result.setRiskScore(factorScore(metrics, "RISK"));
         result.setStabilityScore(factorScore(metrics, "STABILITY"));
+        result.setFundamentalScore(factorScore(metrics, "FUNDAMENTAL"));
         result.setCandidateLevel(metrics.getScore() >= 80 ? "重点关注" : metrics.getScore() >= 75 ? "参考买入" : "等待确认");
         int riskMaxScore = factorMaxScore(metrics, "RISK");
         double riskRatio = riskMaxScore == 0 ? 0 : (double) result.getRiskScore() / riskMaxScore;
@@ -216,10 +250,16 @@ public class QuantCandidateService {
         result.setEntryHigh(price(latest.getClosePrice().add(atr.multiply(new BigDecimal("0.25")))));
         result.setStopLoss(price(latest.getClosePrice().subtract(atr.multiply(new BigDecimal("2"))).max(latest.getClosePrice().multiply(new BigDecimal("0.85")))));
         result.setTargetPrice(price(latest.getClosePrice().add(atr.multiply(new BigDecimal("3")))));
-        result.getReasons().add("技术量价综合评分" + metrics.getScore() + "分");
+        result.getReasons().add("量价与基本面综合评分" + metrics.getScore() + "分");
         result.getReasons().add("趋势" + result.getTrendScore() + "/" + factorMaxScore(metrics, "TREND")
                 + "，动量" + result.getMomentumScore() + "/" + factorMaxScore(metrics, "MOMENTUM")
                 + "，量价" + result.getVolumeScore() + "/" + factorMaxScore(metrics, "VOLUME"));
+        if (metrics.isFundamentalAvailable()) {
+            result.getReasons().add("基本面" + result.getFundamentalScore() + "/" + factorMaxScore(metrics, "FUNDAMENTAL")
+                    + "，仅使用" + metrics.getFinancialDisclosureDate() + "前已公开财报");
+        } else if (factorMaxScore(metrics, "FUNDAMENTAL") == 0) {
+            result.getReasons().add("无可用财报或ETF不适用，基本面权重已自动回配技术因子，不作零分惩罚");
+        }
         if (flow != null) {
             result.setStrongFlowSector(flow.sectorName);
             result.setSectorMainNetInflow(flow.mainNetInflow);

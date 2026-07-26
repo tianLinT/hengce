@@ -1,0 +1,77 @@
+package net.lab1024.sa.admin.module.business.quant.market.service;
+
+import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.KlineSyncResultDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDataQualityEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.form.KlineQueryForm;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import javax.annotation.Resource;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+
+/** 日 K 短事务持久化，事务内不执行任何远程行情请求。 */
+@Service
+public class QuantKlinePersistenceService {
+
+    private static final String ADJUST_FORWARD = "forward";
+
+    @Resource
+    private QuantDailyQuoteDao dailyQuoteDao;
+    @Resource
+    private QuantSecurityDao securityDao;
+    @Resource
+    private QuantDataQualityService dataQualityService;
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = Exception.class)
+    public KlineSyncResultDTO persist(QuantSecurityEntity security, KlineQueryForm form,
+                                      List<TickFlowKlineDTO> klines) {
+        List<QuantDailyQuoteEntity> entities = toEntities(security.getSecurityId(), form.getAdjustType(), klines);
+        for (int from = 0; from < entities.size(); from += QuantKlineSyncConstants.DATABASE_BATCH_SIZE) {
+            dailyQuoteDao.upsertBatch(entities.subList(from,
+                    Math.min(from + QuantKlineSyncConstants.DATABASE_BATCH_SIZE, entities.size())));
+        }
+
+        QuantDataQualityEntity quality = null;
+        if (ADJUST_FORWARD.equals(form.getAdjustType())) {
+            quality = dataQualityService.checkSecurityLocal(security.getSecurityId());
+        }
+        if (form.getCount() >= QuantKlineSyncConstants.FULL_HISTORY_COUNT
+                && ADJUST_FORWARD.equals(form.getAdjustType())) {
+            security.setFullKlineSyncedFlag(quality != null && "COMPLETE".equals(quality.getQualityStatus()));
+            security.setFullKlineSyncTime(LocalDateTime.now());
+            security.setFullKlineSyncCount(quality == null ? klines.size() : quality.getActualCount());
+            securityDao.updateById(security);
+        }
+        return new KlineSyncResultDTO(klines.size(), entities.size());
+    }
+
+    private List<QuantDailyQuoteEntity> toEntities(Long securityId, String adjustType,
+                                                    List<TickFlowKlineDTO> klines) {
+        List<QuantDailyQuoteEntity> entities = new ArrayList<>(klines.size());
+        for (TickFlowKlineDTO dto : klines) {
+            QuantDailyQuoteEntity entity = new QuantDailyQuoteEntity();
+            entity.setSecurityId(securityId);
+            entity.setTradeDate(dto.getTradeDate());
+            entity.setAdjustType(adjustType);
+            entity.setOpenPrice(dto.getOpenPrice());
+            entity.setHighPrice(dto.getHighPrice());
+            entity.setLowPrice(dto.getLowPrice());
+            entity.setClosePrice(dto.getClosePrice());
+            entity.setPrevClose(dto.getPrevClose());
+            entity.setVolume(dto.getVolume());
+            entity.setAmount(dto.getAmount());
+            entity.setSourceTimestamp(dto.getTimestamp());
+            entities.add(entity);
+        }
+        return entities;
+    }
+}

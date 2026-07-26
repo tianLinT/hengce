@@ -35,8 +35,8 @@ public class QuantFactorConfigService {
 
     public ResponseDTO<String> validate(QuantFactorConfigForm form) {
         int total = form.getTrendWeight() + form.getMomentumWeight() + form.getVolumeWeight()
-                + form.getRiskWeight() + form.getStabilityWeight();
-        if (total != 100) return ResponseDTO.userErrorParam("五项因子权重总和必须为100");
+                + form.getRiskWeight() + form.getStabilityWeight() + form.getFundamentalWeight();
+        if (total != 100) return ResponseDTO.userErrorParam("六项因子权重总和必须为100");
         if (!(form.getBuyScore() > form.getHoldScore() && form.getHoldScore() > form.getSellScore())) {
             return ResponseDTO.userErrorParam("买入分数必须大于持有分数，持有分数必须大于清仓分数");
         }
@@ -57,8 +57,8 @@ public class QuantFactorConfigService {
     private QuantFactorConfigEntity defaults() {
         QuantFactorConfigEntity config = new QuantFactorConfigEntity();
         config.setConfigId(CONFIG_ID);
-        config.setTrendWeight(30); config.setMomentumWeight(20); config.setVolumeWeight(15);
-        config.setRiskWeight(20); config.setStabilityWeight(15);
+        config.setTrendWeight(24); config.setMomentumWeight(16); config.setVolumeWeight(12);
+        config.setRiskWeight(16); config.setStabilityWeight(12); config.setFundamentalWeight(20);
         config.setBuyScore(75); config.setHoldScore(60); config.setSellScore(45);
         config.setReducePositionPct(50);
         config.setAtrStopMultiplier(new java.math.BigDecimal("2"));

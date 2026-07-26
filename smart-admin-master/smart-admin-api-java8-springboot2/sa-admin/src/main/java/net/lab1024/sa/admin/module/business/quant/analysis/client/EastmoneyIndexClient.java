@@ -112,6 +112,12 @@ public class EastmoneyIndexClient {
         throw new BusinessException("不支持的走势周期");
     }
 
+    public IndexTrendVO getIndexDailyHistory(String code, int limit) {
+        IndexDefinition definition = findIndex(code);
+        if (definition == null) throw new BusinessException("不支持的指数代码");
+        return getKlineTrend(definition, "day", Math.max(1, Math.min(limit, 2000)));
+    }
+
     private IndexTrendVO getMinuteTrend(IndexDefinition definition, String period) {
         int days = "5d".equals(period) ? 5 : 1;
         String url = UriComponentsBuilder.fromHttpUrl(TREND_URL)
@@ -151,6 +157,11 @@ public class EastmoneyIndexClient {
     private IndexTrendVO getKlineTrend(IndexDefinition definition, String period) {
         int klt = "week".equals(period) ? 102 : "month".equals(period) ? 103 : 101;
         int limit = "month".equals(period) ? 120 : 180;
+        return getKlineTrend(definition, period, limit);
+    }
+
+    private IndexTrendVO getKlineTrend(IndexDefinition definition, String period, int limit) {
+        int klt = "week".equals(period) ? 102 : "month".equals(period) ? 103 : 101;
         String url = UriComponentsBuilder.fromHttpUrl(HISTORY_URL)
                 .queryParam("secid", definition.getSecId()).queryParam("klt", klt).queryParam("fqt", 0)
                 .queryParam("end", 20500101).queryParam("lmt", limit)

@@ -10,6 +10,7 @@ import java.util.List;
 @Data
 public class MarketAnalysisVO {
     private String keyword;
+    private String sectorType;
     private LocalDate tradeDate;
     private Boolean realtimeFlag;
     private LocalDateTime dataTime;
@@ -17,6 +18,8 @@ public class MarketAnalysisVO {
     private String newsSource;
     private String dataNote;
     private List<String> matchedKeywords = new ArrayList<>();
+    private List<String> industryOptions = new ArrayList<>();
+    private List<String> conceptOptions = new ArrayList<>();
     private List<SectorHeatVO> hotSectors = new ArrayList<>();
     private List<SectorHeatVO> relatedSectors = new ArrayList<>();
     private List<ThemeSecurityVO> relatedSecurities = new ArrayList<>();

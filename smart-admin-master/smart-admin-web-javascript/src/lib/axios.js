@@ -177,7 +177,7 @@ export const postDownload = function (url, data) {
     responseType: 'blob',
   })
     .then((data) => {
-      handleDownloadData(data);
+      handleDownloadData(data, 'download');
     })
     .catch((error) => {
       handleDownloadError(error);
@@ -187,7 +187,7 @@ export const postDownload = function (url, data) {
 /**
  * 文件下载
  */
-export const getDownload = function (url, params) {
+export const getDownload = function (url, params, defaultFilename = 'download') {
   request({
     method: 'get',
     url,
@@ -195,7 +195,7 @@ export const getDownload = function (url, params) {
     responseType: 'blob',
   })
     .then((data) => {
-      handleDownloadData(data);
+      handleDownloadData(data, defaultFilename);
     })
     .catch((error) => {
       handleDownloadError(error);
@@ -218,7 +218,7 @@ function handleDownloadError(error) {
   }
 }
 
-function handleDownloadData(response) {
+function handleDownloadData(response, defaultFilename) {
   if (!response) {
     return;
   }
@@ -233,12 +233,10 @@ function handleDownloadData(response) {
   link.href = url;
 
   // 从消息头获取文件名
-  let str = _.isUndefined(response.headers['content-disposition'])
-    ? response.headers['Content-Disposition'].split(';')[1]
-    : response.headers['content-disposition'].split(';')[1];
-
-  let filename = _.isUndefined(str.split('fileName=')[1]) ? str.split('filename=')[1] : str.split('fileName=')[1];
-  link.setAttribute('download', decodeURIComponent(filename));
+  const disposition = response.headers['content-disposition'] || response.headers['Content-Disposition'];
+  const filenameMatch = disposition && disposition.match(/filename\*?=(?:UTF-8'')?["']?([^;"']+)/i);
+  const filename = filenameMatch ? decodeURIComponent(filenameMatch[1].trim()) : defaultFilename;
+  link.setAttribute('download', filename);
 
   // 触发点击下载
   document.body.appendChild(link);

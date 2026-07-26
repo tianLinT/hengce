@@ -4,6 +4,8 @@ import lombok.Data;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorScoreVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantFinancialMetricEntity;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantFinancialMetricService;
 import org.springframework.stereotype.Component;
 import javax.annotation.Resource;
 
@@ -13,22 +15,35 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 量化技术评分引擎。
+ * 量化综合评分引擎。
  *
- * <p>从日K计算趋势、动量、量价、波动风险和稳定性五类因子，输出统一的100分制指标；
- * 引擎只负责确定性计算，不访问外部数据源。</p>
+ * <p>从本地日K计算五类技术因子，并按披露日读取本地标准化财报计算基本面因子；
+ * 不在评分过程中访问外部数据源。</p>
  */
 @Component
 public class QuantDecisionEngine {
 
     @Resource
     private QuantFactorConfigService factorConfigService;
+    @Resource
+    private QuantFinancialMetricService financialMetricService;
+    @Resource
+    private QuantFundamentalFactorScorer fundamentalFactorScorer = new QuantFundamentalFactorScorer();
 
     public Metrics evaluate(List<QuantDailyQuoteEntity> quotes, int index) {
         return evaluate(quotes, index, factorConfigService.getConfig());
     }
 
+    public Metrics evaluate(List<QuantDailyQuoteEntity> quotes, int index, String securityType) {
+        return evaluate(quotes, index, factorConfigService.getConfig(), securityType);
+    }
+
     public Metrics evaluate(List<QuantDailyQuoteEntity> quotes, int index, QuantFactorConfigEntity config) {
+        return evaluate(quotes, index, config, null);
+    }
+
+    public Metrics evaluate(List<QuantDailyQuoteEntity> quotes, int index, QuantFactorConfigEntity config,
+                            String securityType) {
         Metrics metrics = new Metrics();
         if (quotes == null || index < 59 || index >= quotes.size()) {
             return metrics;
@@ -48,42 +63,102 @@ public class QuantDecisionEngine {
         metrics.setVolumeRatio(volumeRatio(quotes, index));
         metrics.setDrawdown20(drawdown(quotes, index, 20));
 
+        int[] configuredTechnicalWeights = {
+                weight(config.getTrendWeight()), weight(config.getMomentumWeight()), weight(config.getVolumeWeight()),
+                weight(config.getRiskWeight()), weight(config.getStabilityWeight())
+        };
+        int fundamentalWeight = weight(config.getFundamentalWeight());
+        QuantFinancialMetricEntity financialMetric = null;
+        QuantFundamentalFactorScorer.ScoreResult fundamental = null;
+        if (fundamentalWeight > 0 && !"ETF".equalsIgnoreCase(securityType) && financialMetricService != null) {
+            financialMetric = financialMetricService.findLatestAvailable(quotes.get(index).getSecurityId(), quotes.get(index).getTradeDate());
+            fundamental = fundamentalFactorScorer.score(financialMetric);
+        }
+        boolean fundamentalAvailable = fundamental != null && fundamental.isAvailable();
+        int[] effectiveTechnicalWeights = fundamentalAvailable
+                ? configuredTechnicalWeights : normalizeWeights(configuredTechnicalWeights, 100);
+
         int trendRawScore = 0;
         if (greater(close, metrics.getMa20())) trendRawScore += 12;
         if (greater(close, metrics.getMa60())) trendRawScore += 10;
         if (greater(metrics.getMa20(), metrics.getMa60())) trendRawScore += 8;
         String trendStatus = trendRawScore >= 25 ? "强" : trendRawScore >= 15 ? "中性" : "弱";
-        int trendScore = weightedScore(trendRawScore, 30, config.getTrendWeight());
-        metrics.getFactors().add(new FactorScoreVO("TREND", "趋势", trendScore, config.getTrendWeight(), trendStatus,
+        int trendScore = weightedScore(trendRawScore, 30, effectiveTechnicalWeights[0]);
+        metrics.getFactors().add(new FactorScoreVO("TREND", "趋势", trendScore, effectiveTechnicalWeights[0], trendStatus,
                 "现价、MA20与MA60的多周期排列", percent(distancePct(close, metrics.getMa60()))));
 
         int momentumRawScore = momentumScore(metrics.getRsi14(), metrics.getReturn20());
         String momentumStatus = momentumRawScore >= 16 ? "强" : momentumRawScore >= 10 ? "中性" : "弱";
-        int momentumScore = weightedScore(momentumRawScore, 20, config.getMomentumWeight());
-        metrics.getFactors().add(new FactorScoreVO("MOMENTUM", "动量", momentumScore, config.getMomentumWeight(), momentumStatus,
+        int momentumScore = weightedScore(momentumRawScore, 20, effectiveTechnicalWeights[1]);
+        metrics.getFactors().add(new FactorScoreVO("MOMENTUM", "动量", momentumScore, effectiveTechnicalWeights[1], momentumStatus,
                 "RSI14与近20日涨跌幅", percent(metrics.getReturn20())));
 
         int volumeRawScore = volumeScore(metrics.getVolumeRatio(), metrics.getReturn20());
         String volumeStatus = volumeRawScore >= 12 ? "配合" : volumeRawScore >= 7 ? "一般" : "不足";
-        int volumeScore = weightedScore(volumeRawScore, 15, config.getVolumeWeight());
-        metrics.getFactors().add(new FactorScoreVO("VOLUME", "量价", volumeScore, config.getVolumeWeight(), volumeStatus,
+        int volumeScore = weightedScore(volumeRawScore, 15, effectiveTechnicalWeights[2]);
+        metrics.getFactors().add(new FactorScoreVO("VOLUME", "量价", volumeScore, effectiveTechnicalWeights[2], volumeStatus,
                 "近5日与20日平均成交量之比", decimal(metrics.getVolumeRatio(), 2)));
 
         BigDecimal atrPct = ratio(metrics.getAtr14(), close);
         int riskRawScore = riskScore(atrPct, metrics.getDrawdown20());
         String riskStatus = riskRawScore >= 16 ? "低波动" : riskRawScore >= 10 ? "中等" : "高波动";
-        int riskScore = weightedScore(riskRawScore, 20, config.getRiskWeight());
-        metrics.getFactors().add(new FactorScoreVO("RISK", "波动风险", riskScore, config.getRiskWeight(), riskStatus,
+        int riskScore = weightedScore(riskRawScore, 20, effectiveTechnicalWeights[3]);
+        metrics.getFactors().add(new FactorScoreVO("RISK", "波动风险", riskScore, effectiveTechnicalWeights[3], riskStatus,
                 "ATR14与近20日回撤", percent(atrPct)));
 
         int qualityRawScore = qualityScore(quotes, index);
         String qualityStatus = qualityRawScore >= 12 ? "稳定" : qualityRawScore >= 8 ? "一般" : "不稳定";
-        int qualityScore = weightedScore(qualityRawScore, 15, config.getStabilityWeight());
-        metrics.getFactors().add(new FactorScoreVO("STABILITY", "走势稳定性", qualityScore, config.getStabilityWeight(), qualityStatus,
+        int qualityScore = weightedScore(qualityRawScore, 15, effectiveTechnicalWeights[4]);
+        metrics.getFactors().add(new FactorScoreVO("STABILITY", "走势稳定性", qualityScore, effectiveTechnicalWeights[4], qualityStatus,
                 "近20日上涨天数与价格连续性", BigDecimal.valueOf(upDayRatio(quotes, index, 20) * 100).setScale(2, RoundingMode.HALF_UP)));
 
-        metrics.setScore(trendScore + momentumScore + volumeScore + riskScore + qualityScore);
+        int fundamentalScore = 0;
+        if (fundamentalWeight > 0) {
+            String status = fundamentalAvailable ? fundamental.getStatus()
+                    : "ETF".equalsIgnoreCase(securityType) ? "ETF不适用" : "暂无可用财报";
+            String description = fundamentalAvailable
+                    ? financialMetric.getReportDate() + "报告期，" + financialMetric.getDisclosureDate() + "披露；" + fundamental.getDescription()
+                    : "缺少在评分日前已披露且至少包含两项有效指标的财报，不作零分惩罚";
+            int maxScore = fundamentalAvailable ? fundamentalWeight : 0;
+            fundamentalScore = fundamentalAvailable ? weightedScore(fundamental.getRawScore(), 100, fundamentalWeight) : 0;
+            metrics.getFactors().add(new FactorScoreVO("FUNDAMENTAL", "基本面", fundamentalScore, maxScore, status,
+                    description, financialMetric == null ? null : financialMetric.getRoePct()));
+            metrics.setFundamentalAvailable(fundamentalAvailable);
+            metrics.setFinancialReportDate(financialMetric == null ? null : financialMetric.getReportDate());
+            metrics.setFinancialDisclosureDate(financialMetric == null ? null : financialMetric.getDisclosureDate());
+        }
+
+        metrics.setScore(trendScore + momentumScore + volumeScore + riskScore + qualityScore + fundamentalScore);
         return metrics;
+    }
+
+    private int weight(Integer value) {
+        return value == null ? 0 : Math.max(0, value);
+    }
+
+    private int[] normalizeWeights(int[] source, int target) {
+        int[] result = new int[source.length];
+        double[] fractions = new double[source.length];
+        int total = 0;
+        for (int value : source) total += Math.max(0, value);
+        if (total == 0) return result;
+        int assigned = 0;
+        for (int i = 0; i < source.length; i++) {
+            double exact = (double) Math.max(0, source[i]) * target / total;
+            result[i] = (int) Math.floor(exact);
+            fractions[i] = exact - result[i];
+            assigned += result[i];
+        }
+        while (assigned < target) {
+            int best = 0;
+            for (int i = 1; i < fractions.length; i++) {
+                if (fractions[i] > fractions[best]) best = i;
+            }
+            result[best]++;
+            fractions[best] = -1;
+            assigned++;
+        }
+        return result;
     }
 
     private int weightedScore(int rawScore, int rawMax, int configuredWeight) {
@@ -255,6 +330,9 @@ public class QuantDecisionEngine {
         private BigDecimal return20;
         private BigDecimal volumeRatio;
         private BigDecimal drawdown20;
+        private boolean fundamentalAvailable;
+        private java.time.LocalDate financialReportDate;
+        private java.time.LocalDate financialDisclosureDate;
         private List<FactorScoreVO> factors = new ArrayList<>();
     }
 }

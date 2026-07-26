@@ -10,6 +10,8 @@ public class BatchBacktestResultVO {
     private Integer testedCount;
     private Integer successCount;
     private Integer skippedCount;
+    private Integer dataQualitySkippedCount;
+    private String dataQualityNote;
     private Integer profitableCount;
     private Integer outperformCount;
     private BigDecimal outperformRatePct;

@@ -1,7 +1,7 @@
 <template>
   <div class="factor-config-page">
     <header class="page-header">
-      <div class="page-title"><h1>策略配置</h1><p>统一配置五项技术因子、买卖阈值和风险控制规则</p></div>
+      <div class="page-title"><h1>策略配置</h1><p>统一配置量价、基本面、买卖阈值和风险控制规则</p></div>
       <a-space class="header-actions" wrap>
         <a-button @click="restoreDefaults"><ReloadOutlined />恢复默认值</a-button>
         <a-button @click="versionVisible = true"><CopyOutlined />保存为版本</a-button>
@@ -75,7 +75,7 @@
       <a-table size="small" row-key="versionId" :columns="versionColumns" :data-source="versions" :pagination="false">
         <template #bodyCell="{ column, record }">
           <template v-if="column.dataIndex === 'versionName'"><a-space><strong>{{ record.versionName }}</strong><a-tag v-if="record.activeFlag" color="green">当前启用</a-tag></a-space><div class="version-remark">{{ record.remark || '--' }}</div></template>
-          <template v-else-if="column.dataIndex === 'weights'">{{ record.trendWeight }}/{{ record.momentumWeight }}/{{ record.volumeWeight }}/{{ record.riskWeight }}/{{ record.stabilityWeight }}</template>
+          <template v-else-if="column.dataIndex === 'weights'">{{ record.trendWeight }}/{{ record.momentumWeight }}/{{ record.volumeWeight }}/{{ record.riskWeight }}/{{ record.stabilityWeight }}/{{ record.fundamentalWeight }}</template>
           <template v-else-if="column.dataIndex === 'rules'">{{ record.buyScore }}/{{ record.holdScore }}/{{ record.sellScore }} · 止损{{ record.atrStopMultiplier }}ATR · 止盈{{ record.atrTakeProfitMultiplier }}ATR</template>
           <template v-else-if="column.dataIndex === 'action'">
             <a-space>
@@ -100,7 +100,7 @@
 <script setup>
   import { computed, onMounted, reactive, ref } from 'vue';
   import { message } from 'ant-design-vue';
-  import { LineChartOutlined, ThunderboltOutlined, BarChartOutlined, SafetyOutlined, FundOutlined, CopyOutlined, ReloadOutlined, SaveOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue';
+  import { LineChartOutlined, ThunderboltOutlined, BarChartOutlined, SafetyOutlined, FundOutlined, AuditOutlined, CopyOutlined, ReloadOutlined, SaveOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue';
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
 
   const saving = ref(false);
@@ -108,7 +108,7 @@
   const versionSaving = ref(false);
   const versionForm = reactive({ versionName: '', remark: '' });
   const versions = ref([]);
-  const defaults = { trendWeight: 30, momentumWeight: 20, volumeWeight: 15, riskWeight: 20, stabilityWeight: 15, buyScore: 75, holdScore: 60, sellScore: 45, reducePositionPct: 50, atrStopMultiplier: 2, atrTakeProfitMultiplier: 4, maxHoldingDays: 20, cooldownDays: 3 };
+  const defaults = { trendWeight: 24, momentumWeight: 16, volumeWeight: 12, riskWeight: 16, stabilityWeight: 12, fundamentalWeight: 20, buyScore: 75, holdScore: 60, sellScore: 45, reducePositionPct: 50, atrStopMultiplier: 2, atrTakeProfitMultiplier: 4, maxHoldingDays: 20, cooldownDays: 3 };
   const form = reactive({ ...defaults });
   const factors = [
     { key: 'trendWeight', name: '趋势', description: '现价、MA20 与 MA60 的多周期排列', tooltip: '衡量价格方向是否明确。短期均线位于长期均线上方且价格保持在均线上方时，趋势得分更高。', icon: LineChartOutlined, color: '#1677ff', background: '#eaf3ff' },
@@ -116,6 +116,7 @@
     { key: 'volumeWeight', name: '量价', description: '近 5 日与 20 日平均成交量之比', tooltip: '观察成交量是否配合价格变化。上涨放量通常比无量上涨更可信，异常放量也可能意味着波动风险。', icon: BarChartOutlined, color: '#08979c', background: '#e8f8f8' },
     { key: 'riskWeight', name: '波动风险', description: 'ATR14 与近 20 日回撤', tooltip: '综合衡量价格波动和近期回撤。该权重越高，策略越偏向回避波动大、回撤深的标的。', icon: SafetyOutlined, color: '#cf1322', background: '#fff0f0' },
     { key: 'stabilityWeight', name: '走势稳定性', description: '近 20 日上涨天数与价格连续性', tooltip: '衡量上涨过程是否平稳连续。稳定性高的标的通常不是依靠少数单日大涨来贡献全部收益。', icon: FundOutlined, color: '#389e0d', background: '#edf8e8' },
+    { key: 'fundamentalWeight', name: '基本面', description: '盈利、成长、现金质量与偿债能力', tooltip: '只使用评分日期之前已经披露的财报。普通公司综合ROE、成长、现金流、负债率和利润率；金融行业使用简化模型；ETF和缺失财报不会被按零分处罚。', icon: AuditOutlined, color: '#531dab', background: '#f3efff' },
   ];
   const ruleFields = [
     { key: 'buyScore', name: '买入/加仓分数', min: 1, max: 100, step: 1, suffix: '分', tooltip: '综合评分达到该数值时触发买入；已有持仓时则触发加仓建议。分数越高，入场条件越严格。' },
@@ -130,7 +131,7 @@
   const total = computed(() => factors.reduce((sum, item) => sum + Number(form[item.key] || 0), 0));
   const activeVersion = computed(() => versions.value.find((item) => item.activeFlag));
   const versionColumns = [
-    { title: '版本', dataIndex: 'versionName', width: 220 }, { title: '五项权重', dataIndex: 'weights', width: 180 },
+    { title: '版本', dataIndex: 'versionName', width: 220 }, { title: '六项权重', dataIndex: 'weights', width: 220 },
     { title: '核心规则', dataIndex: 'rules' }, { title: '创建时间', dataIndex: 'createTime', width: 170 },
     { title: '操作', dataIndex: 'action', width: 280, fixed: 'right' },
   ];
@@ -143,7 +144,7 @@
   async function load() { Object.assign(form, (await quantDecisionApi.getFactorConfig()).data); await loadVersions(); }
   async function loadVersions() { versions.value = (await quantDecisionApi.listStrategyVersions()).data || []; }
   async function save() {
-    if (total.value !== 100) return message.warning('五项因子权重总和必须为100');
+    if (total.value !== 100) return message.warning('六项因子权重总和必须为100');
     if (!(Number(form.buyScore) > Number(form.holdScore) && Number(form.holdScore) > Number(form.sellScore))) return message.warning('买入分数必须大于持有分数，持有分数必须大于清仓分数');
     saving.value = true;
     try { Object.assign(form, (await quantDecisionApi.saveFactorConfig(form)).data); message.success('因子配置已保存'); }

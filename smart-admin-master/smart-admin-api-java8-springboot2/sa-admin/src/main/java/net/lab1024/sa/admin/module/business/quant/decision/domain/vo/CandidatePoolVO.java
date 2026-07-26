@@ -12,6 +12,7 @@ public class CandidatePoolVO {
     private LocalDate quoteDate;
     private LocalDateTime generatedTime;
     private Integer localDataSecurityCount;
+    private Integer dataQualityExcludedCount;
     private Integer scannedCount;
     private Integer qualifiedCount;
     private Integer insufficientHistoryCount;

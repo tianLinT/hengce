@@ -5,11 +5,15 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.market.client.TickFlowClient;
 import net.lab1024.sa.admin.module.business.quant.market.config.TickFlowConfig;
+import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDataQualityDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.KlineSyncResultDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowInstrumentDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDataQualityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.KlineQueryForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.SecurityQueryForm;
@@ -24,12 +28,15 @@ import net.lab1024.sa.base.common.util.SmartPageUtil;
 import net.lab1024.sa.base.module.support.redis.RedisService;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.dao.RecoverableDataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import javax.annotation.Resource;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.sql.SQLNonTransientConnectionException;
+import java.sql.SQLRecoverableException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -37,6 +44,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -59,11 +67,17 @@ public class QuantMarketService {
     @Resource
     private QuantDailyQuoteDao dailyQuoteDao;
     @Resource
+    private QuantDataQualityDao dataQualityDao;
+    @Resource
     private TickFlowClient tickFlowClient;
     @Resource
     private TickFlowConfig tickFlowConfig;
     @Resource
     private RedisService redisService;
+    @Resource
+    private QuantDataQualityService dataQualityService;
+    @Resource
+    private QuantKlinePersistenceService klinePersistenceService;
 
     public ResponseDTO<PageResult<SecurityVO>> query(SecurityQueryForm form) {
         Page<QuantSecurityEntity> page = new Page<>(form.getPageNum(), form.getPageSize());
@@ -76,8 +90,39 @@ public class QuantMarketService {
                 .eq(StringUtils.isNotBlank(form.getSecurityType()), QuantSecurityEntity::getSecurityType, form.getSecurityType())
                 .eq(StringUtils.isNotBlank(form.getMarket()), QuantSecurityEntity::getMarket, form.getMarket())
                 .orderByAsc(QuantSecurityEntity::getSymbol);
+        if ("UNCHECKED".equals(form.getQualityStatus())) {
+            wrapper.apply("NOT EXISTS (SELECT 1 FROM t_quant_data_quality q WHERE q.security_id = t_quant_security.security_id AND q.adjust_type = 'forward')");
+        } else if (StringUtils.isNotBlank(form.getQualityStatus())) {
+            wrapper.apply("EXISTS (SELECT 1 FROM t_quant_data_quality q WHERE q.security_id = t_quant_security.security_id " +
+                    "AND q.adjust_type = 'forward' AND q.quality_status = {0})", form.getQualityStatus());
+        }
         Page<QuantSecurityEntity> entityPage = securityDao.selectPage(page, wrapper);
-        return ResponseDTO.ok(SmartPageUtil.convert2PageResult(entityPage, entityPage.getRecords(), SecurityVO.class));
+        PageResult<SecurityVO> result = SmartPageUtil.convert2PageResult(entityPage, entityPage.getRecords(), SecurityVO.class);
+        if (!result.getList().isEmpty()) {
+            List<Long> securityIds = result.getList().stream().map(SecurityVO::getSecurityId).collect(Collectors.toList());
+            Map<Long, QuantDataQualityEntity> qualityMap = dataQualityDao.selectList(new LambdaQueryWrapper<QuantDataQualityEntity>()
+                    .in(QuantDataQualityEntity::getSecurityId, securityIds)
+                    .eq(QuantDataQualityEntity::getAdjustType, ADJUST_FORWARD)).stream()
+                    .collect(Collectors.toMap(QuantDataQualityEntity::getSecurityId, Function.identity(), (a, b) -> a));
+            for (SecurityVO security : result.getList()) {
+                QuantDataQualityEntity quality = qualityMap.get(security.getSecurityId());
+                if (quality == null) {
+                    security.setQualityStatus("UNCHECKED");
+                    security.setQualityStatusLabel("未检查");
+                    continue;
+                }
+                security.setQualityStatus(quality.getQualityStatus());
+                security.setQualityStatusLabel(dataQualityService.statusLabel(quality.getQualityStatus()));
+                security.setActualKlineCount(quality.getActualCount());
+                security.setExpectedKlineCount(quality.getExpectedCount());
+                security.setEarliestKlineDate(quality.getEarliestDate());
+                security.setLatestKlineDate(quality.getLatestDate());
+                security.setMissingCount(quality.getMissingCount());
+                security.setQualityProblemReason(quality.getProblemReason());
+                security.setQualityCheckTime(quality.getCheckTime());
+            }
+        }
+        return ResponseDTO.ok(result);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -121,42 +166,80 @@ public class QuantMarketService {
         return ResponseDTO.okMsg("已同步" + successCount + "只A股及ETF标的");
     }
 
-    @Transactional(rollbackFor = Exception.class)
     public ResponseDTO<String> syncDailyKlines(KlineQueryForm form) {
+        KlineSyncResultDTO result = syncDailyKlinesForTask(form);
+        return ResponseDTO.okMsg("已同步" + result.getReturnCount() + "根" + getSecurity(form.getSecurityId()).getSecurityName() + "日K");
+    }
+
+    public KlineSyncResultDTO syncDailyKlinesForTask(KlineQueryForm form) {
         QuantSecurityEntity security = getSecurity(form.getSecurityId());
-        List<TickFlowKlineDTO> klines = tickFlowClient.getDailyKlines(security.getSymbol(), form.getCount(), form.getAdjustType());
-        for (TickFlowKlineDTO dto : klines) {
-            LambdaQueryWrapper<QuantDailyQuoteEntity> wrapper = new LambdaQueryWrapper<QuantDailyQuoteEntity>()
-                    .eq(QuantDailyQuoteEntity::getSecurityId, security.getSecurityId())
-                    .eq(QuantDailyQuoteEntity::getTradeDate, dto.getTradeDate())
-                    .eq(QuantDailyQuoteEntity::getAdjustType, form.getAdjustType());
-            QuantDailyQuoteEntity entity = dailyQuoteDao.selectOne(wrapper);
-            if (entity == null) {
-                entity = new QuantDailyQuoteEntity();
-                entity.setSecurityId(security.getSecurityId());
-                entity.setTradeDate(dto.getTradeDate());
-                entity.setAdjustType(form.getAdjustType());
-            }
-            entity.setOpenPrice(dto.getOpenPrice());
-            entity.setHighPrice(dto.getHighPrice());
-            entity.setLowPrice(dto.getLowPrice());
-            entity.setClosePrice(dto.getClosePrice());
-            entity.setPrevClose(dto.getPrevClose());
-            entity.setVolume(dto.getVolume());
-            entity.setAmount(dto.getAmount());
-            entity.setSourceTimestamp(dto.getTimestamp());
-            if (entity.getDailyQuoteId() == null) {
-                dailyQuoteDao.insert(entity);
-            } else {
-                dailyQuoteDao.updateById(entity);
+        List<TickFlowKlineDTO> klines;
+        try {
+            klines = tickFlowClient.getDailyKlines(security.getSymbol(), form.getCount(), form.getAdjustType());
+        } catch (RuntimeException ex) {
+            markSyncFailureSafely(security.getSecurityId(), ex);
+            throw ex;
+        }
+        if (klines.isEmpty()) {
+            BusinessException ex = new BusinessException("数据源未返回" + security.getSecurityName() + "的日K数据");
+            markSyncFailureSafely(security.getSecurityId(), ex);
+            throw ex;
+        }
+
+        prepareCalendarSafely(security);
+        RuntimeException lastException = null;
+        for (int attempt = 1; attempt <= QuantKlineSyncConstants.DATABASE_MAX_ATTEMPTS; attempt++) {
+            try {
+                return klinePersistenceService.persist(security, form, klines);
+            } catch (RuntimeException ex) {
+                lastException = ex;
+                if (!isCommunicationFailure(ex) || attempt >= QuantKlineSyncConstants.DATABASE_MAX_ATTEMPTS) {
+                    break;
+                }
+                log.warn("{}日K写库发生数据库通信异常，第{}次写库将使用新事务重试",
+                        security.getSymbol(), attempt + 1);
             }
         }
-        if (form.getCount() >= 250 && "forward".equals(form.getAdjustType()) && !klines.isEmpty()) {
-            security.setFullKlineSyncedFlag(true);
-            security.setFullKlineSyncTime(LocalDateTime.now());
-            securityDao.updateById(security);
+        markSyncFailureSafely(security.getSecurityId(), lastException);
+        throw lastException;
+    }
+
+    private void prepareCalendarSafely(QuantSecurityEntity security) {
+        try {
+            dataQualityService.prepareCalendarForKlineSync();
+        } catch (RuntimeException ex) {
+            if (!isCommunicationFailure(ex)) {
+                throw ex;
+            }
+            log.warn("{}同步交易日历时数据库连接中断，将在日K短事务中使用本地行情恢复", security.getSymbol());
         }
-        return ResponseDTO.okMsg("已同步" + klines.size() + "根" + security.getSecurityName() + "日K");
+    }
+
+    private void markSyncFailureSafely(Long securityId, Throwable cause) {
+        try {
+            dataQualityService.markSyncFailure(securityId, cause == null ? "未知错误" : cause.getMessage());
+        } catch (RuntimeException recordException) {
+            log.error("记录证券{}日K同步失败状态时数据库异常，保留原始同步异常", securityId, recordException);
+        }
+    }
+
+    static boolean isCommunicationFailure(Throwable throwable) {
+        Throwable current = throwable;
+        while (current != null) {
+            if (current instanceof RecoverableDataAccessException
+                    || current instanceof SQLRecoverableException
+                    || current instanceof SQLNonTransientConnectionException) {
+                return true;
+            }
+            String className = current.getClass().getName();
+            String message = current.getMessage();
+            if (className.endsWith("CommunicationsException")
+                    || message != null && message.toLowerCase(Locale.ROOT).contains("communications link failure")) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     public ResponseDTO<List<KlineVO>> getKlines(KlineQueryForm form) {

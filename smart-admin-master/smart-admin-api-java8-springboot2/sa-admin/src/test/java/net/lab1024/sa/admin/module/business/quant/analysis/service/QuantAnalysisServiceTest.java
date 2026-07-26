@@ -14,6 +14,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 
@@ -23,6 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -64,11 +67,73 @@ class QuantAnalysisServiceTest {
         assertEquals("中芯国际", result.getRelatedSecurities().get(0).getSecurityName());
     }
 
+    @Test
+    void shouldReturnAllIndustriesAndKeepConceptsOutOfIndustryScope() {
+        SectorHeatVO bank = sector("BK0475", "银行", "行业", "0.50");
+        SectorHeatVO auto = sector("BK0481", "汽车整车", "行业", "1.20");
+        SectorHeatVO autoChip = sector("BK0964", "汽车芯片", "概念", "2.30");
+        when(analysisClient.getAllSectors()).thenReturn(Arrays.asList(bank, auto, autoChip));
+        when(analysisClient.getSectorSecurities(anyString(), anyString(), anyInt())).thenReturn(Collections.emptyList());
+        when(analysisClient.searchNews(anyString(), any(LocalDate.class), anyInt())).thenReturn(Collections.emptyList());
+
+        MarketAnalysisQueryForm form = new MarketAnalysisQueryForm();
+        form.setTradeDate(LocalDate.now());
+        form.setKeyword("全市场");
+        form.setSectorType("INDUSTRY");
+        MarketAnalysisVO result = analysisService.analyze(form).getData();
+
+        assertEquals(2, result.getRelatedSectors().size());
+        assertEquals(Arrays.asList("汽车整车", "银行"), result.getIndustryOptions());
+        assertEquals(Collections.singletonList("汽车芯片"), result.getConceptOptions());
+        assertTrue(result.getRelatedSectors().stream().allMatch(item -> "行业".equals(item.getSectorType())));
+    }
+
+    @Test
+    void shouldUseSelectedIndustryAsPublicNewsKeyword() {
+        SectorHeatVO auto = sector("BK0481", "汽车整车", "行业", "1.20");
+        when(analysisClient.getAllSectors()).thenReturn(Collections.singletonList(auto));
+        when(analysisClient.getSectorSecurities(anyString(), anyString(), anyInt())).thenReturn(Collections.emptyList());
+        when(analysisClient.searchNews(anyString(), any(LocalDate.class), anyInt())).thenReturn(Collections.emptyList());
+
+        MarketAnalysisQueryForm form = new MarketAnalysisQueryForm();
+        form.setTradeDate(LocalDate.now());
+        form.setKeyword("汽车");
+        form.setSectorType("INDUSTRY");
+        MarketAnalysisVO result = analysisService.analyze(form).getData();
+
+        assertEquals(1, result.getRelatedSectors().size());
+        verify(analysisClient).searchNews(eq("汽车"), eq(LocalDate.now()), eq(20));
+    }
+
+    @Test
+    void shouldLimitHistoricalWholeMarketOverviewToThirtySectors() {
+        ArrayList<SectorHeatVO> industries = new ArrayList<>();
+        for (int i = 0; i < 35; i++) {
+            industries.add(sector("BK" + i, "行业" + i, "行业", String.valueOf(i)));
+        }
+        when(analysisClient.getAllSectors()).thenReturn(industries);
+        when(analysisClient.getSectorSecurities(anyString(), anyString(), anyInt())).thenReturn(Collections.emptyList());
+        when(analysisClient.searchNews(anyString(), any(LocalDate.class), anyInt())).thenReturn(Collections.emptyList());
+
+        MarketAnalysisQueryForm form = new MarketAnalysisQueryForm();
+        form.setTradeDate(LocalDate.now().minusDays(1));
+        form.setKeyword("全市场");
+        form.setSectorType("INDUSTRY");
+        MarketAnalysisVO result = analysisService.analyze(form).getData();
+
+        assertEquals(30, result.getRelatedSectors().size());
+        assertTrue(result.getWarnings().stream().anyMatch(item -> item.contains("历史总览展示")));
+    }
+
     private SectorHeatVO sector(String code, String name, String changePct) {
+        return sector(code, name, "概念", changePct);
+    }
+
+    private SectorHeatVO sector(String code, String name, String type, String changePct) {
         SectorHeatVO sector = new SectorHeatVO();
         sector.setSectorCode(code);
         sector.setSectorName(name);
-        sector.setSectorType("概念");
+        sector.setSectorType(type);
         sector.setChangePct(changePct == null ? null : new BigDecimal(changePct));
         return sector;
     }
