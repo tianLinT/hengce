@@ -25,7 +25,7 @@
         <div class="table-title"><ArrowUpOutlined /><strong>主力净流入前列</strong><span>资金正在流入</span></div>
         <a-table size="small" row-key="sectorCode" :loading="loading" :columns="columns" :data-source="flow.inflowSectors" :pagination="false" :scroll="{ x: 820, y: 390 }">
           <template #bodyCell="{ column, record }">
-            <template v-if="column.dataIndex === 'sectorName'"><div class="sector-cell"><strong>{{ record.sectorName }}</strong><a-tag>{{ record.sectorType }}</a-tag></div></template>
+            <template v-if="column.dataIndex === 'sectorName'"><div class="sector-cell"><button type="button" title="查看该板块分析" @click="selectSector(record)">{{ record.sectorName }}</button><a-tag>{{ sectorTypeLabel(record.sectorType) }}</a-tag></div></template>
             <template v-else-if="column.dataIndex === 'changePct'"><span :class="flowClass(record.changePct)">{{ formatPercent(record.changePct) }}</span></template>
             <template v-else-if="column.dataIndex === 'mainNetInflow'"><span class="flow-in">{{ formatAmount(record.mainNetInflow) }}</span></template>
             <template v-else-if="column.dataIndex === 'mainNetInflowPct'">{{ formatPercent(record.mainNetInflowPct) }}</template>
@@ -38,7 +38,7 @@
         <div class="table-title out-title"><ArrowDownOutlined /><strong>主力净流出前列</strong><span>资金正在流出</span></div>
         <a-table size="small" row-key="sectorCode" :loading="loading" :columns="columns" :data-source="flow.outflowSectors" :pagination="false" :scroll="{ x: 820, y: 390 }">
           <template #bodyCell="{ column, record }">
-            <template v-if="column.dataIndex === 'sectorName'"><div class="sector-cell"><strong>{{ record.sectorName }}</strong><a-tag>{{ record.sectorType }}</a-tag></div></template>
+            <template v-if="column.dataIndex === 'sectorName'"><div class="sector-cell"><button type="button" title="查看该板块分析" @click="selectSector(record)">{{ record.sectorName }}</button><a-tag>{{ sectorTypeLabel(record.sectorType) }}</a-tag></div></template>
             <template v-else-if="column.dataIndex === 'changePct'"><span :class="flowClass(record.changePct)">{{ formatPercent(record.changePct) }}</span></template>
             <template v-else-if="column.dataIndex === 'mainNetInflow'"><span class="flow-out">{{ formatAmount(record.mainNetInflow) }}</span></template>
             <template v-else-if="column.dataIndex === 'mainNetInflowPct'">{{ formatPercent(record.mainNetInflowPct) }}</template>
@@ -55,6 +55,8 @@
   import { ArrowDownOutlined, ArrowUpOutlined, ReloadOutlined, SwapOutlined } from '@ant-design/icons-vue';
   import { quantFundFlowApi } from '/@/api/business/quant/quant-fund-flow-api';
   import { smartSentry } from '/@/lib/smart-sentry';
+
+  const emit = defineEmits(['select-sector']);
 
   const loading = ref(false);
   const sectorType = ref('ALL');
@@ -85,6 +87,8 @@
     return absolute >= 1e8 ? `${sign}${(absolute / 1e8).toFixed(2)}亿` : `${sign}${(absolute / 1e4).toFixed(2)}万`;
   }
   function flowClass(value) { return Number(value) > 0 ? 'flow-in' : Number(value) < 0 ? 'flow-out' : ''; }
+  function sectorTypeLabel(value) { return `${value || ''}`.toUpperCase().includes('CONCEPT') || value === '概念' ? '概念' : '行业'; }
+  function selectSector(record) { emit('select-sector', record); }
   onMounted(loadFlow);
 </script>
 
@@ -109,6 +113,8 @@
   .table-title span { margin-left: auto; color: #8b939c; font-size: 12px; }
   .out-title { color: #07885a; }
   .sector-cell { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .sector-cell button { min-width: 0; overflow: hidden; border: 0; padding: 0; background: transparent; color: #172b3a; font: inherit; font-weight: 600; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  .sector-cell button:hover { color: #0f766e; text-decoration: underline; text-underline-offset: 3px; }
   .flow-in { color: #cf1322; font-weight: 600; }
   .flow-out { color: #07885a; font-weight: 600; }
   @media (max-width: 1100px) { .flow-grid { grid-template-columns: 1fr; } }

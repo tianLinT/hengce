@@ -29,7 +29,7 @@
 
     <div class="config-workspace">
       <div class="config-column">
-        <div class="section-heading"><h2>因子权重</h2><span>五项合计必须等于 100</span></div>
+        <div class="section-heading"><h2>因子权重</h2><span>六项合计必须等于 100</span></div>
         <section class="config-panel">
           <div v-for="item in factors" :key="item.key" class="factor-item">
             <div class="factor-icon" :style="{ color: item.color, backgroundColor: item.background }"><component :is="item.icon" /></div>
@@ -200,9 +200,9 @@
   .total-row strong { color: #168f63; font-size: 18px; }
   .total-row strong.invalid { color: #cf1322; }
   .strategy-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 32px; padding: 22px 20px 4px; }
-  .config-workspace .strategy-panel { display: flex; flex-direction: column; justify-content: space-between; }
-  .config-workspace .strategy-grid { grid-template-columns: 1fr; gap: 0; padding: 18px 18px 2px; }
-  .strategy-grid :deep(.ant-form-item) { margin-bottom: 18px; display: grid; grid-template-columns: 160px minmax(0, 1fr); align-items: center; }
+  .config-workspace .strategy-panel { display: flex; flex-direction: column; }
+  .config-workspace .strategy-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 28px; padding: 22px 24px 8px; }
+  .strategy-grid :deep(.ant-form-item) { min-width: 0; margin-bottom: 16px; display: grid; grid-template-columns: minmax(130px, 150px) minmax(110px, 1fr); align-items: center; }
   .strategy-grid :deep(.ant-form-item-label) { min-width: 0; text-align: left; overflow: visible; }
   .strategy-grid :deep(.ant-form-item-label > label) { width: 100%; color: #30343a; }
   .strategy-grid :deep(.ant-input-number-group-wrapper) { width: 100%; }

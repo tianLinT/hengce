@@ -98,6 +98,19 @@ class QuantMarketServiceTest {
         assertTrue(QuantMarketService.isCommunicationFailure(exception));
     }
 
+    @Test
+    void syncMessageShouldExposeReturnedDateRangeAndStaleData() {
+        KlineSyncResultDTO result = new KlineSyncResultDTO(1500, 1500,
+                LocalDate.of(2018, 1, 2), LocalDate.of(2024, 3, 29),
+                "MISSING_LATEST", "缺少最新交易日2026-07-24的数据");
+
+        String message = QuantMarketService.buildKlineSyncMessage("浦发银行", result);
+
+        assertTrue(message.contains("数据源返回1500根浦发银行日K"));
+        assertTrue(message.contains("2018-01-02至2024-03-29"));
+        assertTrue(message.contains("最新日K明显滞后"));
+    }
+
     private QuantSecurityEntity security() {
         QuantSecurityEntity security = new QuantSecurityEntity();
         security.setSecurityId(1L);

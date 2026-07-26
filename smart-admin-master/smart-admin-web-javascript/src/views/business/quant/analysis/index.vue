@@ -20,6 +20,7 @@
       <a-form-item>
         <a-button type="primary" :loading="loading" @click="analyze"><SearchOutlined />分析行情</a-button>
         <a-button class="ml8" :loading="loading" @click="refresh"><ReloadOutlined />刷新</a-button>
+        <a-button class="ml8" :disabled="loading" @click="resetAnalysis"><UndoOutlined />重置</a-button>
       </a-form-item>
     </a-form>
 
@@ -35,7 +36,7 @@
 
     <MajorIndexMarket />
 
-    <FundFlowPanel />
+    <FundFlowPanel @select-sector="drillDownSector" />
 
     <section class="market-summary">
       <div class="summary-item">
@@ -71,6 +72,7 @@
             <template #prefix><SearchOutlined /></template>
           </a-input>
           <span>显示 {{ filteredSectors.length }} / {{ analysis.relatedSectors.length }}</span>
+          <a-button size="small" :disabled="loading" @click="resetAnalysis"><UndoOutlined />重置</a-button>
         </div>
         <a-table
           size="small"
@@ -78,11 +80,14 @@
           :columns="sectorColumns"
           :data-source="filteredSectors"
           :pagination="sectorPagination"
-          :scroll="{ y: 420 }"
+          :scroll="{ x: 720, y: 420 }"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.dataIndex === 'sectorName'">
-              <div class="sector-name"><strong>{{ record.sectorName }}</strong><a-tag>{{ record.sectorType }}</a-tag></div>
+              <div class="sector-name">
+                <button type="button" class="text-link" title="查看该板块分析" @click="drillDownSector(record)">{{ record.sectorName }}</button>
+                <a-tag>{{ sectorTypeLabel(record.sectorType) }}</a-tag>
+              </div>
             </template>
             <template v-else-if="column.dataIndex === 'changePct'">
               <span :class="priceClass(record.changePct)">{{ formatPercent(record.changePct) }}</span>
@@ -91,6 +96,14 @@
             <template v-else-if="column.dataIndex === 'breadth'">
               <span v-if="record.riseCount != null"><span class="price-up">{{ record.riseCount }}</span> / <span class="price-down">{{ record.fallCount }}</span></span>
               <span v-else>--</span>
+            </template>
+            <template v-else-if="column.dataIndex === 'action'">
+              <div class="sector-actions">
+                <a-button type="link" size="small" title="加载该板块关联股票" @click="showSectorSecurities(record)">关联股票</a-button>
+                <a-button type="link" size="small" :href="sectorQuoteUrl(record)" target="_blank" title="打开东方财富板块行情">
+                  第三方 <ExportOutlined />
+                </a-button>
+              </div>
             </template>
           </template>
           <template #emptyText><a-empty description="未匹配到相关行业或概念板块" /></template>
@@ -111,9 +124,14 @@
         <a-spin :spinning="loading">
           <div v-if="filteredEvents.length" class="event-list">
             <article v-for="item in filteredEvents" :key="item.eventId || item.sourceUrl" class="event-item">
-              <a :href="item.sourceUrl" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
+              <a v-if="item.sourceUrl" :href="item.sourceUrl" target="_blank" rel="noopener noreferrer" title="打开新闻原文">{{ item.title }} <ExportOutlined /></a>
+              <strong v-else class="event-title">{{ item.title }}</strong>
               <p v-if="item.summary">{{ item.summary }}</p>
-              <div class="event-meta"><span>{{ item.mediaName || '公开资讯' }}</span><time>{{ item.publishTime }}</time></div>
+              <div class="event-meta">
+                <a v-if="item.sourceUrl" :href="item.sourceUrl" target="_blank" rel="noopener noreferrer" title="查看来源">{{ item.mediaName || '公开资讯' }} <ExportOutlined /></a>
+                <span v-else>{{ item.mediaName || '公开资讯' }}</span>
+                <time>{{ item.publishTime }}</time>
+              </div>
             </article>
           </div>
           <a-empty v-else :description="analysis.events.length ? '没有符合筛选条件的资讯' : '所选日期暂无相关公开资讯'" />
@@ -121,7 +139,7 @@
       </section>
     </div>
 
-    <section class="analysis-section security-section">
+    <section ref="securitySection" class="analysis-section security-section">
       <div class="section-header">
         <div><FundOutlined /><h2>{{ keyword === '全市场' ? '市场代表标的' : `${keyword}代表标的` }}</h2></div>
         <span>按相关板块成分股筛选</span>
@@ -136,7 +154,9 @@
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.dataIndex === 'security'">
-            <div class="security-name"><strong>{{ record.securityName }}</strong><span>{{ record.symbol }}</span></div>
+            <a :href="securityQuoteUrl(record)" class="security-name security-link" target="_blank" rel="noopener noreferrer" title="打开个股行情">
+              <strong>{{ record.securityName }} <ExportOutlined /></strong><span>{{ record.symbol }}</span>
+            </a>
           </template>
           <template v-else-if="column.dataIndex === 'lastPrice'">{{ formatPrice(record.lastPrice) }}</template>
           <template v-else-if="column.dataIndex === 'changePct'">
@@ -158,8 +178,8 @@
       <div class="hot-sector-list">
         <div v-for="(item, index) in analysis.hotSectors" :key="item.sectorCode" class="hot-sector-item">
           <span class="rank">{{ index + 1 }}</span>
-          <span class="hot-name">{{ item.sectorName }}</span>
-          <a-tag>{{ item.sectorType }}</a-tag>
+          <button type="button" class="text-link hot-name" title="查看该板块分析" @click="drillDownSector(item)">{{ item.sectorName }}</button>
+          <a-tag>{{ sectorTypeLabel(item.sectorType) }}</a-tag>
           <strong :class="priceClass(item.changePct)">{{ formatPercent(item.changePct) }}</strong>
         </div>
       </div>
@@ -170,10 +190,10 @@
 </template>
 
 <script setup>
-  import { computed, onMounted, reactive, ref } from 'vue';
+  import { computed, nextTick, onMounted, reactive, ref } from 'vue';
   import dayjs from 'dayjs';
   import { message } from 'ant-design-vue';
-  import { FireOutlined, FundOutlined, NotificationOutlined, ReloadOutlined, RiseOutlined, SearchOutlined } from '@ant-design/icons-vue';
+  import { ExportOutlined, FireOutlined, FundOutlined, NotificationOutlined, ReloadOutlined, RiseOutlined, SearchOutlined, UndoOutlined } from '@ant-design/icons-vue';
   import { quantApi } from '/@/api/business/quant/quant-api';
   import { smartSentry } from '/@/lib/smart-sentry';
   import MajorIndexMarket from './components/major-index-market.vue';
@@ -192,6 +212,7 @@
   const newsFilter = ref('');
   const newsMedia = ref('ALL');
   const loading = ref(false);
+  const securitySection = ref();
   const emptyAnalysis = () => ({
     keyword: '', sectorType: 'INDUSTRY', tradeDate: '', realtimeFlag: true, dataTime: '', marketSource: '', newsSource: '', dataNote: '',
     matchedKeywords: [], industryOptions: [], conceptOptions: [], hotSectors: [], relatedSectors: [], relatedSecurities: [], events: [], warnings: [],
@@ -203,6 +224,7 @@
     { title: '涨跌幅', dataIndex: 'changePct', width: 90, align: 'right' },
     { title: '主力净流入', dataIndex: 'mainNetInflow', width: 120, align: 'right' },
     { title: '上涨 / 下跌', dataIndex: 'breadth', width: 105, align: 'center' },
+    { title: '操作', dataIndex: 'action', width: 165, align: 'center', fixed: 'right' },
   ];
   const securityColumns = [
     { title: '标的', dataIndex: 'security', width: 170, fixed: 'left' },
@@ -278,6 +300,46 @@
   function selectKeyword(value) { keyword.value = value; analyze(); }
   function changeSectorType() { keyword.value = '全市场'; sectorFilter.value = ''; newsFilter.value = ''; analyze(); }
   function refresh() { analyze(); }
+  async function resetAnalysis() {
+    tradeDate.value = dayjs().format('YYYY-MM-DD');
+    sectorType.value = 'INDUSTRY';
+    keyword.value = '全市场';
+    sectorFilter.value = '';
+    newsFilter.value = '';
+    newsMedia.value = 'ALL';
+    await analyze();
+  }
+  async function drillDownSector(record, scrollTarget) {
+    if (!record?.sectorName) return;
+    sectorType.value = normalizeSectorType(record.sectorType);
+    keyword.value = record.sectorName;
+    sectorFilter.value = '';
+    newsFilter.value = '';
+    newsMedia.value = 'ALL';
+    await analyze();
+    if (scrollTarget === 'securities') {
+      await nextTick();
+      securitySection.value?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+  function showSectorSecurities(record) { drillDownSector(record, 'securities'); }
+  function normalizeSectorType(value) { return `${value || ''}`.toUpperCase().includes('CONCEPT') || value === '概念' ? 'CONCEPT' : 'INDUSTRY'; }
+  function sectorTypeLabel(value) { return normalizeSectorType(value) === 'CONCEPT' ? '概念' : '行业'; }
+  function securityQuoteUrl(record) {
+    const symbol = `${record?.code || record?.symbol || ''}`;
+    const code = symbol.split('.')[0];
+    const market = `${record?.market || symbol.split('.')[1] || ''}`.toUpperCase();
+    const prefix = market.includes('BJ') || market.includes('BSE') || /^[48]/.test(code)
+      ? 'bj'
+      : market.includes('SH') || market.includes('SSE') || /^[69]/.test(code) ? 'sh' : 'sz';
+    return `https://quote.eastmoney.com/${prefix}${code}.html`;
+  }
+  function sectorQuoteUrl(record) {
+    const code = `${record?.sectorCode || ''}`.replace(/^90\./i, '');
+    return code
+      ? `https://quote.eastmoney.com/bk/90.${code}.html`
+      : 'https://quote.eastmoney.com/center/boardlist.html';
+  }
   function formatPrice(value) { return value == null ? '--' : Number(value).toFixed(Number(value) < 10 ? 3 : 2); }
   function formatPercent(value) { return value == null || !Number.isFinite(Number(value)) ? '--' : `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%`; }
   function formatAmount(value) {
@@ -294,6 +356,7 @@
 
 <style scoped lang="less">
   .analysis-page { min-width: 0; padding: 14px 18px 24px; background: #fff; }
+  .analysis-anchor { position: relative; top: -8px; }
   .analysis-query { display: flex; flex-wrap: wrap; margin-bottom: 12px; }
   .ml8 { margin-left: 8px; }
   .data-note, .warning-note { margin-bottom: 10px; }
@@ -314,15 +377,26 @@
   .section-filter > span { flex: none; color: #87919b; font-size: 12px; }
   .event-filter .ant-input-affix-wrapper { min-width: 0; }
   .sector-name { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .sector-actions { display: flex; align-items: center; justify-content: center; white-space: nowrap; }
+  .sector-actions :deep(.ant-btn) { padding-inline: 5px; }
+  .sector-actions :deep(.anticon) { font-size: 11px; }
+  .text-link { min-width: 0; overflow: hidden; border: 0; padding: 0; background: transparent; color: #172b3a; font: inherit; font-weight: 600; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  .text-link:hover { color: #0f766e; text-decoration: underline; text-underline-offset: 3px; }
   .event-list { max-height: 470px; overflow-y: auto; padding-right: 4px; }
   .event-item { padding: 2px 0 13px; border-bottom: 1px solid #edf0f3; margin-bottom: 12px; }
   .event-item:last-child { border-bottom: 0; }
-  .event-item > a { color: #172b3a; font-size: 14px; font-weight: 600; line-height: 1.5; }
+  .event-item > a, .event-title { color: #172b3a; font-size: 14px; font-weight: 600; line-height: 1.5; }
   .event-item > a:hover { color: #0f766e; }
+  .event-item :deep(.anticon-export) { margin-left: 3px; font-size: 11px; }
   .event-item p { display: -webkit-box; overflow: hidden; margin: 6px 0; color: #626c76; font-size: 12px; line-height: 1.55; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .event-meta { display: flex; justify-content: space-between; color: #98a0a8; font-size: 12px; }
+  .event-meta a { color: #77828c; }
+  .event-meta a:hover { color: #0f766e; }
   .security-name { display: flex; flex-direction: column; line-height: 1.45; }
   .security-name span { color: #818a93; font-size: 12px; }
+  .security-link { color: #172b3a; }
+  .security-link:hover strong { color: #0f766e; }
+  .security-link :deep(.anticon) { margin-left: 3px; font-size: 11px; }
   .price-up { color: #cf1322 !important; font-weight: 600; }
   .price-down { color: #07885a !important; font-weight: 600; }
   .hot-sector-list { display: grid; grid-template-columns: repeat(4, minmax(180px, 1fr)); gap: 8px 14px; }

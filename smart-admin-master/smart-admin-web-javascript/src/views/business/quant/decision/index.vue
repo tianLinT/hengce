@@ -111,7 +111,12 @@
               <a-alert class="factor-help" type="info" show-icon message="六项因子权重可在“量化系统 → 因子配置”中维护；基本面只读取信号日之前已披露财报，修改后同时用于候选池、个股分析和历史回测。" />
               <div class="factor-list">
                 <div v-for="factor in decision.factors" :key="factor.factorCode" class="factor-row">
-                  <div><strong>{{ factor.factorName }}</strong><span>{{ factor.status }} · {{ factor.description }}</span></div>
+                  <div>
+                    <a-tooltip :title="factorTooltip(factor)">
+                      <strong class="factor-term">{{ factor.factorName }}<QuestionCircleOutlined /></strong>
+                    </a-tooltip>
+                    <span>{{ factor.status }} · {{ factor.description }}</span>
+                  </div>
                   <a-progress :percent="factorPercent(factor)" :show-info="false" :stroke-color="factorColor(factor)" />
                   <b>{{ factor.score }}/{{ factor.maxScore }}</b>
                 </div>
@@ -554,7 +559,7 @@
   import dayjs from 'dayjs';
   import * as echarts from 'echarts';
   import { message, Modal } from 'ant-design-vue';
-  import { CheckCircleOutlined, ClockCircleOutlined, CopyOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, HistoryOutlined, LineChartOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, ThunderboltOutlined, WarningOutlined } from '@ant-design/icons-vue';
+  import { CheckCircleOutlined, ClockCircleOutlined, CopyOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, HistoryOutlined, LineChartOutlined, PlayCircleOutlined, PlusOutlined, QuestionCircleOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, ThunderboltOutlined, WarningOutlined } from '@ant-design/icons-vue';
   import { quantApi } from '/@/api/business/quant/quant-api';
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
   import QuantCandidatePool from './components/quant-candidate-pool.vue';
@@ -1088,7 +1093,19 @@
   function securityTypeName(type) { return ({ STOCK: '股票', ETF: 'ETF', FUND: '基金', INDEX: '指数' })[type] || type || '其他'; }
   function actionColor(action) { return ({ BUY: 'red', ADD: 'volcano', HOLD: 'green', REDUCE: 'orange', SELL: 'purple', WAIT: 'default' })[action] || 'default'; }
   function tradeSideName(side) { return ({ BUY: '参考买入', SELL: '参考卖出', NONE: '无需操作' })[side] || '无需操作'; }
-  function factorPercent(factor) { return Math.round(Number(factor.score) / Number(factor.maxScore) * 100); }
+  const factorTooltips = {
+    TREND: '趋势：比较现价、MA20 和 MA60 的位置关系，判断中短期价格方向是否一致。',
+    MOMENTUM: '动量：结合 RSI14 与近 20 日涨跌幅，衡量近期上涨或下跌的速度和力度。',
+    VOLUME: '量价：比较近 5 日和近 20 日平均成交量，判断价格变化是否得到成交量配合。',
+    RISK: '波动风险：结合 ATR14 与近 20 日回撤。分数越高表示波动和回撤相对更可控。',
+    STABILITY: '走势稳定性：观察近 20 日上涨天数与价格连续性，避免评分过度依赖少数单日大涨。',
+    FUNDAMENTAL: '基本面：使用评分日前已披露财报中的 ROE、成长、现金质量、负债率和利润率；金融行业采用简化模型。无可用财报或 ETF 不按零分处罚，权重会回配给技术因子。',
+  };
+  function factorTooltip(factor) { return factorTooltips[factor.factorCode] || factor.description || '该项用于综合评分。'; }
+  function factorPercent(factor) {
+    const maxScore = Number(factor.maxScore);
+    return maxScore > 0 ? Math.round(Number(factor.score) / maxScore * 100) : 0;
+  }
   function factorColor(factor) { const pct = factorPercent(factor); return pct >= 75 ? '#168f63' : pct >= 50 ? '#1677ff' : '#d46b08'; }
 
   function resizeChart() { equityChart?.resize(); portfolioChart?.resize(); paperChart?.resize(); }
@@ -1158,6 +1175,8 @@
   .factor-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 28px; }
   .factor-row { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(100px, 1fr) 48px; align-items: center; gap: 12px; }
   .factor-row > div { display: flex; flex-direction: column; }
+  .factor-term { display: inline-flex; align-items: center; align-self: flex-start; gap: 6px; cursor: help; }
+  .factor-term :deep(.anticon) { color: #9aa1aa; font-size: 12px; }
   .factor-row span { color: #7a8089; font-size: 12px; }
   .factor-row b { text-align: right; }
   .explanation-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 30px; border-top: 1px solid #edf0f3; margin-top: 20px; padding-top: 18px; }

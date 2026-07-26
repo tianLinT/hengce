@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import javax.annotation.Resource;
 import java.time.LocalDateTime;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -51,7 +52,13 @@ public class QuantKlinePersistenceService {
             security.setFullKlineSyncCount(quality == null ? klines.size() : quality.getActualCount());
             securityDao.updateById(security);
         }
-        return new KlineSyncResultDTO(klines.size(), entities.size());
+        LocalDate earliestDate = klines.stream().map(TickFlowKlineDTO::getTradeDate)
+                .filter(item -> item != null).min(LocalDate::compareTo).orElse(null);
+        LocalDate latestDate = klines.stream().map(TickFlowKlineDTO::getTradeDate)
+                .filter(item -> item != null).max(LocalDate::compareTo).orElse(null);
+        return new KlineSyncResultDTO(klines.size(), entities.size(), earliestDate, latestDate,
+                quality == null ? null : quality.getQualityStatus(),
+                quality == null ? null : quality.getProblemReason());
     }
 
     private List<QuantDailyQuoteEntity> toEntities(Long securityId, String adjustType,

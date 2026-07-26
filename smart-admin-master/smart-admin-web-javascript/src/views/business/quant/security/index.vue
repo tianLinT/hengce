@@ -102,79 +102,145 @@
     <a-table v-if="selectedTask" size="small" row-key="detailId" :loading="taskDetailLoading" :columns="detailColumns" :data-source="taskDetails" :pagination="{ pageSize: 10 }" :scroll="{ x: 850 }" />
   </a-modal>
 
-  <a-drawer v-model:open="zhituVisible" :title="`${selectedZhituSecurity?.securityName || ''} · 知兔补充数据`" width="900">
+  <a-drawer v-model:open="zhituVisible" width="min(960px, 100vw)" class="zhitu-drawer">
+    <template #title>
+      <div class="zhitu-title">
+        <strong>{{ selectedZhituSecurity?.securityName || '股票资料' }}</strong>
+        <span>{{ selectedZhituSecurity?.symbol || '--' }} · 知兔补充数据</span>
+      </div>
+    </template>
     <template #extra>
       <a-popconfirm title="将刷新实时行情、盘中日K、公司详情、财务指标和历史涨跌停，最多使用5次今日免费额度。确认刷新吗？" ok-text="刷新" cancel-text="取消" @confirm="refreshZhituData">
         <a-button type="primary" :loading="zhituRefreshing" v-privilege="'quant:security:sync'">
-          <ReloadOutlined />更新知兔数据
+          <template #icon><ReloadOutlined /></template>
+          更新数据
         </a-button>
       </a-popconfirm>
     </template>
     <a-spin :spinning="zhituLoading">
-      <a-alert v-if="!zhituData.configured" type="warning" show-icon message="知兔数据源尚未启用或未配置后端证书" />
-      <a-alert v-else type="info" show-icon :message="`今日额度 ${zhituData.usedToday || 0} / ${zhituData.dailyLimit || 200}，剩余 ${zhituData.remainingToday ?? 0}`" />
-      <a-alert v-for="warning in zhituData.warnings" :key="warning" class="zhitu-warning" type="warning" show-icon :message="warning" />
+      <div class="zhitu-status">
+        <div class="status-copy">
+          <div class="status-tags">
+            <a-tag :color="zhituData.configured ? 'green' : 'orange'">{{ zhituData.configured ? '服务已连接' : '服务未配置' }}</a-tag>
+            <a-tag v-if="zhituData.hasData" color="blue">已有缓存</a-tag>
+          </div>
+          <span>最近更新 {{ zhituLatestTime || '尚未更新' }}</span>
+        </div>
+        <div v-if="zhituData.configured" class="quota-panel">
+          <div class="quota-header"><span>今日免费额度</span><strong>{{ zhituData.remainingToday ?? 0 }} 次可用</strong></div>
+          <a-progress class="quota-progress" :percent="zhituQuotaPercent" :show-info="false" size="small" :stroke-color="zhituQuotaPercent >= 90 ? '#d4380d' : '#0f766e'" />
+          <div class="quota-foot"><span>已用 {{ zhituData.usedToday || 0 }} 次</span><span>总额度 {{ zhituData.dailyLimit || 200 }} 次</span></div>
+        </div>
+      </div>
 
-      <template v-if="zhituData.realtimeQuote">
-        <div class="drawer-section-title">实时行情校验 <span>{{ zhituData.quoteFetchedAt }}</span></div>
-        <a-row :gutter="16" class="quote-grid">
-          <a-col :span="6"><a-statistic title="最新价" :value="zhituData.realtimeQuote.lastPrice" :precision="2" /></a-col>
-          <a-col :span="6"><a-statistic title="涨跌幅" :value="zhituData.realtimeQuote.changePct" suffix="%" :precision="2" /></a-col>
-          <a-col :span="6"><a-statistic title="换手率" :value="zhituData.realtimeQuote.turnoverRate" suffix="%" :precision="2" /></a-col>
-          <a-col :span="6"><a-statistic title="成交额" :value="formatAmount(zhituData.realtimeQuote.amount)" /></a-col>
-        </a-row>
-        <a-descriptions size="small" bordered :column="4">
-          <a-descriptions-item label="开/高/低">{{ priceRange(zhituData.realtimeQuote) }}</a-descriptions-item>
-          <a-descriptions-item label="市盈率">{{ formatNumber(zhituData.realtimeQuote.peRatio) }}</a-descriptions-item>
-          <a-descriptions-item label="市净率">{{ formatNumber(zhituData.realtimeQuote.pbRatio) }}</a-descriptions-item>
-          <a-descriptions-item label="量比">{{ formatNumber(zhituData.realtimeQuote.volumeRatio) }}</a-descriptions-item>
-          <a-descriptions-item label="总市值">{{ formatAmount(zhituData.realtimeQuote.totalMarketValue) }}</a-descriptions-item>
-          <a-descriptions-item label="流通市值">{{ formatAmount(zhituData.realtimeQuote.floatMarketValue) }}</a-descriptions-item>
-          <a-descriptions-item label="60日涨跌">{{ formatPercent(zhituData.realtimeQuote.change60Pct) }}</a-descriptions-item>
-          <a-descriptions-item label="年初至今">{{ formatPercent(zhituData.realtimeQuote.changeYearPct) }}</a-descriptions-item>
-        </a-descriptions>
-      </template>
+      <a-alert v-if="!zhituData.configured" class="zhitu-notice" type="warning" show-icon message="知兔数据源尚未启用或未配置后端证书" />
+      <a-alert
+        v-if="zhituData.warnings?.length"
+        class="zhitu-notice"
+        type="warning"
+        show-icon
+        :message="`${zhituData.warnings.length} 项数据提示`"
+        :description="zhituData.warnings.join('；')"
+      />
 
-      <template v-if="zhituData.intradayDailyK">
-        <div class="drawer-section-title">盘中实时日K <span>未收盘，仅图表展示 · {{ zhituData.intradayDailyKFetchedAt }}</span></div>
-        <a-descriptions size="small" bordered :column="4">
-          <a-descriptions-item label="交易日">{{ zhituData.intradayDailyK.tradeDate }}</a-descriptions-item>
-          <a-descriptions-item label="开盘">{{ formatNumber(zhituData.intradayDailyK.openPrice) }}</a-descriptions-item>
-          <a-descriptions-item label="最高">{{ formatNumber(zhituData.intradayDailyK.highPrice) }}</a-descriptions-item>
-          <a-descriptions-item label="最低/最新">{{ formatNumber(zhituData.intradayDailyK.lowPrice) }} / {{ formatNumber(zhituData.intradayDailyK.closePrice) }}</a-descriptions-item>
-        </a-descriptions>
-      </template>
-
-      <template v-if="zhituData.companyProfile">
-        <div class="drawer-section-title">上市公司详情 <span>{{ zhituData.profileFetchedAt }}</span></div>
-        <a-descriptions size="small" bordered :column="2">
-          <a-descriptions-item label="公司全称">{{ zhituData.companyProfile.companyName || '-' }}</a-descriptions-item>
-          <a-descriptions-item label="上市日期">{{ zhituData.companyProfile.listingDate || '-' }}</a-descriptions-item>
-          <a-descriptions-item label="所属行业">{{ zhituData.companyProfile.industry || '-' }}</a-descriptions-item>
-          <a-descriptions-item label="企业性质">{{ zhituData.companyProfile.enterpriseType || '-' }}</a-descriptions-item>
-          <a-descriptions-item label="概念" :span="2">{{ zhituData.companyProfile.concepts || '-' }}</a-descriptions-item>
-          <a-descriptions-item label="经营范围" :span="2">{{ zhituData.companyProfile.businessScope || '-' }}</a-descriptions-item>
-          <a-descriptions-item label="注册地址" :span="2">{{ zhituData.companyProfile.registeredAddress || '-' }}</a-descriptions-item>
-          <a-descriptions-item label="网站" :span="2"><a :href="zhituData.companyProfile.website" target="_blank" rel="noopener noreferrer">{{ zhituData.companyProfile.website || '-' }}</a></a-descriptions-item>
-        </a-descriptions>
-        <p v-if="zhituData.companyProfile.description" class="company-description">{{ zhituData.companyProfile.description }}</p>
-      </template>
-
-      <template v-if="zhituData.financialMetrics?.length">
-        <div class="drawer-section-title">财务指标 <span>按披露日可见 · {{ zhituData.financialFetchedAt }}</span></div>
-        <a-table size="small" row-key="reportDate" :columns="financialColumns" :data-source="zhituData.financialMetrics" :pagination="false" :scroll="{ x: 900 }">
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.dataIndex.endsWith('Pct')">{{ formatPercent(record[column.dataIndex]) }}</template>
-            <template v-else-if="column.dataIndex === 'operatingCashRevenueRatio'">{{ formatNumber(record.operatingCashRevenueRatio) }}</template>
+      <a-tabs v-if="zhituData.hasData" v-model:activeKey="zhituTab" class="zhitu-tabs">
+        <a-tab-pane key="quote" tab="行情">
+          <template v-if="zhituData.realtimeQuote || zhituData.intradayDailyK">
+            <section v-if="zhituData.realtimeQuote" class="zhitu-section">
+              <div class="drawer-section-title"><div><LineChartOutlined />实时行情校验</div><span>{{ zhituData.quoteFetchedAt || '--' }}</span></div>
+              <div class="quote-grid">
+                <div class="quote-metric"><span>最新价</span><strong :class="priceValueClass(zhituData.realtimeQuote.changePct)">{{ formatNumber(zhituData.realtimeQuote.lastPrice) }}</strong></div>
+                <div class="quote-metric"><span>涨跌幅</span><strong :class="priceValueClass(zhituData.realtimeQuote.changePct)">{{ formatPercent(zhituData.realtimeQuote.changePct) }}</strong></div>
+                <div class="quote-metric"><span>换手率</span><strong>{{ formatPercent(zhituData.realtimeQuote.turnoverRate) }}</strong></div>
+                <div class="quote-metric"><span>成交额</span><strong>{{ formatAmount(zhituData.realtimeQuote.amount) }}</strong></div>
+              </div>
+              <div class="quote-details">
+                <div><span>开盘</span><strong>{{ formatNumber(zhituData.realtimeQuote.openPrice) }}</strong></div>
+                <div><span>最高</span><strong>{{ formatNumber(zhituData.realtimeQuote.highPrice) }}</strong></div>
+                <div><span>最低</span><strong>{{ formatNumber(zhituData.realtimeQuote.lowPrice) }}</strong></div>
+                <div><span>量比</span><strong>{{ formatNumber(zhituData.realtimeQuote.volumeRatio) }}</strong></div>
+                <div><span>市盈率</span><strong>{{ formatNumber(zhituData.realtimeQuote.peRatio) }}</strong></div>
+                <div><span>市净率</span><strong>{{ formatNumber(zhituData.realtimeQuote.pbRatio) }}</strong></div>
+                <div><span>总市值</span><strong>{{ formatAmount(zhituData.realtimeQuote.totalMarketValue) }}</strong></div>
+                <div><span>流通市值</span><strong>{{ formatAmount(zhituData.realtimeQuote.floatMarketValue) }}</strong></div>
+                <div><span>60日涨跌</span><strong :class="priceValueClass(zhituData.realtimeQuote.change60Pct)">{{ formatPercent(zhituData.realtimeQuote.change60Pct) }}</strong></div>
+                <div><span>年初至今</span><strong :class="priceValueClass(zhituData.realtimeQuote.changeYearPct)">{{ formatPercent(zhituData.realtimeQuote.changeYearPct) }}</strong></div>
+              </div>
+            </section>
+            <section v-if="zhituData.intradayDailyK" class="zhitu-section">
+              <div class="drawer-section-title"><div><StockOutlined />盘中实时日K</div><span>{{ zhituData.intradayDailyKFetchedAt || '--' }}</span></div>
+              <div class="intraday-band">
+                <div><a-tag color="orange">盘中未收盘</a-tag><span>{{ zhituData.intradayDailyK.tradeDate }}，仅叠加到图表，不写入正式历史日K</span></div>
+                <div class="intraday-prices">
+                  <span>开 <strong>{{ formatNumber(zhituData.intradayDailyK.openPrice) }}</strong></span>
+                  <span>高 <strong>{{ formatNumber(zhituData.intradayDailyK.highPrice) }}</strong></span>
+                  <span>低 <strong>{{ formatNumber(zhituData.intradayDailyK.lowPrice) }}</strong></span>
+                  <span>最新 <strong>{{ formatNumber(zhituData.intradayDailyK.closePrice) }}</strong></span>
+                </div>
+              </div>
+            </section>
           </template>
-        </a-table>
-      </template>
+          <a-empty v-else description="暂无实时行情和盘中日K数据" />
+        </a-tab-pane>
 
-      <template v-if="zhituData.recentLimitPrices?.length">
-        <div class="drawer-section-title">历史涨跌停价格 <span>已缓存 {{ zhituData.limitPriceCount }} 个交易日 · {{ zhituData.limitPriceFetchedAt }}</span></div>
-        <a-table size="small" row-key="tradeDate" :columns="limitPriceColumns" :data-source="zhituData.recentLimitPrices" :pagination="false" />
-      </template>
-      <a-empty v-if="zhituData.configured && !zhituData.hasData && !zhituLoading" description="尚未缓存该股票的知兔数据" />
+        <a-tab-pane key="company" tab="公司">
+          <section v-if="zhituData.companyProfile" class="zhitu-section">
+            <div class="drawer-section-title"><div><BankOutlined />上市公司详情</div><span>{{ zhituData.profileFetchedAt || '--' }}</span></div>
+            <dl class="profile-grid">
+              <div><dt>公司全称</dt><dd>{{ zhituData.companyProfile.companyName || '-' }}</dd></div>
+              <div><dt>上市日期</dt><dd>{{ zhituData.companyProfile.listingDate || '-' }}</dd></div>
+              <div><dt>所属行业</dt><dd>{{ zhituData.companyProfile.industry || '-' }}</dd></div>
+              <div><dt>企业性质</dt><dd>{{ zhituData.companyProfile.enterpriseType || '-' }}</dd></div>
+              <div class="wide"><dt>注册地址</dt><dd>{{ zhituData.companyProfile.registeredAddress || '-' }}</dd></div>
+              <div class="wide"><dt>网站</dt><dd><a v-if="zhituData.companyProfile.website" :href="zhituData.companyProfile.website" target="_blank" rel="noopener noreferrer">{{ zhituData.companyProfile.website }} <ExportOutlined /></a><span v-else>-</span></dd></div>
+            </dl>
+            <div class="profile-block"><span>相关概念</span><div v-if="zhituConcepts.length" class="concept-tags"><a-tag v-for="item in zhituConcepts" :key="item">{{ item }}</a-tag></div><strong v-else>-</strong></div>
+            <div v-if="zhituData.companyProfile.businessScope" class="profile-block"><span>经营范围</span><p>{{ zhituData.companyProfile.businessScope }}</p></div>
+            <div v-if="zhituData.companyProfile.description" class="profile-block"><span>公司简介</span><p>{{ zhituData.companyProfile.description }}</p></div>
+          </section>
+          <a-empty v-else description="暂无上市公司详情" />
+        </a-tab-pane>
+
+        <a-tab-pane key="financial" :tab="`财务（${zhituData.financialMetrics?.length || 0}）`">
+          <section v-if="zhituData.financialMetrics?.length" class="zhitu-section">
+            <div class="drawer-section-title"><div><FundProjectionScreenOutlined />财务指标</div><span>按披露日可见 · {{ zhituData.financialFetchedAt || '--' }}</span></div>
+            <a-alert class="table-note" type="info" show-icon message="回测仅使用当时已披露的数据，避免引用未来财务信息。" />
+            <a-table size="small" row-key="reportDate" :columns="financialColumns" :data-source="zhituData.financialMetrics" :pagination="{ pageSize: 8, hideOnSinglePage: true }" :scroll="{ x: 900, y: 420 }">
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.dataIndex.endsWith('Pct')">{{ formatPercent(record[column.dataIndex]) }}</template>
+                <template v-else-if="column.dataIndex === 'operatingCashRevenueRatio'">{{ formatNumber(record.operatingCashRevenueRatio) }}</template>
+              </template>
+            </a-table>
+          </section>
+          <a-empty v-else description="暂无财务指标" />
+        </a-tab-pane>
+
+        <a-tab-pane key="limit" :tab="`涨跌停（${zhituData.limitPriceCount || 0}）`">
+          <section v-if="zhituData.recentLimitPrices?.length" class="zhitu-section">
+            <div class="drawer-section-title"><div><VerticalAlignMiddleOutlined />历史涨跌停价格</div><span>{{ zhituData.limitPriceFetchedAt || '--' }}</span></div>
+            <div class="limit-toolbar">
+              <a-range-picker
+                v-model:value="limitDateRange"
+                value-format="YYYY-MM-DD"
+                :placeholder="['开始日期', '结束日期']"
+                @change="resetLimitPage"
+              />
+              <span>显示 {{ filteredLimitPrices.length }} / {{ zhituData.recentLimitPrices.length }} 条</span>
+              <a-button v-if="limitDateRange?.length" size="small" @click="clearLimitDateRange">清除时间筛选</a-button>
+            </div>
+            <a-table
+              size="small"
+              row-key="tradeDate"
+              :columns="limitPriceColumns"
+              :data-source="filteredLimitPrices"
+              :pagination="limitPricePagination"
+              @change="changeLimitTable"
+            />
+          </section>
+          <a-empty v-else description="暂无历史涨跌停价格" />
+        </a-tab-pane>
+      </a-tabs>
+      <a-empty v-else-if="zhituData.configured && !zhituLoading" class="zhitu-empty" description="尚未缓存该股票的知兔数据，请点击右上角更新" />
     </a-spin>
   </a-drawer>
   <SecurityKlineDrawer ref="klineDrawer" />
@@ -183,7 +249,11 @@
 <script setup>
   import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
   import { message } from 'ant-design-vue';
-  import { CheckCircleOutlined, CloudDownloadOutlined, CloudSyncOutlined, DatabaseOutlined, HistoryOutlined, ReloadOutlined, SafetyCertificateOutlined, SearchOutlined, SyncOutlined } from '@ant-design/icons-vue';
+  import {
+    BankOutlined, CheckCircleOutlined, CloudDownloadOutlined, CloudSyncOutlined, DatabaseOutlined, ExportOutlined,
+    FundProjectionScreenOutlined, HistoryOutlined, LineChartOutlined, ReloadOutlined, SafetyCertificateOutlined,
+    SearchOutlined, StockOutlined, SyncOutlined, VerticalAlignMiddleOutlined,
+  } from '@ant-design/icons-vue';
   import { quantApi } from '/@/api/business/quant/quant-api';
   import { MARKET_OPTIONS, SECURITY_TYPE_OPTIONS } from '/@/constants/business/quant/quant-const';
   import { smartSentry } from '/@/lib/smart-sentry';
@@ -222,11 +292,40 @@
   const zhituVisible = ref(false);
   const zhituLoading = ref(false);
   const zhituRefreshing = ref(false);
+  const zhituTab = ref('quote');
+  const limitDateRange = ref([]);
+  const limitPage = ref(1);
+  const limitPageSize = ref(20);
   const selectedZhituSecurity = ref();
   const blankZhituData = () => ({ configured: false, hasData: false, usedToday: 0, dailyLimit: 200, remainingToday: 0, warnings: [], intradayDailyK: null, financialMetrics: [], recentLimitPrices: [] });
   const zhituData = reactive(blankZhituData());
 
   const groupOptions = computed(() => groups.value.map((item) => ({ label: `${item.groupName} (${item.itemCount})`, value: item.groupId })));
+  const zhituQuotaPercent = computed(() => {
+    const limit = Number(zhituData.dailyLimit) || 0;
+    if (!limit) return 0;
+    return Math.min(100, Math.round((Number(zhituData.usedToday) || 0) / limit * 100));
+  });
+  const zhituLatestTime = computed(() => [
+    zhituData.quoteFetchedAt, zhituData.intradayDailyKFetchedAt, zhituData.profileFetchedAt,
+    zhituData.financialFetchedAt, zhituData.limitPriceFetchedAt,
+  ].filter(Boolean).sort().slice(-1)[0]);
+  const zhituConcepts = computed(() => (zhituData.companyProfile?.concepts || '')
+    .split(/[,，、;；/]/)
+    .map((item) => item.trim())
+    .filter(Boolean));
+  const filteredLimitPrices = computed(() => {
+    const [start, end] = limitDateRange.value || [];
+    return (zhituData.recentLimitPrices || []).filter((item) => (!start || item.tradeDate >= start) && (!end || item.tradeDate <= end));
+  });
+  const limitPricePagination = computed(() => ({
+    current: limitPage.value,
+    pageSize: limitPageSize.value,
+    total: filteredLimitPrices.value.length,
+    showSizeChanger: true,
+    pageSizeOptions: ['20', '50', '100'],
+    showTotal: (total) => `共 ${total} 条`,
+  }));
   const batchSyncNote = computed(() => batchSyncStatus.running
     ? `${batchSyncStatus.message} ${batchSyncStatus.processed}/${batchSyncStatus.total}，成功 ${batchSyncStatus.success}，失败 ${batchSyncStatus.failed}，待处理 ${batchSyncStatus.pending}${batchSyncStatus.estimatedRemainingSeconds ? `，预计剩余 ${formatDuration(batchSyncStatus.estimatedRemainingSeconds)}` : ''}${batchSyncStatus.currentSecurity ? ` · ${batchSyncStatus.currentSecurity}` : ''}`
     : (batchSyncStatus.message || '批量同步默认补充每只标的最近5根前复权日K'));
@@ -335,7 +434,9 @@
     syncingSecurityId.value = record.securityId;
     try {
       const result = await quantApi.syncKlines({ securityId: record.securityId, count: 1500, adjustType: 'forward' });
-      message.success(`${record.securityName}：${result.msg || '日K同步完成'}`);
+      const text = `${record.securityName}：${result.msg || '日K同步完成'}`;
+      if (text.includes('明显滞后') || text.includes('注意')) message.warning(text, 6);
+      else message.success(text);
       await loadData();
     } catch (error) { smartSentry.captureError(error); }
     finally { syncingSecurityId.value = undefined; }
@@ -421,6 +522,9 @@
 
   async function openZhituData(record) {
     selectedZhituSecurity.value = record;
+    zhituTab.value = 'quote';
+    limitDateRange.value = [];
+    limitPage.value = 1;
     zhituVisible.value = true;
     await loadZhituData();
   }
@@ -450,7 +554,13 @@
     if (Math.abs(number) >= 10000) return `${(number / 10000).toFixed(2)}万`;
     return number.toFixed(2);
   }
-  function priceRange(quote) { return `${formatNumber(quote.openPrice)} / ${formatNumber(quote.highPrice)} / ${formatNumber(quote.lowPrice)}`; }
+  function priceValueClass(value) { return Number(value) > 0 ? 'quote-up' : Number(value) < 0 ? 'quote-down' : ''; }
+  function resetLimitPage() { limitPage.value = 1; }
+  function clearLimitDateRange() { limitDateRange.value = []; limitPage.value = 1; }
+  function changeLimitTable(pagination) {
+    limitPage.value = pagination.current || 1;
+    limitPageSize.value = pagination.pageSize || 20;
+  }
 
   function openKline(record) { klineDrawer.value.show(record); }
   onMounted(() => { loadData(); loadBatchSyncStatus(); });
@@ -461,9 +571,67 @@
   .table-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
   .toolbar-note { flex: 1 1 360px; color: #7a8089; font-size: 13px; line-height: 22px; }
   .ml8 { margin-left: 8px; }
-  .zhitu-warning { margin-top: 8px; }
-  .drawer-section-title { display: flex; align-items: baseline; justify-content: space-between; margin: 22px 0 10px; color: #172b3a; font-size: 16px; font-weight: 600; }
+  .zhitu-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+  .zhitu-title strong { overflow: hidden; color: #172b3a; font-size: 16px; text-overflow: ellipsis; white-space: nowrap; }
+  .zhitu-title span { flex: none; color: #7a8089; font-size: 12px; font-weight: 400; }
+  .zhitu-status { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(280px, 1.15fr); align-items: center; gap: 28px; padding: 18px; border: 1px solid #dfe8e5; border-radius: 6px; margin-top: 4px; background: #f7faf9; }
+  .status-copy { display: flex; flex-direction: column; gap: 7px; color: #69737d; font-size: 12px; }
+  .status-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+  .status-tags :deep(.ant-tag) { margin-inline-end: 0; }
+  .quota-panel { display: flex; min-width: 0; flex-direction: column; gap: 6px; padding: 2px 0; }
+  .quota-header, .quota-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; color: #59636e; font-size: 12px; line-height: 18px; }
+  .quota-header strong { color: #172b3a; white-space: nowrap; }
+  .quota-progress { display: block; width: 100%; padding: 1px 0; margin: 0; line-height: normal; }
+  .quota-progress :deep(.ant-progress-outer) { display: block; width: 100%; padding: 0; margin: 0; }
+  .quota-foot { color: #87919b; font-size: 11px; }
+  .zhitu-notice { margin-top: 10px; }
+  .zhitu-tabs { margin-top: 8px; }
+  .zhitu-tabs :deep(.ant-tabs-nav) { margin-bottom: 8px; }
+  .zhitu-section { min-width: 0; padding-bottom: 8px; }
+  .drawer-section-title { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; margin: 12px 0 10px; color: #172b3a; font-size: 15px; font-weight: 600; }
+  .drawer-section-title > div { display: flex; align-items: center; gap: 7px; }
+  .drawer-section-title > div :deep(.anticon) { color: #0f766e; }
   .drawer-section-title span { color: #87919b; font-size: 12px; font-weight: 400; }
-  .quote-grid { margin-bottom: 14px; }
-  .company-description { max-height: 120px; overflow-y: auto; margin: 12px 0 0; color: #59636e; line-height: 1.7; }
+  .quote-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid #e3e8eb; border-radius: 6px; }
+  .quote-metric { display: flex; flex-direction: column; justify-content: center; min-height: 82px; padding: 12px 16px; border-right: 1px solid #edf0f3; }
+  .quote-metric:last-child { border-right: 0; }
+  .quote-metric span { color: #7a8089; font-size: 12px; }
+  .quote-metric strong { overflow: hidden; margin-top: 5px; color: #172b3a; font-size: 22px; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
+  .quote-up { color: #cf1322 !important; }
+  .quote-down { color: #07885a !important; }
+  .quote-details { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin-top: 12px; border-top: 1px solid #edf0f3; border-left: 1px solid #edf0f3; }
+  .quote-details > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 10px 12px; border-right: 1px solid #edf0f3; border-bottom: 1px solid #edf0f3; }
+  .quote-details span, .profile-block > span { color: #7a8089; font-size: 12px; }
+  .quote-details strong { overflow: hidden; color: #333d47; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+  .intraday-band { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 62px; padding: 11px 14px; border-left: 3px solid #d48806; background: #fffaf0; }
+  .intraday-band > div:first-child { display: flex; align-items: center; gap: 7px; color: #6f6556; font-size: 12px; }
+  .intraday-prices { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; color: #7a7369; font-size: 12px; }
+  .intraday-prices strong { margin-left: 3px; color: #332e28; font-size: 13px; }
+  .profile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid #e7ebef; border-left: 1px solid #e7ebef; margin: 0; }
+  .profile-grid > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); min-height: 44px; border-right: 1px solid #e7ebef; border-bottom: 1px solid #e7ebef; }
+  .profile-grid > div.wide { grid-column: 1 / -1; }
+  .profile-grid dt, .profile-grid dd { display: flex; align-items: center; min-width: 0; padding: 9px 11px; margin: 0; overflow-wrap: anywhere; }
+  .profile-grid dt { background: #f7f8fa; color: #727b85; font-size: 12px; }
+  .profile-grid dd { color: #343d46; font-size: 13px; }
+  .profile-block { margin-top: 14px; }
+  .profile-block p { max-height: 150px; overflow-y: auto; margin: 6px 0 0; color: #59636e; font-size: 13px; line-height: 1.7; }
+  .concept-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+  .concept-tags :deep(.ant-tag) { margin-inline-end: 0; }
+  .table-note { margin-bottom: 10px; }
+  .limit-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+  .limit-toolbar > span { color: #7a8089; font-size: 12px; }
+  .zhitu-empty { padding-top: 80px; }
+  @media (max-width: 700px) {
+    .zhitu-title { align-items: flex-start; flex-direction: column; gap: 2px; }
+    .zhitu-status { grid-template-columns: 1fr; gap: 16px; padding: 16px; }
+    .quote-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .quote-metric:nth-child(2) { border-right: 0; }
+    .quote-metric:nth-child(-n + 2) { border-bottom: 1px solid #edf0f3; }
+    .quote-details { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .intraday-band, .intraday-band > div:first-child { align-items: flex-start; flex-direction: column; }
+    .profile-grid { grid-template-columns: 1fr; }
+    .profile-grid > div.wide { grid-column: auto; }
+    .drawer-section-title { align-items: flex-start; flex-direction: column; gap: 3px; }
+    .limit-toolbar :deep(.ant-picker) { width: 100%; }
+  }
 </style>

@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.market.client.TickFlowClient;
 import net.lab1024.sa.admin.module.business.quant.market.config.TickFlowConfig;
+import net.lab1024.sa.admin.module.business.quant.market.constant.QuantDataQualityStatus;
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDataQualityDao;
@@ -168,7 +169,24 @@ public class QuantMarketService {
 
     public ResponseDTO<String> syncDailyKlines(KlineQueryForm form) {
         KlineSyncResultDTO result = syncDailyKlinesForTask(form);
-        return ResponseDTO.okMsg("已同步" + result.getReturnCount() + "根" + getSecurity(form.getSecurityId()).getSecurityName() + "日K");
+        return ResponseDTO.okMsg(buildKlineSyncMessage(getSecurity(form.getSecurityId()).getSecurityName(), result));
+    }
+
+    static String buildKlineSyncMessage(String securityName, KlineSyncResultDTO result) {
+        StringBuilder message = new StringBuilder("数据源返回")
+                .append(result.getReturnCount()).append("根").append(securityName).append("日K");
+        if (result.getEarliestDate() != null && result.getLatestDate() != null) {
+            message.append("，日期范围").append(result.getEarliestDate()).append("至").append(result.getLatestDate());
+        }
+        boolean staleByQuality = QuantDataQualityStatus.MISSING_LATEST.equals(result.getQualityStatus());
+        boolean obviouslyStale = result.getLatestDate() != null && result.getLatestDate().isBefore(LocalDate.now().minusDays(10));
+        if (staleByQuality || obviouslyStale) {
+            message.append("；注意：最新日K明显滞后");
+            if (StringUtils.isNotBlank(result.getQualityProblemReason())) {
+                message.append("（").append(result.getQualityProblemReason()).append("）");
+            }
+        }
+        return message.toString();
     }
 
     public KlineSyncResultDTO syncDailyKlinesForTask(KlineQueryForm form) {
