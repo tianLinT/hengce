@@ -14,6 +14,9 @@ public class CandidateQueryForm {
     /** 标的类型：ALL、STOCK 或 ETF。 */
     @Pattern(regexp = "ALL|STOCK|ETF", message = "候选池标的类型不正确")
     private String securityType = "STOCK";
+    /** 扫描模式：CLOSE使用最近已收盘日K，INTRADAY对收盘预选结果进行实时复评。 */
+    @Pattern(regexp = "CLOSE|INTRADAY", message = "候选池扫描模式不正确")
+    private String mode = "CLOSE";
     /** 最低技术评分，范围0-100；默认50用于先确认本地数据是否可扫描。 */
     @Min(value = 50, message = "最低评分不能低于50")
     @Max(value = 95, message = "最低评分不能高于95")

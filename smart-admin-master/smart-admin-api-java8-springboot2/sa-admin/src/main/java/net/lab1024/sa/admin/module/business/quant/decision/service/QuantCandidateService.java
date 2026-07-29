@@ -12,17 +12,26 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidatePo
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorScoreVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantCandidateVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeQuoteVO;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
 import net.lab1024.sa.admin.module.business.quant.monitor.domain.vo.QuantRiskGateResult;
 import net.lab1024.sa.admin.module.business.quant.monitor.service.QuantRiskGateService;
+import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.dao.RecoverableDataAccessException;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -37,10 +46,14 @@ import java.util.stream.Collectors;
  * <p>使用本地前复权日K和按披露日对齐的本地财报进行综合评分，并把主力净流入板块作为独立共振提示；
  * 扫描过程不调用知兔，资金流也不会直接增加100分综合评分。</p>
  */
+@Slf4j
 @Service
 public class QuantCandidateService {
 
     private static final int HISTORY_COUNT = 80;
+    private static final int DATABASE_BATCH_SIZE = 300;
+    private static final int INTRADAY_PREFILTER_LIMIT = 50;
+    private static final BigDecimal FULL_MARKET_COVERAGE_PCT = new BigDecimal("80");
     private static final BigDecimal ONE_HUNDRED = new BigDecimal("100");
 
     @Resource
@@ -55,6 +68,11 @@ public class QuantCandidateService {
     private QuantStrategyVersionService quantStrategyVersionService;
     @Resource
     private QuantRiskGateService riskGateService;
+    @Resource
+    private QuantDataQualityService quantDataQualityService;
+    @Resource
+    private QuantMarketService quantMarketService;
+    private Clock clock = Clock.system(ZoneId.of("Asia/Shanghai"));
 
     public ResponseDTO<CandidatePoolVO> scan(CandidateQueryForm form) {
         return scan(form, null);
@@ -63,9 +81,11 @@ public class QuantCandidateService {
     public ResponseDTO<CandidatePoolVO> scan(CandidateQueryForm form, QuantFactorConfigEntity fixedConfig) {
         CandidateQueryForm query = form == null ? new CandidateQueryForm() : form;
         String securityType = StringUtils.defaultIfBlank(query.getSecurityType(), "STOCK");
+        String mode = StringUtils.defaultIfBlank(query.getMode(), "CLOSE").toUpperCase();
         int minScore = query.getMinScore() == null ? 50 : query.getMinScore();
         int limit = query.getLimit() == null ? 20 : query.getLimit();
         BigDecimal minAverageAmount = query.getMinAverageAmount() == null ? BigDecimal.ZERO : query.getMinAverageAmount();
+        LocalDateTime generatedAt = LocalDateTime.now(clock);
 
         if (fixedConfig == null && riskGateService != null) {
             Long activeVersionId = quantStrategyVersionService == null ? null : quantStrategyVersionService.list().stream()
@@ -73,8 +93,9 @@ public class QuantCandidateService {
             QuantRiskGateService.EvaluationSnapshot gateSnapshot = riskGateService.evaluateCurrent("FACTOR_VERSION", activeVersionId);
             if (!gateSnapshot.getResult().isBuyAllowed()) {
                 CandidatePoolVO blocked = new CandidatePoolVO();
+                blocked.setMode(mode);
                 blocked.setQuoteDate(gateSnapshot.getLatestQuoteDate());
-                blocked.setGeneratedTime(LocalDateTime.now());
+                blocked.setGeneratedTime(generatedAt);
                 blocked.setScanScope("统一买入门禁已暂停候选生成");
                 blocked.setDataNote("候选池未执行买入筛选；卖出、减仓和清仓等风险退出不受影响。");
                 blocked.getDiagnostics().add("统一买入门禁已关闭：" + gateSnapshot.getResult().reasonText());
@@ -82,23 +103,25 @@ public class QuantCandidateService {
             }
         }
 
-        List<CandidateQuoteRowDTO> rows = quantCandidateDao.selectRecentCandidateQuotes(HISTORY_COUNT);
-        int dataQualityExcludedCount = quantCandidateDao.countQualityExcludedSecurities();
-        Map<Long, List<CandidateQuoteRowDTO>> grouped = rows.stream().collect(Collectors.groupingBy(
-                CandidateQuoteRowDTO::getSecurityId, LinkedHashMap::new, Collectors.toList()));
-        LocalDate latestDate = grouped.values().stream().filter(list -> !list.isEmpty())
-                .map(list -> list.get(list.size() - 1).getTradeDate()).max(LocalDate::compareTo).orElse(null);
+        LocalDate completedDate = quantDataQualityService.latestCompletedTradingDate();
+        Map<Long, List<CandidateQuoteRowDTO>> grouped = loadCandidateQuotes(securityType, completedDate);
+        int dataQualityExcludedCount = quantCandidateDao.countQualityExcludedSecurities(securityType, completedDate);
+        if (completedDate == null) {
+            completedDate = grouped.values().stream().filter(list -> !list.isEmpty())
+                    .map(list -> list.get(list.size() - 1).getTradeDate()).max(LocalDate::compareTo).orElse(null);
+        }
         Map<String, FlowContext> flowMap = loadStrongFlowSecurities();
 
-        List<QuantCandidateVO> qualified = new ArrayList<>();
+        List<CandidateEvaluation> evaluated = new ArrayList<>();
         int scannedCount = 0;
         int insufficientHistoryCount = 0;
         int staleQuoteCount = 0;
         int excludedNameCount = 0;
         int lowLiquidityCount = 0;
         int insufficientMetricCount = 0;
-        int belowScoreCount = 0;
-        Integer highestScore = null;
+        int closeBelowScoreCount = 0;
+        Integer highestCloseScore = null;
+        int closeQualifiedCount = 0;
         for (List<CandidateQuoteRowDTO> securityRows : grouped.values()) {
             if (securityRows.isEmpty()) continue;
             CandidateQuoteRowDTO info = securityRows.get(0);
@@ -109,7 +132,7 @@ public class QuantCandidateService {
                 continue;
             }
             LocalDate securityLatestDate = securityRows.get(securityRows.size() - 1).getTradeDate();
-            if (latestDate == null || !latestDate.equals(securityLatestDate)) {
+            if (completedDate == null || !completedDate.equals(securityLatestDate)) {
                 staleQuoteCount++;
                 continue;
             }
@@ -123,35 +146,70 @@ public class QuantCandidateService {
                 continue;
             }
             List<QuantDailyQuoteEntity> quotes = toQuotes(securityRows);
-            QuantDecisionEngine.Metrics metrics = fixedConfig == null
-                    ? quantDecisionEngine.evaluate(quotes, quotes.size() - 1, info.getSecurityType())
-                    : quantDecisionEngine.evaluate(quotes, quotes.size() - 1, fixedConfig, info.getSecurityType());
+            QuantDecisionEngine.Metrics metrics = evaluate(quotes, info.getSecurityType(), fixedConfig);
             if (!metrics.isSufficient()) {
                 insufficientMetricCount++;
                 continue;
             }
-            highestScore = highestScore == null ? metrics.getScore() : Math.max(highestScore, metrics.getScore());
-            if (metrics.getScore() < minScore) {
-                belowScoreCount++;
-                continue;
-            }
-            qualified.add(buildCandidate(info, quotes, metrics, averageAmount20, flowMap.get(info.getSymbol())));
+            highestCloseScore = highestCloseScore == null ? metrics.getScore() : Math.max(highestCloseScore, metrics.getScore());
+            if (metrics.getScore() < minScore) closeBelowScoreCount++;
+            else closeQualifiedCount++;
+            evaluated.add(new CandidateEvaluation(info, quotes, metrics, averageAmount20, flowMap.get(info.getSymbol())));
         }
 
-        qualified.sort(Comparator.comparing(QuantCandidateVO::getTotalScore).reversed()
-                .thenComparing(QuantCandidateVO::getSectorMainNetInflow, Comparator.nullsLast(Comparator.reverseOrder()))
-                .thenComparing(QuantCandidateVO::getAverageAmount20, Comparator.nullsLast(Comparator.reverseOrder())));
+        List<QuantCandidateVO> closeCandidates = evaluated.stream()
+                .filter(item -> item.closeMetrics.getScore() >= minScore)
+                .map(this::buildCloseCandidate)
+                .collect(Collectors.toCollection(ArrayList::new));
+        IntradayScanResult intraday = null;
+        List<QuantCandidateVO> qualified;
+        int belowScoreCount;
+        Integer highestScore;
+        if ("INTRADAY".equals(mode)) {
+            intraday = scanIntraday(evaluated, fixedConfig, minScore, generatedAt);
+            if (intraday.availableCount > 0) {
+                qualified = intraday.candidates;
+                belowScoreCount = intraday.belowScoreCount;
+                highestScore = intraday.highestScore;
+            } else {
+                qualified = closeCandidates;
+                belowScoreCount = closeBelowScoreCount;
+                highestScore = highestCloseScore;
+            }
+        } else {
+            qualified = closeCandidates;
+            belowScoreCount = closeBelowScoreCount;
+            highestScore = highestCloseScore;
+        }
+
+        sortCandidates(qualified);
         int qualifiedCount = qualified.size();
         List<QuantCandidateVO> resultList = new ArrayList<>(qualified.subList(0, Math.min(limit, qualified.size())));
         for (int i = 0; i < resultList.size(); i++) resultList.get(i).setRank(i + 1);
 
+        int totalUniverseCount = grouped.size() + dataQualityExcludedCount;
+        BigDecimal coveragePct = totalUniverseCount == 0 ? BigDecimal.ZERO
+                : BigDecimal.valueOf(grouped.size()).multiply(ONE_HUNDRED)
+                .divide(BigDecimal.valueOf(totalUniverseCount), 2, RoundingMode.HALF_UP);
+        boolean fullMarketComparable = coveragePct.compareTo(FULL_MARKET_COVERAGE_PCT) >= 0;
+        if (!fullMarketComparable) {
+            for (QuantCandidateVO candidate : resultList) {
+                candidate.getRisks().add(0, "当前仅覆盖" + coveragePct + "%标的，排名只在本地样本内有效");
+            }
+        }
+
         CandidatePoolVO result = new CandidatePoolVO();
-        result.setQuoteDate(latestDate);
-        result.setGeneratedTime(LocalDateTime.now());
+        result.setMode(mode);
+        result.setQuoteDate(completedDate);
+        result.setGeneratedTime(generatedAt);
+        result.setTotalUniverseCount(totalUniverseCount);
         result.setLocalDataSecurityCount(grouped.size());
+        result.setCoveragePct(coveragePct);
+        result.setFullMarketComparable(fullMarketComparable);
         result.setDataQualityExcludedCount(dataQualityExcludedCount);
         result.setScannedCount(scannedCount);
         result.setQualifiedCount(qualifiedCount);
+        result.setCloseQualifiedCount(closeQualifiedCount);
         result.setInsufficientHistoryCount(insufficientHistoryCount);
         result.setStaleQuoteCount(staleQuoteCount);
         result.setExcludedNameCount(excludedNameCount);
@@ -160,18 +218,238 @@ public class QuantCandidateService {
         result.setBelowScoreCount(belowScoreCount);
         result.setHighestScore(highestScore);
         result.setFundFlowAvailable(!flowMap.isEmpty());
-        result.setScanScope("本地已有前复权日K的" + typeLabel(securityType));
-        result.setDataNote("候选池按最新共同交易日计算，默认最低评分50分、最低成交额0；基本面只读取该日前已披露的本地财报，板块资金只作共振提示。结果不构成投资建议。");
+        result.setRealtimeRequestedCount(intraday == null ? 0 : intraday.requestedCount);
+        result.setRealtimeAvailableCount(intraday == null ? 0 : intraday.availableCount);
+        result.setRealtimeDelayedCount(intraday == null ? 0 : intraday.delayedCount);
+        result.setRealtimeQuoteTime(intraday == null ? null : intraday.latestQuoteTime);
+        result.setIntradayAvailable(intraday != null && intraday.availableCount > 0);
+        result.setScanScope("本地覆盖" + grouped.size() + "/" + totalUniverseCount + "只" + typeLabel(securityType)
+                + (fullMarketComparable ? "，可进行市场横向比较" : "，当前仅作样本内比较"));
+        result.setDataNote(buildDataNote(mode, completedDate, intraday));
         result.setDiagnostics(buildDiagnostics(grouped.size(), scannedCount, qualifiedCount, insufficientHistoryCount,
                 staleQuoteCount, excludedNameCount, lowLiquidityCount, insufficientMetricCount, belowScoreCount,
-                highestScore, latestDate, minScore, minAverageAmount));
+                highestScore, completedDate, minScore, minAverageAmount));
+        if (!fullMarketComparable) {
+            result.getDiagnostics().add(0, "本地数据覆盖率仅" + coveragePct + "%，当前最高分和排名不代表全市场");
+        }
         if (dataQualityExcludedCount > 0) {
-            result.getDiagnostics().add(0, dataQualityExcludedCount + "只标的因数据未检查或质量不合格被候选池跳过，可到标的中心查看原因并重试");
+            result.getDiagnostics().add(0, dataQualityExcludedCount + "只标的因数据未检查或质量不合格被跳过，可到标的中心查看原因并重试");
+        }
+        if (intraday != null) {
+            if (!intraday.sessionOpen) {
+                result.getDiagnostics().add(0, "当前不在连续交易时段，盘中模式已回退展示最近收盘候选");
+            } else if (intraday.availableCount == 0) {
+                result.getDiagnostics().add(0, "实时行情暂不可用，盘中模式已回退展示最近收盘候选");
+            } else if (intraday.delayedCount > 0) {
+                result.getDiagnostics().add(0, intraday.delayedCount + "只实时行情延迟或时间无效，未参与盘中复评");
+            }
         }
         result.setCandidates(resultList);
         return ResponseDTO.ok(result);
     }
+    /**
+     * 将全市场候选日K拆成小批次读取，避免单条SQL返回约四十万行导致连接或驱动缓冲区中断。
+     */
+    private Map<Long, List<CandidateQuoteRowDTO>> loadCandidateQuotes(String securityType, LocalDate cutoffDate) {
+        List<Long> securityIds = quantCandidateDao.selectCandidateSecurityIds(securityType, cutoffDate);
+        if (securityIds == null || securityIds.isEmpty()) {
+            return new LinkedHashMap<>();
+        }
+        LocalDate startDate = quantCandidateDao.selectCandidateHistoryStartDate(HISTORY_COUNT, cutoffDate);
+        if (startDate == null) {
+            return new LinkedHashMap<>();
+        }
 
+        Map<Long, List<CandidateQuoteRowDTO>> grouped = new LinkedHashMap<>();
+        for (int from = 0; from < securityIds.size(); from += DATABASE_BATCH_SIZE) {
+            List<Long> batch = securityIds.subList(from, Math.min(from + DATABASE_BATCH_SIZE, securityIds.size()));
+            List<CandidateQuoteRowDTO> batchRows = loadCandidateBatch(batch, startDate, cutoffDate);
+            for (CandidateQuoteRowDTO row : batchRows) {
+                grouped.computeIfAbsent(row.getSecurityId(), key -> new ArrayList<>()).add(row);
+            }
+        }
+        return grouped;
+    }
+
+    /**
+     * 通信异常通常会使当前连接失效；重试一次可由连接池重新获取健康连接。
+     */
+    private List<CandidateQuoteRowDTO> loadCandidateBatch(List<Long> securityIds, LocalDate startDate, LocalDate cutoffDate) {
+        try {
+            return quantCandidateDao.selectRecentCandidateQuotesBySecurityIds(securityIds, startDate, cutoffDate);
+        } catch (RecoverableDataAccessException exception) {
+            log.warn("候选池读取{}只标的日K时连接中断，使用新连接重试一次", securityIds.size());
+            return quantCandidateDao.selectRecentCandidateQuotesBySecurityIds(securityIds, startDate, cutoffDate);
+        }
+    }
+    private QuantDecisionEngine.Metrics evaluate(List<QuantDailyQuoteEntity> quotes, String securityType,
+                                                  QuantFactorConfigEntity fixedConfig) {
+        return fixedConfig == null
+                ? quantDecisionEngine.evaluate(quotes, quotes.size() - 1, securityType)
+                : quantDecisionEngine.evaluate(quotes, quotes.size() - 1, fixedConfig, securityType);
+    }
+
+    private QuantCandidateVO buildCloseCandidate(CandidateEvaluation item) {
+        QuantCandidateVO candidate = buildCandidate(item.info, item.quotes, item.closeMetrics,
+                item.averageAmount20, item.flow);
+        candidate.setCurrentPrice(candidate.getClosePrice());
+        candidate.setCloseScore(item.closeMetrics.getScore());
+        candidate.setScoreChange(0);
+        candidate.setIntraday(false);
+        candidate.setDelayedFlag(false);
+        return candidate;
+    }
+
+    private IntradayScanResult scanIntraday(List<CandidateEvaluation> evaluated,
+                                            QuantFactorConfigEntity fixedConfig,
+                                            int minScore,
+                                            LocalDateTime now) {
+        IntradayScanResult result = new IntradayScanResult();
+        result.sessionOpen = isContinuousTradingSession(now);
+        if (!result.sessionOpen || evaluated.isEmpty()) return result;
+
+        List<CandidateEvaluation> preselected = new ArrayList<>(evaluated);
+        preselected.sort(Comparator.comparing((CandidateEvaluation item) -> item.closeMetrics.getScore()).reversed()
+                .thenComparing(item -> item.averageAmount20, Comparator.nullsLast(Comparator.reverseOrder())));
+        if (preselected.size() > INTRADAY_PREFILTER_LIMIT) {
+            preselected = new ArrayList<>(preselected.subList(0, INTRADAY_PREFILTER_LIMIT));
+        }
+        result.requestedCount = preselected.size();
+
+        List<Long> securityIds = preselected.stream().map(item -> item.info.getSecurityId()).collect(Collectors.toList());
+        Map<Long, RealtimeQuoteVO> realtimeMap = new HashMap<>();
+        try {
+            List<QuantSecurityEntity> securities = quantMarketService.getSecurities(securityIds);
+            realtimeMap = quantMarketService.getRealtimeQuotes(securities, false).stream()
+                    .collect(Collectors.toMap(RealtimeQuoteVO::getSecurityId, item -> item, (left, right) -> left));
+        } catch (RuntimeException exception) {
+            log.warn("候选池盘中实时行情刷新失败，回退最近收盘候选: {}", exception.getMessage());
+            return result;
+        }
+
+        for (CandidateEvaluation item : preselected) {
+            RealtimeQuoteVO realtime = realtimeMap.get(item.info.getSecurityId());
+            if (!validIntradayQuote(realtime, now)) {
+                result.delayedCount++;
+                continue;
+            }
+            List<QuantDailyQuoteEntity> intradayQuotes = new ArrayList<>(item.quotes);
+            intradayQuotes.add(buildIntradayQuote(item, realtime, now));
+            QuantDecisionEngine.Metrics metrics = evaluate(intradayQuotes, item.info.getSecurityType(), fixedConfig);
+            if (!metrics.isSufficient()) {
+                result.delayedCount++;
+                continue;
+            }
+            result.availableCount++;
+            result.highestScore = result.highestScore == null ? metrics.getScore()
+                    : Math.max(result.highestScore, metrics.getScore());
+            if (metrics.getScore() < minScore) {
+                result.belowScoreCount++;
+                continue;
+            }
+            QuantCandidateVO candidate = buildCandidate(item.info, intradayQuotes, metrics,
+                    item.averageAmount20, item.flow);
+            BigDecimal closePrice = item.quotes.get(item.quotes.size() - 1).getClosePrice();
+            candidate.setClosePrice(price(closePrice));
+            candidate.setCurrentPrice(price(realtime.getLastPrice()));
+            candidate.setQuoteDate(now.toLocalDate());
+            candidate.setQuoteTime(realtime.getQuoteTime());
+            candidate.setCloseScore(item.closeMetrics.getScore());
+            candidate.setScoreChange(metrics.getScore() - item.closeMetrics.getScore());
+            candidate.setIntraday(true);
+            candidate.setDelayedFlag(Boolean.TRUE.equals(realtime.getDelayedFlag()));
+            candidate.getReasons().add(0, "盘中临时评分" + metrics.getScore() + "分，上一收盘评分"
+                    + item.closeMetrics.getScore() + "分；收盘后需重新确认");
+            result.candidates.add(candidate);
+            if (result.latestQuoteTime == null || result.latestQuoteTime.isBefore(realtime.getQuoteTime())) {
+                result.latestQuoteTime = realtime.getQuoteTime();
+            }
+        }
+        return result;
+    }
+
+    private boolean validIntradayQuote(RealtimeQuoteVO quote, LocalDateTime now) {
+        return quote != null && quote.getLastPrice() != null && quote.getLastPrice().signum() > 0
+                && quote.getQuoteTime() != null && quote.getQuoteTime().toLocalDate().equals(now.toLocalDate())
+                && !quote.getQuoteTime().isAfter(now.plusMinutes(1))
+                && !Boolean.TRUE.equals(quote.getDelayedFlag());
+    }
+
+    private QuantDailyQuoteEntity buildIntradayQuote(CandidateEvaluation item, RealtimeQuoteVO realtime,
+                                                      LocalDateTime now) {
+        QuantDailyQuoteEntity previous = item.quotes.get(item.quotes.size() - 1);
+        BigDecimal lastPrice = realtime.getLastPrice();
+        QuantDailyQuoteEntity quote = new QuantDailyQuoteEntity();
+        quote.setSecurityId(item.info.getSecurityId());
+        quote.setTradeDate(now.toLocalDate());
+        quote.setOpenPrice(validPriceOr(realtime.getOpenPrice(), lastPrice));
+        quote.setHighPrice(validPriceOr(realtime.getHighPrice(), lastPrice));
+        quote.setLowPrice(validPriceOr(realtime.getLowPrice(), lastPrice));
+        quote.setClosePrice(lastPrice);
+        quote.setPrevClose(validPriceOr(realtime.getPrevClose(), previous.getClosePrice()));
+        quote.setVolume(projectVolume(realtime.getVolume(), now.toLocalTime()));
+        quote.setAmount(projectAmount(realtime.getAmount(), now.toLocalTime()));
+        return quote;
+    }
+
+    private BigDecimal validPriceOr(BigDecimal value, BigDecimal fallback) {
+        return value == null || value.signum() <= 0 ? fallback : value;
+    }
+
+    private Long projectVolume(Long current, LocalTime time) {
+        if (current == null || current <= 0) return current;
+        int elapsed = Math.max(15, elapsedTradingMinutes(time));
+        return Math.max(current, BigDecimal.valueOf(current).multiply(BigDecimal.valueOf(240))
+                .divide(BigDecimal.valueOf(elapsed), 0, RoundingMode.HALF_UP).longValue());
+    }
+
+    private BigDecimal projectAmount(BigDecimal current, LocalTime time) {
+        if (current == null || current.signum() <= 0) return current;
+        int elapsed = Math.max(15, elapsedTradingMinutes(time));
+        return current.multiply(BigDecimal.valueOf(240))
+                .divide(BigDecimal.valueOf(elapsed), 2, RoundingMode.HALF_UP).max(current);
+    }
+
+    private int elapsedTradingMinutes(LocalTime time) {
+        LocalTime morningOpen = LocalTime.of(9, 30);
+        LocalTime morningClose = LocalTime.of(11, 30);
+        LocalTime afternoonOpen = LocalTime.of(13, 0);
+        if (!time.isAfter(morningOpen)) return 0;
+        if (!time.isAfter(morningClose)) return (int) java.time.Duration.between(morningOpen, time).toMinutes();
+        if (time.isBefore(afternoonOpen)) return 120;
+        return Math.min(240, 120 + (int) java.time.Duration.between(afternoonOpen, time).toMinutes());
+    }
+
+    private boolean isContinuousTradingSession(LocalDateTime now) {
+        int weekday = now.getDayOfWeek().getValue();
+        if (weekday > 5) return false;
+        LocalTime time = now.toLocalTime();
+        boolean morning = !time.isBefore(LocalTime.of(9, 30)) && !time.isAfter(LocalTime.of(11, 30));
+        boolean afternoon = !time.isBefore(LocalTime.of(13, 0)) && !time.isAfter(LocalTime.of(15, 0));
+        return morning || afternoon;
+    }
+
+    private void sortCandidates(List<QuantCandidateVO> candidates) {
+        candidates.sort(Comparator.comparing(QuantCandidateVO::getTotalScore).reversed()
+                .thenComparing(QuantCandidateVO::getSectorMainNetInflow, Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(QuantCandidateVO::getAverageAmount20, Comparator.nullsLast(Comparator.reverseOrder())));
+    }
+
+    private String buildDataNote(String mode, LocalDate completedDate, IntradayScanResult intraday) {
+        String base = "收盘基准日" + (completedDate == null ? "待确认" : completedDate)
+                + "；基本面只读取该日前已披露财报，板块资金只作共振提示。";
+        if (!"INTRADAY".equals(mode)) {
+            return base + " 当前为收盘筛选，不请求全市场实时行情。结果不构成投资建议。";
+        }
+        if (intraday == null || !intraday.sessionOpen) {
+            return base + " 当前不在连续交易时段，盘中模式已回退为收盘候选。";
+        }
+        if (intraday.availableCount == 0) {
+            return base + " 实时行情不可用，盘中模式已回退为收盘候选。";
+        }
+        return base + " 已对收盘预选前" + intraday.requestedCount + "只刷新实时行情，"
+                + intraday.availableCount + "只完成盘中临时复评；盘中评分不是收盘确认信号。";
+    }
     private List<String> buildDiagnostics(int localDataSecurityCount, int scannedCount, int qualifiedCount,
                                           int insufficientHistoryCount, int staleQuoteCount, int excludedNameCount,
                                           int lowLiquidityCount, int insufficientMetricCount, int belowScoreCount,
@@ -229,12 +507,18 @@ public class QuantCandidateService {
         result.setMarket(info.getMarket());
         result.setQuoteDate(latest.getTradeDate());
         result.setClosePrice(price(latest.getClosePrice()));
+        result.setCurrentPrice(price(latest.getClosePrice()));
         BigDecimal previousClose = latest.getPrevClose() == null && quotes.size() > 1
                 ? quotes.get(quotes.size() - 2).getClosePrice() : latest.getPrevClose();
         result.setChangePct(previousClose == null ? null : percentRatio(latest.getClosePrice().subtract(previousClose), previousClose));
         result.setReturn20Pct(metrics.getReturn20() == null ? null : metrics.getReturn20().multiply(ONE_HUNDRED).setScale(2, RoundingMode.HALF_UP));
         result.setAverageAmount20(averageAmount20.setScale(2, RoundingMode.HALF_UP));
         result.setTotalScore(metrics.getScore());
+        result.setCloseScore(metrics.getScore());
+        result.setScoreChange(0);
+        result.setIntraday(false);
+        result.setDelayedFlag(false);
+        result.setFundamentalAvailable(metrics.isFundamentalAvailable());
         result.setTrendScore(factorScore(metrics, "TREND"));
         result.setMomentumScore(factorScore(metrics, "MOMENTUM"));
         result.setVolumeScore(factorScore(metrics, "VOLUME"));
@@ -359,6 +643,34 @@ public class QuantCandidateService {
         return value == null ? null : value.max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
     }
 
+    private static class CandidateEvaluation {
+        private final CandidateQuoteRowDTO info;
+        private final List<QuantDailyQuoteEntity> quotes;
+        private final QuantDecisionEngine.Metrics closeMetrics;
+        private final BigDecimal averageAmount20;
+        private final FlowContext flow;
+
+        private CandidateEvaluation(CandidateQuoteRowDTO info, List<QuantDailyQuoteEntity> quotes,
+                                    QuantDecisionEngine.Metrics closeMetrics, BigDecimal averageAmount20,
+                                    FlowContext flow) {
+            this.info = info;
+            this.quotes = quotes;
+            this.closeMetrics = closeMetrics;
+            this.averageAmount20 = averageAmount20;
+            this.flow = flow;
+        }
+    }
+
+    private static class IntradayScanResult {
+        private boolean sessionOpen;
+        private int requestedCount;
+        private int availableCount;
+        private int delayedCount;
+        private int belowScoreCount;
+        private Integer highestScore;
+        private LocalDateTime latestQuoteTime;
+        private final List<QuantCandidateVO> candidates = new ArrayList<>();
+    }
     private static class FlowContext {
         private final String sectorName;
         private final BigDecimal mainNetInflow;

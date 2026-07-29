@@ -135,10 +135,17 @@
         <a-segmented v-model:value="backtestMode" class="backtest-mode" :options="[{ label: '单股回测', value: 'single' }, { label: '批量回测', value: 'batch' }, { label: '分段验证', value: 'segmented' }, { label: '组合回测', value: 'portfolio' }, { label: '滚动验证', value: 'rolling' }]" />
         <div class="backtest-toolbar">
           <a-button v-if="backtestMode === 'single'" @click="openSecuritySearch('analysis')"><SearchOutlined />{{ selectedSecurity ? `${selectedSecurity.securityName} ${selectedSecurity.symbol}` : '选择回测标的' }}</a-button>
-          <a-select v-else-if="!isPortfolioMode || portfolioBacktestForm.poolType === 'MARKET'" v-model:value="batchBacktestForm.securityType" style="width: 130px" :options="batchTypeOptions" />
+          <a-select v-else-if="!isPortfolioMode || portfolioBacktestForm.poolType === 'MARKET'" v-model:value="batchBacktestForm.securityType" style="width: 130px" :options="batchTypeOptions" @change="changeBacktestSecurityType" />
+          <a-select v-if="['batch', 'segmented'].includes(backtestMode) && batchBacktestForm.securityType !== 'ETF'"
+            v-model:value="batchBacktestForm.industrySectorCodes" mode="multiple" allow-clear show-search option-filter-prop="label"
+            :max-tag-count="1" :max-tag-text-length="8" :loading="industryLoading" :options="industryOptions"
+            placeholder="全部行业（可选5个）" style="width: 250px" />
           <a-segmented v-if="isPortfolioMode" v-model:value="portfolioBacktestForm.poolType" :options="[{ label: '市场范围', value: 'MARKET' }, { label: '自选分组', value: 'WATCHLIST' }]" />
           <a-select v-if="isPortfolioMode && portfolioBacktestForm.poolType === 'WATCHLIST'" v-model:value="portfolioBacktestForm.watchlistGroupId" placeholder="选择自选分组" style="width: 180px" :options="watchlistGroupOptions" />
-          <a-select v-if="backtestMode !== 'single'" v-model:value="batchBacktestForm.strategyVersionId" allow-clear placeholder="当前配置" style="width: 180px" :options="strategyVersionOptions" />
+          <a-select v-if="backtestMode !== 'single'" v-model:value="batchBacktestForm.strategyVersionId"
+            :allow-clear="backtestMode !== 'rolling'"
+            :placeholder="backtestMode === 'rolling' ? '滚动验证必须选择版本' : '当前配置'"
+            style="width: 200px" :options="strategyVersionOptions" />
           <a-range-picker v-if="backtestMode !== 'segmented'" v-model:value="backtestRange" />
           <template v-else><span class="range-label">调参区</span><a-range-picker v-model:value="tuningRange" /><span class="range-label">样本外</span><a-range-picker v-model:value="validationRange" /></template>
           <a-input-number v-model:value="backtestForm.initialCapital" :min="1000" :step="10000" addon-before="初始资金" />
@@ -197,6 +204,8 @@
         </template>
         <a-empty v-else-if="backtestMode === 'batch' && !batchBacktestResult" description="选择标的范围和日期后执行批量回测" />
         <template v-else-if="backtestMode === 'batch'">
+          <a-alert class="qualification-alert" type="info" show-icon
+            :message="`标的选择：${batchBacktestResult.industryScope || '全部行业'}`" :description="batchBacktestResult.selectionNote" />
           <a-alert v-if="batchBacktestResult.dataQualitySkippedCount" class="qualification-alert" type="warning" show-icon
             message="部分标的因数据质量未达标被跳过" :description="batchBacktestResult.dataQualityNote" />
           <section class="backtest-summary batch-summary">
@@ -208,28 +217,41 @@
             <div><span>跑赢基准</span><strong>{{ batchBacktestResult.outperformCount }}（{{ formatPct(batchBacktestResult.outperformRatePct) }}）</strong></div>
           </section>
           <a-alert class="qualification-alert" :type="batchBacktestResult.qualified ? 'success' : 'warning'" show-icon
-            :message="batchBacktestResult.qualified ? '达到进入模拟盘验证的参考标准' : '当前批量回测尚未达到模拟验证标准'">
+            :message="batchBacktestResult.qualified ? '通过批量初筛；仍需组合回测和滚动验证' : '未通过批量初筛：暂停新增买入'">
             <template #description><div v-for="note in batchBacktestResult.qualificationNotes" :key="note">{{ note }}</div></template>
           </a-alert>
           <section v-if="batchBacktestResult.adjustmentSuggestions?.length" class="adjustment-section">
             <div class="adjustment-head">
-              <div><h3>策略调整建议</h3><span>一次选择一组建议创建新版本，不会直接覆盖当前启用配置</span></div>
+              <div><h3>策略调整建议</h3><span>通过方案可创建调整版本；未通过方案只能创建观察版本继续验证</span></div>
               <a-button class="adjustment-create-button" :type="selectedAdjustmentSuggestion ? 'primary' : 'default'" :disabled="!selectedAdjustmentSuggestion" @click="openSuggestionVersionModal">
-                <CopyOutlined />{{ selectedAdjustmentSuggestion ? '创建调整版本' : '请先选择一条建议' }}
+                <CopyOutlined />{{ selectedAdjustmentSuggestion ? (selectedAdjustmentSuggestion.applicable ? '创建调整版本' : '创建观察版本') : (hasApplicableAdjustment ? '请选择通过方案' : '当前策略仅保留为基线') }}
               </a-button>
             </div>
+            <a-alert class="adjustment-decision" :type="hasApplicableAdjustment ? 'success' : 'info'" show-icon :message="adjustmentDecisionTitle">
+              <template #description>
+                <div class="adjustment-decision-body">
+                  <span>{{ adjustmentDecisionDescription }}</span>
+                  <a-button v-if="preferredAdjustmentSuggestion" size="small" @click="selectPreferredAdjustment">
+                    {{ hasApplicableAdjustment ? '选择首选通过方案' : '选择最接近通过方案继续验证' }}
+                  </a-button>
+                </div>
+              </template>
+            </a-alert>
             <div class="adjustment-list">
               <article v-for="suggestion in batchBacktestResult.adjustmentSuggestions" :key="suggestion.issue"
-                :class="{ selected: selectedAdjustmentSuggestion === suggestion, disabled: !suggestion.applicable }" @click="selectAdjustmentSuggestion(suggestion)">
+                :class="{ selected: selectedAdjustmentSuggestion === suggestion, observation: !suggestion.applicable, preferred: isPreferredAdjustment(suggestion), unavailable: !suggestion.proposedConfig }"
+                @click="selectAdjustmentSuggestion(suggestion)">
                 <div class="adjustment-title">
                   <h4>{{ suggestion.issue }}</h4>
-                  <a-tag v-if="!suggestion.applicable">先处理数据</a-tag>
-                  <CheckCircleOutlined v-else-if="selectedAdjustmentSuggestion === suggestion" />
-                  <span v-else class="selection-dot"></span>
+                  <a-tag :color="adjustmentTagColor(suggestion)">{{ adjustmentTagText(suggestion) }}</a-tag>
+                  <CheckCircleOutlined v-if="selectedAdjustmentSuggestion === suggestion" />
+                  <span v-else-if="suggestion.proposedConfig" class="selection-dot"></span>
                 </div>
                 <p>{{ suggestion.reason }}</p>
                 <div class="change-tags"><a-tag v-for="change in suggestion.adjustments" :key="change" color="blue">{{ change }}</a-tag></div>
-                <small>预期影响：{{ suggestion.expectedEffect }}</small>
+                <small>候选目标：{{ suggestion.expectedEffect }}</small>
+                <small class="validation-summary">{{ suggestion.validationSummary }}</small>
+                <small v-if="!suggestion.applicable && suggestion.proposedConfig" class="observation-note">该参数未通过后段验证，只能作为观察版本继续回测，不能作为当前策略采纳依据。</small>
               </article>
             </div>
           </section>
@@ -238,7 +260,7 @@
             <div><span>收益中位数</span><strong :class="profitClass(batchBacktestResult.medianStrategyReturnPct)">{{ signedPct(batchBacktestResult.medianStrategyReturnPct) }}</strong></div>
             <div><span>剔除极端值平均收益</span><strong :class="profitClass(batchBacktestResult.trimmedAverageStrategyReturnPct)">{{ signedPct(batchBacktestResult.trimmedAverageStrategyReturnPct) }}</strong></div>
             <div><span>回撤中位数</span><strong>{{ formatPct(batchBacktestResult.medianMaxDrawdownPct) }}</strong></div>
-            <div><span>盈亏比</span><strong>{{ Number(batchBacktestResult.profitFactor || 0).toFixed(2) }}</strong></div>
+            <div><span>利润因子</span><strong>{{ metricNumber(batchBacktestResult.profitFactor) }}</strong></div>
             <div><span>平均持有天数</span><strong>{{ Number(batchBacktestResult.averageHoldingDays || 0).toFixed(2) }}</strong></div>
             <div><span>最好 / 最差</span><strong>{{ signedPct(batchBacktestResult.bestStrategyReturnPct) }} / {{ signedPct(batchBacktestResult.worstStrategyReturnPct) }}</strong></div>
             <div><span>无交易标的</span><strong>{{ batchBacktestResult.noTradeCount }}</strong></div>
@@ -255,6 +277,8 @@
         </template>
         <a-empty v-else-if="backtestMode === 'segmented' && !segmentedBacktestResult" description="设置调参区和之后的样本外区间进行验证" />
         <template v-else-if="backtestMode === 'segmented'">
+          <a-alert class="qualification-alert" type="info" show-icon message="两个区间使用相同的可复现标的选择规则"
+            :description="segmentedBacktestResult.validationResult?.selectionNote" />
           <a-alert class="qualification-alert" :type="segmentedBacktestResult.conclusion === 'STABLE' ? 'success' : 'warning'" show-icon :message="segmentedBacktestResult.conclusionLabel" :description="segmentedBacktestResult.description" />
           <a-table size="small" :pagination="false" row-key="stage" :columns="segmentedColumns" :data-source="segmentedRows">
             <template #bodyCell="{ column, record }">
@@ -304,15 +328,19 @@
         <template v-else-if="backtestMode === 'portfolio'">
           <a-alert class="qualification-alert" :type="portfolioBacktestResult.benchmarkStatus === 'AVAILABLE' ? 'info' : 'warning'" show-icon
             :message="portfolioBacktestResult.benchmarkStatus === 'AVAILABLE' ? `已使用真实${portfolioBacktestResult.benchmarkName}日线` : '市场基准缺失'" :description="portfolioBacktestResult.benchmarkNote" />
+          <a-alert class="qualification-alert" type="info" show-icon message="执行口径已审计"
+            :description="portfolioBacktestResult.executionAuditNote" />
           <section class="backtest-summary portfolio-summary">
             <div><span>组合收益</span><strong :class="profitClass(portfolioBacktestResult.totalReturnPct)">{{ signedPct(portfolioBacktestResult.totalReturnPct) }}</strong></div>
             <div><span>基准收益</span><strong :class="profitClass(portfolioBacktestResult.benchmarkReturnPct)">{{ signedPct(portfolioBacktestResult.benchmarkReturnPct) }}</strong></div>
             <div><span>超额收益</span><strong :class="profitClass(portfolioBacktestResult.excessReturnPct)">{{ signedPct(portfolioBacktestResult.excessReturnPct) }}</strong></div>
             <div><span>最大回撤</span><strong class="price-down">{{ formatPct(portfolioBacktestResult.maxDrawdownPct) }}</strong></div>
-            <div><span>夏普 / 卡玛</span><strong>{{ metricNumber(portfolioBacktestResult.sharpeRatio) }} / {{ metricNumber(portfolioBacktestResult.calmarRatio) }}</strong></div>
+            <div><span>夏普 / Sortino</span><strong>{{ metricNumber(portfolioBacktestResult.sharpeRatio) }} / {{ metricNumber(portfolioBacktestResult.sortinoRatio) }}</strong></div>
+            <div><span>卡玛 / 利润因子</span><strong>{{ metricNumber(portfolioBacktestResult.calmarRatio) }} / {{ metricNumber(portfolioBacktestResult.profitFactor) }}</strong></div>
             <div><span>换手率</span><strong>{{ formatPct(portfolioBacktestResult.turnoverRatePct) }}</strong></div>
             <div><span>最终现金</span><strong>{{ formatMoney(portfolioBacktestResult.finalCash) }}</strong></div>
-            <div><span>费用 / 失败</span><strong>{{ formatMoney(portfolioBacktestResult.totalFee) }} / {{ portfolioBacktestResult.failedOrderCount }}次</strong></div>
+            <div><span>费用 / 成交额占比</span><strong>{{ formatMoney(portfolioBacktestResult.totalFee) }} / {{ formatPct(portfolioBacktestResult.feeRatioPct) }}</strong></div>
+            <div><span>卖出成交 / 失败委托</span><strong>{{ portfolioBacktestResult.tradeCount }} / {{ portfolioBacktestResult.failedOrderCount }}次</strong></div>
           </section>
           <div class="portfolio-meta">{{ portfolioBacktestResult.poolDescription }} · {{ portfolioBacktestResult.securityCount }}只 · {{ portfolioBacktestResult.strategyVersionName }} · 运行编号 {{ portfolioBacktestResult.runId }}</div>
           <div ref="portfolioChartRef" class="equity-chart"></div>
@@ -480,8 +508,9 @@
       </template>
     </a-modal>
 
-    <a-modal v-model:open="suggestionVersionVisible" title="按调整建议创建策略版本" :confirm-loading="suggestionVersionSaving" ok-text="确认创建" @ok="createSuggestionVersion">
-      <a-alert type="info" show-icon message="新版本只用于后续回测，不会自动启用，也不会覆盖当前策略。" />
+    <a-modal v-model:open="suggestionVersionVisible" :title="selectedAdjustmentSuggestion?.applicable ? '按通过建议创建调整版本' : '按未通过候选创建观察版本'" :confirm-loading="suggestionVersionSaving" ok-text="确认创建" @ok="createSuggestionVersion">
+      <a-alert :type="selectedAdjustmentSuggestion?.applicable ? 'info' : 'warning'" show-icon
+        :message="selectedAdjustmentSuggestion?.applicable ? '新版本只用于后续回测，不会自动启用，也不会覆盖当前策略。' : '该候选没有通过时间后段验证。观察版本只用于追加批量和滚动回测，验证通过前不要启用。'" />
       <div v-if="selectedAdjustmentSuggestion" class="suggestion-confirm">
         <div><span>调整目标</span><strong>{{ selectedAdjustmentSuggestion.issue }}</strong></div>
         <p>{{ selectedAdjustmentSuggestion.reason }}</p>
@@ -598,16 +627,40 @@
   const rollingHistoryLoading = ref(false);
   const rollingHistory = ref([]);
   const watchlistGroups = ref([]);
+  const industryOptions = ref([]);
+  const industryLoading = ref(false);
   const backtestRange = ref([]);
   const tuningRange = ref([]);
   const validationRange = ref([]);
   const selectedAdjustmentSuggestion = ref(null);
+  const applicableAdjustmentSuggestions = computed(() => (batchBacktestResult.value?.adjustmentSuggestions || [])
+    .filter((item) => item.applicable && item.proposedConfig));
+  const preferredAdjustmentSuggestion = computed(() => {
+    const all = batchBacktestResult.value?.adjustmentSuggestions || [];
+    const pool = applicableAdjustmentSuggestions.value.length
+      ? applicableAdjustmentSuggestions.value
+      : all.filter((item) => item.proposedConfig);
+    return [...pool].sort((left, right) => Number(right.validationScoreImprovement || 0) - Number(left.validationScoreImprovement || 0))[0] || null;
+  });
+  const hasApplicableAdjustment = computed(() => applicableAdjustmentSuggestions.value.length > 0);
+  const adjustmentDecisionTitle = computed(() => hasApplicableAdjustment.value
+    ? `系统结论：有 ${applicableAdjustmentSuggestions.value.length} 条方案通过后段验证`
+    : '系统结论：当前策略未通过，暂停新增买入并保留为基线');
+  const adjustmentDecisionDescription = computed(() => {
+    if (hasApplicableAdjustment.value) {
+      return '优先选择综合得分改善最大且已通过收益、回撤保护条件的方案；创建后仍需继续滚动验证，不能直接用于实盘。';
+    }
+    const preferred = preferredAdjustmentSuggestion.value;
+    if (!preferred) return '当前策略没有足够证据支持新增买入。先扩大回测区间和标的数量，再执行组合回测与滚动验证。';
+    const score = Number(preferred.validationScoreImprovement || 0).toFixed(2);
+    return `当前策略未通过且所有候选都未改善收益与风险条件，因此暂停新增买入，原配置只保留为研究基线。可选“${preferred.issue}”创建观察版本；它的综合得分变化为 ${score}，仍不代表建议采纳。`;
+  });
   const suggestionVersionVisible = ref(false);
   const suggestionVersionSaving = ref(false);
   const suggestionVersionName = ref('');
   const backtestForm = reactive({ initialCapital: 100000, maxTotalPositionPct: 70, maxSinglePositionPct: 10, riskBudgetPct: 1, commissionRate: 0.00025, minimumCommission: 5, stampDutyRate: 0.0005, transferFeeRate: 0.00001, slippageRate: 0.001 });
   const backtestCostForm = reactive({ maxTotalPositionPct: 70, maxSinglePositionPct: 10, riskBudgetPct: 1, commissionPct: 0.025, minimumCommission: 5, stampDutyPct: 0.05, transferFeePct: 0.001, slippagePct: 0.1 });
-  const batchBacktestForm = reactive({ securityType: 'ALL', strategyVersionId: undefined, limit: 100 });
+  const batchBacktestForm = reactive({ securityType: 'ALL', industrySectorCodes: [], strategyVersionId: undefined, limit: 100 });
   const portfolioBacktestForm = reactive({ poolType: 'MARKET', watchlistGroupId: undefined, maxPositions: 10, benchmarkCode: '000300.SH' });
   const rollingBacktestForm = reactive({ trainingMonths: 12, validationMonths: 3, stepMonths: 3, maxWindows: 6, sensitivityScoreStep: 2 });
   const strategyVersions = ref([]);
@@ -670,6 +723,7 @@
   const backtestHelpText = computed(() => {
     if (backtestMode.value === 'rolling') return '固定同一策略版本，按月份生成互不重叠的验证窗口，并仅对买入分数做上下邻域扰动；结论最多到“可进入模拟盘”。';
     if (backtestMode.value === 'portfolio') return '组合回测使用一个共享账户，每日先卖后买；同日候选按评分降序和标的ID稳定排序，现金不会重复分配。';
+    if (['batch', 'segmented'].includes(backtestMode.value)) return '可限定一个或多个行业。标的超过上限时按类型、市场和行业比例分层，在层内按代码均匀选取；不按当前评分预选，避免未来数据偏差。';
     return `前一交易日收盘信号、下一交易日成交；单只仓位 ${backtestForm.maxSinglePositionPct}%、风险预算 ${backtestForm.riskBudgetPct}%、佣金 ${ratePct(backtestForm.commissionRate)}（最低 ${formatMoney(backtestForm.minimumCommission)}）。`;
   });
   const rollingConclusionType = computed(() => rollingBacktestResult.value?.conclusion === 'READY_FOR_PAPER' ? 'success' : rollingBacktestResult.value?.conclusion === 'NEED_MORE_DATA' ? 'info' : 'warning');
@@ -824,6 +878,16 @@
 
   async function loadStrategyVersions() { strategyVersions.value = (await quantDecisionApi.listStrategyVersions()).data || []; }
   async function loadWatchlistGroups() { watchlistGroups.value = (await quantApi.listWatchlistGroups()).data || []; }
+  async function loadIndustryOptions() {
+    industryLoading.value = true;
+    try {
+      const rows = (await quantDecisionApi.listBacktestIndustries()).data || [];
+      industryOptions.value = rows.map((item) => ({ label: item.sectorName, value: item.sectorCode }));
+    } finally { industryLoading.value = false; }
+  }
+  function changeBacktestSecurityType(value) {
+    if (value === 'ETF') batchBacktestForm.industrySectorCodes = [];
+  }
 
   async function openPortfolioHistory() {
     portfolioHistoryVisible.value = true; portfolioHistoryLoading.value = true;
@@ -854,14 +918,35 @@
     } finally { backtestLoading.value = false; }
   }
 
+  function isPreferredAdjustment(suggestion) { return preferredAdjustmentSuggestion.value === suggestion; }
+  function adjustmentTagText(suggestion) {
+    if (suggestion.applicable) return isPreferredAdjustment(suggestion) ? '首选 · 后段验证通过' : '后段验证通过';
+    if (isPreferredAdjustment(suggestion) && suggestion.proposedConfig) return '最接近通过 · 仅观察';
+    return '暂不建议采用';
+  }
+  function adjustmentTagColor(suggestion) {
+    if (suggestion.applicable) return 'green';
+    return isPreferredAdjustment(suggestion) && suggestion.proposedConfig ? 'gold' : 'orange';
+  }
+  function selectPreferredAdjustment() {
+    if (!preferredAdjustmentSuggestion.value) return;
+    selectedAdjustmentSuggestion.value = preferredAdjustmentSuggestion.value;
+    if (!preferredAdjustmentSuggestion.value.applicable) {
+      message.warning('已选择最接近通过的候选，只能创建观察版本继续回测，当前策略仍保持不变');
+    }
+  }
   function selectAdjustmentSuggestion(suggestion) {
-    if (!suggestion.applicable) return message.info('该项需要先补全日K数据和有效样本，暂时没有可应用的因子参数');
+    if (!suggestion.proposedConfig) return message.info(suggestion.validationSummary || '当前没有可供继续验证的候选参数');
     selectedAdjustmentSuggestion.value = selectedAdjustmentSuggestion.value === suggestion ? null : suggestion;
+    if (selectedAdjustmentSuggestion.value && !suggestion.applicable) {
+      message.warning('该候选未通过后段验证，只能创建观察版本继续回测，不能视为建议采纳');
+    }
   }
 
   function openSuggestionVersionModal() {
     if (!selectedAdjustmentSuggestion.value?.proposedConfig) return;
-    suggestionVersionName.value = `回测建议-${selectedAdjustmentSuggestion.value.issue}-${dayjs().format('YYYYMMDD-HHmm')}`.slice(0, 50);
+    const prefix = selectedAdjustmentSuggestion.value.applicable ? '回测建议' : '观察候选';
+    suggestionVersionName.value = `${prefix}-${selectedAdjustmentSuggestion.value.issue}-${dayjs().format('YYYYMMDD-HHmm')}`.slice(0, 50);
     suggestionVersionVisible.value = true;
   }
 
@@ -872,19 +957,28 @@
     const config = {};
     strategyConfigKeys.forEach((key) => { config[key] = suggestion.proposedConfig[key]; });
     const sourceName = strategyVersions.value.find((item) => item.versionId === batchBacktestForm.strategyVersionId)?.versionName || '当前配置';
-    const remark = `基于${sourceName}的批量回测建议：${suggestion.reason}；预期：${suggestion.expectedEffect}`.slice(0, 255);
+    const versionType = suggestion.applicable ? '已通过后段验证的批量回测建议' : '未通过后段验证的观察候选';
+    const remark = `基于${sourceName}的${versionType}：${suggestion.reason}；预期：${suggestion.expectedEffect}`.slice(0, 255);
     suggestionVersionSaving.value = true;
     try {
       const created = (await quantDecisionApi.saveStrategyVersion({ ...config, versionName: suggestionVersionName.value.trim(), remark })).data;
       suggestionVersionVisible.value = false;
       await loadStrategyVersions();
       batchBacktestForm.strategyVersionId = created.versionId;
-      Modal.success({
-        title: '调整版本已创建',
-        content: '新版本已自动选为下一次回测版本，但尚未启用。建议重新执行批量回测和分段验证，确认稳定后再启用。',
-        okText: '前往因子配置',
-        onOk: () => router.push('/quant/factor-config'),
-      });
+      if (suggestion.applicable) {
+        Modal.success({
+          title: '调整版本已创建',
+          content: '新版本已自动选为下一次回测版本，但尚未启用。建议重新执行批量回测和分段验证，确认稳定后再启用。',
+          okText: '前往因子配置',
+          onOk: () => router.push('/quant/factor-config'),
+        });
+      } else {
+        Modal.success({
+          title: '观察版本已创建',
+          content: '该版本已自动选为下一次回测版本，但仍属于未通过候选。请继续执行批量回测和滚动验证，验证通过前不要启用。',
+          okText: '留在回测页继续验证',
+        });
+      }
     } finally { suggestionVersionSaving.value = false; }
   }
 
@@ -1109,24 +1203,24 @@
   function factorColor(factor) { const pct = factorPercent(factor); return pct >= 75 ? '#168f63' : pct >= 50 ? '#1677ff' : '#d46b08'; }
 
   function resizeChart() { equityChart?.resize(); portfolioChart?.resize(); paperChart?.resize(); }
-  onMounted(() => { loadOverview(); loadStrategyVersions(); loadWatchlistGroups(); window.addEventListener('resize', resizeChart); });
+  onMounted(() => { loadOverview(); loadStrategyVersions(); loadWatchlistGroups(); loadIndustryOptions(); window.addEventListener('resize', resizeChart); });
   onBeforeUnmount(() => { window.removeEventListener('resize', resizeChart); equityChart?.dispose(); portfolioChart?.dispose(); paperChart?.dispose(); });
 </script>
 
 <style scoped lang="less">
-  .decision-page { min-height: 100%; padding: 18px 20px 28px; background: #f5f7f9; color: #1f2329; }
-  .page-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 16px; }
-  .page-toolbar h1 { margin: 0; font-size: 22px; line-height: 1.4; letter-spacing: 0; }
-  .page-toolbar p { margin: 3px 0 0; color: #7a8089; }
+  .decision-page { min-height: 100%; padding: 18px 20px 28px; background: #fff5f5; color: #1f2329; }
+  .page-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; border: 1px solid rgba(207, 19, 34, 0.16); border-radius: 8px; margin-bottom: 14px; padding: 22px 24px; background: linear-gradient(135deg, rgba(207, 19, 34, 0.97), rgba(130, 24, 26, 0.94)); box-shadow: 0 12px 28px rgba(145, 32, 38, 0.18); color: #fff; }
+  .page-toolbar h1 { margin: 0; color: #fff; font-size: 24px; font-weight: 650; line-height: 1.4; letter-spacing: 0; }
+  .page-toolbar p { margin: 3px 0 0; color: rgba(255, 255, 255, 0.76); }
   .toolbar-actions { display: flex; gap: 8px; }
-  .account-summary, .backtest-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid #e4e8ed; background: #fff; border-radius: 6px; margin-bottom: 12px; }
-  .summary-item, .backtest-summary > div { min-height: 90px; padding: 16px 20px; border-right: 1px solid #edf0f3; display: flex; flex-direction: column; justify-content: center; }
+  .account-summary, .backtest-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: hidden; border: 1px solid #e4eaf1; background: linear-gradient(180deg, #fff, #fbfcfe); border-radius: 8px; margin-bottom: 12px; box-shadow: 0 8px 22px rgba(21, 35, 52, 0.05); }
+  .summary-item, .backtest-summary > div { min-height: 92px; padding: 16px 20px; border-right: 1px solid #edf0f3; display: flex; flex-direction: column; justify-content: center; }
   .summary-item:last-child { border-right: 0; }
   .summary-item span, .backtest-summary span { color: #7a8089; font-size: 13px; }
   .summary-item strong, .backtest-summary strong { margin-top: 5px; font-size: 22px; line-height: 1.25; letter-spacing: 0; }
   .summary-item small { color: #9aa0a8; }
   .research-alert { margin-bottom: 12px; }
-  .decision-tabs { padding: 0 16px 18px; border: 1px solid #e4e8ed; background: #fff; border-radius: 6px; }
+  .decision-tabs { padding: 0 16px 18px; border: 1px solid #e4eaf1; background: #fff; border-radius: 8px; box-shadow: 0 8px 22px rgba(21, 35, 52, 0.05); }
   .security-cell, .selected-target > div { display: flex; flex-direction: column; }
   .security-cell span, .selected-target span { color: #7a8089; font-size: 12px; }
   .delay-icon { margin-left: 5px; color: #d46b08; }
@@ -1142,7 +1236,8 @@
   .backtest-mode { margin-bottom: 12px; }
   .range-label { color: #707780; font-size: 12px; }
   .rolling-parameters { display: flex; align-items: center; gap: 10px; margin: -4px 0 12px; flex-wrap: wrap; }
-  .target-picker { width: min(460px, 100%); min-height: 40px; padding: 7px 12px; border: 1px solid #d9d9d9; border-radius: 6px; display: flex; align-items: center; gap: 10px; cursor: pointer; background: #fff; }
+  .target-picker { width: min(460px, 100%); min-height: 40px; padding: 7px 12px; border: 1px solid #dce4ec; border-radius: 8px; display: flex; align-items: center; gap: 10px; cursor: pointer; background: #fbfcfe; transition: border-color 0.2s, box-shadow 0.2s; }
+  .target-picker:hover { border-color: rgba(15, 118, 110, 0.3); box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.08); }
   .target-picker > div { display: flex; gap: 8px; align-items: baseline; }
   .target-picker span { color: #7a8089; }
   .decision-result { border-top: 1px solid #edf0f3; padding-top: 20px; }
@@ -1154,17 +1249,17 @@
   .decision-action :deep(.ant-tag) { font-size: 16px; padding: 5px 13px; }
   .decision-action strong { font-size: 28px; }
   .decision-action strong small, .decision-action > span { color: #7a8089; font-size: 12px; }
-  .level-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); border: 1px solid #e4e8ed; border-radius: 6px; margin-bottom: 20px; }
+  .level-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); overflow: hidden; border: 1px solid #e4eaf1; border-radius: 8px; margin-bottom: 20px; background: linear-gradient(180deg, #fff, #fbfcfe); }
   .level-grid > div { padding: 14px; border-right: 1px solid #edf0f3; display: flex; flex-direction: column; }
   .level-grid > div:last-child { border-right: 0; }
   .level-grid span { color: #7a8089; font-size: 12px; }
   .level-grid strong { margin-top: 5px; font-size: 16px; }
   .level-grid .risk-value strong { color: #07885a; }
-  .position-plan { margin-bottom: 20px; padding: 16px 0 20px; border-top: 1px solid #edf0f3; border-bottom: 1px solid #edf0f3; }
+  .position-plan { border: 1px solid #e4eaf1; border-radius: 8px; margin-bottom: 20px; padding: 16px; background: #fbfcfe; }
   .position-plan-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
   .position-plan-head h3 { margin: 0; font-size: 15px; }
   .position-plan-head p { margin: 4px 0 0; color: #707780; }
-  .position-plan-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); border: 1px solid #e4e8ed; border-radius: 6px; margin-bottom: 12px; }
+  .position-plan-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); overflow: hidden; border: 1px solid #e4e8ed; border-radius: 8px; margin-bottom: 12px; background: #fff; }
   .position-plan-grid > div { min-height: 70px; padding: 12px; border-right: 1px solid #edf0f3; display: flex; flex-direction: column; justify-content: center; }
   .position-plan-grid > div:last-child { border-right: 0; }
   .position-plan-grid span { color: #7a8089; font-size: 12px; }
@@ -1183,6 +1278,7 @@
   .explanation-grid h3 { display: flex; align-items: center; gap: 7px; }
   .explanation-grid ul { padding-left: 20px; margin: 0; line-height: 1.9; color: #565c65; }
   .backtest-summary { grid-template-columns: repeat(6, minmax(0, 1fr)); margin-top: 16px; }
+  .portfolio-summary { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .backtest-summary > div { min-height: 78px; padding: 12px 16px; }
   .backtest-summary > div:last-child { border-right: 0; }
   .backtest-summary strong { font-size: 18px; }
@@ -1192,18 +1288,26 @@
   .adjustment-head h3 { margin: 0; font-size: 15px; }
   .adjustment-head > div > span { display: block; margin-top: 3px; color: #9a6700; font-size: 12px; }
   .adjustment-create-button { min-width: 176px; height: 36px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  .adjustment-decision { margin-bottom: 12px; }
+  .adjustment-decision-body { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+  .adjustment-decision-body > span { line-height: 1.6; }
+  .adjustment-decision-body > button { flex: none; }
   .adjustment-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .adjustment-list article { padding: 13px 14px; border: 1px solid #e4e8ed; border-radius: 6px; cursor: pointer; transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease; }
-  .adjustment-list article:hover { border-color: #91caff; }
+  .adjustment-list article { padding: 13px 14px; border: 1px solid #e4e8ed; border-radius: 8px; background: #fff; cursor: pointer; transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease; }
+  .adjustment-list article:hover { border-color: #91caff; box-shadow: 0 8px 18px rgba(21, 35, 52, 0.06); transform: translateY(-1px); }
   .adjustment-list article.selected { border-color: #1677ff; background: #f5f9ff; box-shadow: 0 0 0 1px #1677ff inset; }
-  .adjustment-list article.disabled { cursor: default; background: #fafafa; }
-  .adjustment-list article.disabled:hover { border-color: #e4e8ed; }
+  .adjustment-list article.observation { background: #fffdfa; }
+  .adjustment-list article.preferred:not(.selected) { border-color: #e8bd62; }
+  .adjustment-list article.unavailable { cursor: default; background: #fafafa; }
+  .adjustment-list article.unavailable:hover { border-color: #e4e8ed; box-shadow: none; transform: none; }
   .adjustment-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .adjustment-title > span.anticon { color: #1677ff; font-size: 17px; }
   .selection-dot { width: 16px; height: 16px; border: 1px solid #b7bdc5; border-radius: 50%; }
   .adjustment-list h4 { margin: 0 0 5px; font-size: 14px; }
   .adjustment-list p { margin: 0 0 8px; color: #565c65; }
   .adjustment-list small { display: block; margin-top: 8px; color: #7a8089; line-height: 1.5; }
+  .adjustment-list .validation-summary { padding-top: 8px; border-top: 1px dashed #e1e5ea; color: #4f5965; }
+  .adjustment-list .observation-note { color: #ad6800; }
   .change-tags { display: flex; gap: 6px; flex-wrap: wrap; }
   .suggestion-confirm { margin-top: 16px; }
   .suggestion-confirm > div:first-child { display: flex; align-items: baseline; gap: 10px; }
@@ -1229,6 +1333,10 @@
   .equity-chart { width: 100%; height: 360px; margin: 8px 0 20px; }
   .selected-target { min-height: 32px; padding: 5px 10px; border: 1px solid #d9d9d9; border-radius: 6px; display: flex; align-items: center; justify-content: space-between; }
   .security-table { margin-top: 12px; }
+  :deep(.ant-tabs-nav) { margin-bottom: 14px; }
+  :deep(.ant-table-thead > tr > th) { background: #f6f8fb; color: #526070; font-weight: 600; }
+  :deep(.ant-table-tbody > tr:hover > td) { background: #f4f9f8; }
+  :deep(.ant-btn-primary) { box-shadow: 0 4px 10px rgba(22, 119, 255, 0.16); }
   @media (max-width: 1100px) {
     .level-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .position-plan-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -1254,6 +1362,7 @@
     .adjustment-list { grid-template-columns: 1fr; }
     .adjustment-head { align-items: stretch; flex-direction: column; }
     .adjustment-create-button { width: 100%; }
+    .adjustment-decision-body { align-items: stretch; flex-direction: column; }
     .segment-notes { grid-template-columns: 1fr; }
     .factor-row { grid-template-columns: minmax(130px, 1fr) minmax(80px, 1fr) 44px; }
     .decision-action { flex-wrap: wrap; }

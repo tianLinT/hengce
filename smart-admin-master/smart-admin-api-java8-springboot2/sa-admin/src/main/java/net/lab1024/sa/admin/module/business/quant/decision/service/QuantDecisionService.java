@@ -3,6 +3,7 @@ package net.lab1024.sa.admin.module.business.quant.decision.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantPortfolioSettingDao;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantPositionDao;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.dto.BacktestUniverseSelectionDTO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioSettingEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPositionEntity;
@@ -85,11 +86,15 @@ public class QuantDecisionService {
     @Resource
     private QuantStrategyVersionService quantStrategyVersionService;
     @Resource
+    private QuantStrategyTuningEngine strategyTuningEngine;
+    @Resource
     private QuantDataQualityService quantDataQualityService;
     @Resource
     private QuantTradeExecutionEngine tradeExecutionEngine;
     @Resource
     private QuantRiskGateService riskGateService;
+    @Resource
+    private QuantBacktestUniverseService backtestUniverseService;
 
     public ResponseDTO<PortfolioOverviewVO> getOverview(boolean forceRefresh) {
         Long employeeId = currentEmployeeId();
@@ -290,16 +295,20 @@ public class QuantDecisionService {
         if (form.getStartDate() != null && form.getEndDate() != null && form.getStartDate().isAfter(form.getEndDate())) {
             return ResponseDTO.userErrorParam("开始日期不能晚于结束日期");
         }
-        String securityType = form.getSecurityType() == null ? "ALL" : form.getSecurityType();
         QuantFactorConfigEntity backtestConfig = quantStrategyVersionService.getConfig(form.getStrategyVersionId());
         if (backtestConfig == null) return ResponseDTO.userErrorParam("所选策略版本不存在");
-        List<QuantSecurityEntity> securities = quantSecurityDao.selectBacktestSecurities(securityType, form.getLimit());
+        BacktestUniverseSelectionDTO universeSelection = backtestUniverseService.select(form);
+        List<QuantSecurityEntity> securities = universeSelection.getSecurities();
         BatchBacktestResultVO batch = new BatchBacktestResultVO();
-        int qualitySkipped = quantSecurityDao.countBacktestQualityExcluded(securityType);
+        int qualitySkipped = universeSelection.getDataExcludedCount();
+        batch.setEligibleUniverseCount(universeSelection.getEligibleCount());
+        batch.setIndustryScope(universeSelection.getIndustryScope());
+        batch.setSelectionNote(universeSelection.getSelectionNote());
         batch.setDataQualitySkippedCount(qualitySkipped);
         batch.setDataQualityNote(qualitySkipped == 0 ? "本次股票池数据质量均已通过"
-                : qualitySkipped + "只标的因数据未检查或质量不合格被跳过，请到标的中心查看具体原因");
+                : qualitySkipped + "只行业范围内标的因数据未检查、质量不完整或日K不足61天被排除，请到标的中心检查数据");
         batch.setTestedCount(securities.size());
+        List<BatchBacktestSample> tuningSamples = new ArrayList<>();
         BigDecimal strategySum = BigDecimal.ZERO;
         BigDecimal benchmarkSum = BigDecimal.ZERO;
         BigDecimal drawdownSum = BigDecimal.ZERO;
@@ -336,6 +345,7 @@ public class QuantDecisionService {
                 }
                 singleForm.setSecurityId(security.getSecurityId());
                 BacktestResultVO result = runBacktest(security, quotes, startIndex, endIndex, singleForm, backtestConfig);
+                tuningSamples.add(new BatchBacktestSample(security, quotes, startIndex, endIndex));
                 BatchBacktestItemVO item = new BatchBacktestItemVO();
                 item.setSecurityId(security.getSecurityId());
                 item.setSymbol(security.getSymbol());
@@ -380,7 +390,7 @@ public class QuantDecisionService {
         batch.setAverageExcessReturnPct(average(strategySum.subtract(benchmarkSum), successCount));
         batch.setAverageMaxDrawdownPct(average(drawdownSum, successCount));
         batch.setNoTradeCount(noTradeCount);
-        batch.setProfitFactor(grossLoss.signum() == 0 ? (grossProfit.signum() > 0 ? new BigDecimal("999") : BigDecimal.ZERO)
+        batch.setProfitFactor(grossLoss.signum() == 0 ? null
                 : grossProfit.divide(grossLoss, 2, RoundingMode.HALF_UP));
         batch.setAverageHoldingDays(average(BigDecimal.valueOf(holdingDaysSum), completedTrades));
         List<BigDecimal> returns = batch.getItems().stream().map(BatchBacktestItemVO::getStrategyReturnPct).sorted().collect(Collectors.toList());
@@ -392,7 +402,7 @@ public class QuantDecisionService {
         batch.setTrimmedAverageStrategyReturnPct(trimmedAverage(returns));
         evaluateBatchQualification(batch);
         if (qualitySkipped > 0) batch.getQualificationNotes().add(0, batch.getDataQualityNote());
-        buildAdjustmentSuggestions(batch, backtestConfig);
+        buildAdjustmentSuggestions(batch, backtestConfig, form, tuningSamples);
         return ResponseDTO.ok(batch);
     }
 
@@ -432,6 +442,8 @@ public class QuantDecisionService {
         BatchBacktestForm target = new BatchBacktestForm();
         target.setStrategyVersionId(source.getStrategyVersionId());
         target.setSecurityType(source.getSecurityType());
+        target.setIndustrySectorCodes(source.getIndustrySectorCodes() == null
+                ? new ArrayList<>() : new ArrayList<>(source.getIndustrySectorCodes()));
         target.setStartDate(startDate); target.setEndDate(endDate);
         target.setInitialCapital(source.getInitialCapital());
         target.setMaxTotalPositionPct(source.getMaxTotalPositionPct());
@@ -489,95 +501,189 @@ public class QuantDecisionService {
         result.setQualified(qualified);
     }
 
-    private void buildAdjustmentSuggestions(BatchBacktestResultVO result, QuantFactorConfigEntity config) {
+    private void buildAdjustmentSuggestions(BatchBacktestResultVO result, QuantFactorConfigEntity config,
+                                            BatchBacktestForm form, List<BatchBacktestSample> samples) {
         if (Boolean.TRUE.equals(result.getQualified())) return;
         if (result.getSuccessCount() < 100) {
-            addSuggestion(result, "有效样本不足", "当前只有" + result.getSuccessCount() + "只标的成功回测，无法可靠判断参数优劣。",
-                    Collections.singletonList("先完整同步日K，并把最多标的提高到至少100只"), "提高评价可信度，暂不建议修改策略参数", null);
+            addUnavailableSuggestion(result, "有效样本不足",
+                    "当前只有" + result.getSuccessCount() + "只标的成功回测，无法可靠判断参数优劣。",
+                    "先完整同步日K，并把最多标的提高到至少100只",
+                    "有效样本不足100只，不执行自动参数搜索");
+            return;
         }
-        if (result.getAverageMaxDrawdownPct().abs().compareTo(new BigDecimal("15")) > 0) {
-            int riskDelta = Math.max(0, Math.min(5, Math.min(40 - config.getRiskWeight(), config.getMomentumWeight())));
-            int riskTarget = config.getRiskWeight() + riskDelta;
-            int momentumTarget = config.getMomentumWeight() - riskDelta;
-            int holdingTarget = Math.max(5, config.getMaxHoldingDays() - 5);
-            List<String> changes = new ArrayList<>();
-            changes.add("风险权重 " + config.getRiskWeight() + " -> " + riskTarget);
-            changes.add("动量权重 " + config.getMomentumWeight() + " -> " + momentumTarget);
-            changes.add("最大持有天数 " + config.getMaxHoldingDays() + " -> " + holdingTarget);
-            QuantFactorConfigEntity proposed = copyConfig(config);
-            proposed.setRiskWeight(riskTarget);
-            proposed.setMomentumWeight(momentumTarget);
-            proposed.setMaxHoldingDays(holdingTarget);
-            addSuggestion(result, "回撤偏大", "平均最大回撤为" + result.getAverageMaxDrawdownPct() + "% ，超过15%参考线。",
-                    changes, "减少高波动和弱趋势持仓；调整后仍需检查收益是否被过度压低", proposed);
+
+        BatchBacktestResultVO tuningBaseline = evaluateSplitWindow(samples, form, config, false);
+        BatchBacktestResultVO validationBaseline = evaluateSplitWindow(samples, form, config, true);
+        if (tuningBaseline.getSuccessCount() < 30 || validationBaseline.getSuccessCount() < 30) {
+            addUnavailableSuggestion(result, "分段验证样本不足",
+                    "本次回测区间过短，或调参区、验证区的有效标的不足30只。",
+                    "扩大回测区间，确保每只标的至少包含120个有效交易日",
+                    "未执行候选参数比较，避免使用同一段短样本反复调参");
+            return;
         }
-        if (result.getProfitableRatePct().compareTo(new BigDecimal("55")) < 0
-                || result.getMedianStrategyReturnPct().signum() <= 0) {
-            int buyTarget = Math.min(90, config.getBuyScore() + 3);
-            int trendDelta = Math.max(0, Math.min(5, Math.min(50 - config.getTrendWeight(), config.getVolumeWeight())));
-            int trendTarget = config.getTrendWeight() + trendDelta;
-            int volumeTarget = config.getVolumeWeight() - trendDelta;
-            List<String> changes = new ArrayList<>();
-            changes.add("买入分数 " + config.getBuyScore() + " -> " + buyTarget);
-            changes.add("趋势权重 " + config.getTrendWeight() + " -> " + trendTarget);
-            changes.add("量价权重 " + config.getVolumeWeight() + " -> " + volumeTarget);
-            QuantFactorConfigEntity proposed = copyConfig(config);
-            proposed.setBuyScore(buyTarget);
-            proposed.setTrendWeight(trendTarget);
-            proposed.setVolumeWeight(volumeTarget);
-            addSuggestion(result, "盈利稳定性不足", "盈利比例为" + result.getProfitableRatePct() + "% ，收益中位数为" + result.getMedianStrategyReturnPct() + "% 。",
-                    changes, "收紧入场并加强趋势确认，减少弱信号交易", proposed);
+
+        List<QuantStrategyTuningEngine.Candidate> candidates = strategyTuningEngine.generateCandidates(tuningBaseline, config);
+        if (candidates.isEmpty()) {
+            addUnavailableSuggestion(result, "分段表现不一致",
+                    "完整区间未达标，但前70%调参区没有产生可验证的参数调整方向。",
+                    "检查市场环境变化、数据质量或改用滚动验证",
+                    "系统不会根据后30%验证区倒推参数，避免验证集泄漏");
+            return;
         }
-        if (result.getOutperformRatePct().compareTo(new BigDecimal("60")) < 0
-                || result.getAverageExcessReturnPct().signum() <= 0) {
-            int relativeTrendDelta = Math.max(0, Math.min(5, Math.min(50 - config.getTrendWeight(), config.getMomentumWeight())));
-            int relativeStabilityDelta = Math.max(0, Math.min(5, Math.min(35 - config.getStabilityWeight(), config.getVolumeWeight())));
-            int trendTarget = config.getTrendWeight() + relativeTrendDelta;
-            int stabilityTarget = config.getStabilityWeight() + relativeStabilityDelta;
-            int momentumTarget = config.getMomentumWeight() - relativeTrendDelta;
-            int volumeTarget = config.getVolumeWeight() - relativeStabilityDelta;
-            List<String> changes = new ArrayList<>();
-            changes.add("趋势权重 " + config.getTrendWeight() + " -> " + trendTarget);
-            changes.add("稳定性权重 " + config.getStabilityWeight() + " -> " + stabilityTarget);
-            changes.add("动量权重 " + config.getMomentumWeight() + " -> " + momentumTarget);
-            changes.add("量价权重 " + config.getVolumeWeight() + " -> " + volumeTarget);
-            QuantFactorConfigEntity proposed = copyConfig(config);
-            proposed.setTrendWeight(trendTarget);
-            proposed.setStabilityWeight(stabilityTarget);
-            proposed.setMomentumWeight(momentumTarget);
-            proposed.setVolumeWeight(volumeTarget);
-            addSuggestion(result, "相对基准表现不足", "跑赢比例为" + result.getOutperformRatePct() + "% ，平均超额收益为" + result.getAverageExcessReturnPct() + "% 。",
-                    changes, "提高持续趋势和稳定性要求，降低短期脉冲信号影响", proposed);
+        Map<String, ValidatedCandidate> bestByIssue = new HashMap<>();
+        List<String> issueOrder = new ArrayList<>();
+        for (QuantStrategyTuningEngine.Candidate candidate : candidates) {
+            BatchBacktestResultVO proposedResult = evaluateSplitWindow(samples, form, candidate.getProposedConfig(), true);
+            QuantStrategyTuningEngine.Assessment assessment = strategyTuningEngine.assess(candidate, validationBaseline, proposedResult);
+            ValidatedCandidate evaluated = new ValidatedCandidate(candidate, assessment);
+            ValidatedCandidate current = bestByIssue.get(candidate.getIssue());
+            if (current == null) {
+                bestByIssue.put(candidate.getIssue(), evaluated);
+                issueOrder.add(candidate.getIssue());
+            } else if (isBetterCandidate(evaluated, current)) {
+                bestByIssue.put(candidate.getIssue(), evaluated);
+            }
         }
-        if (result.getSuccessCount() > 0 && result.getNoTradeCount() * 100 / result.getSuccessCount() >= 40) {
-            int buyTarget = Math.max(config.getHoldScore() + 1, config.getBuyScore() - 2);
-            int cooldownTarget = Math.max(0, config.getCooldownDays() - 1);
-            List<String> changes = new ArrayList<>();
-            changes.add("买入分数 " + config.getBuyScore() + " -> " + buyTarget);
-            changes.add("卖出冷静期 " + config.getCooldownDays() + " -> " + cooldownTarget);
-            QuantFactorConfigEntity proposed = copyConfig(config);
-            proposed.setBuyScore(buyTarget);
-            proposed.setCooldownDays(cooldownTarget);
-            addSuggestion(result, "无交易标的过多", "无交易标的占比达到"
-                            + result.getNoTradeCount() * 100 / result.getSuccessCount() + "% 。", changes,
-                    "适度增加信号覆盖面；若同时存在大回撤，不应优先放宽入场条件", proposed);
+        for (String issue : issueOrder) {
+            ValidatedCandidate evaluated = bestByIssue.get(issue);
+            QuantStrategyTuningEngine.Candidate candidate = evaluated.candidate;
+            QuantStrategyTuningEngine.Assessment assessment = evaluated.assessment;
+            StrategyAdjustmentSuggestionVO suggestion = new StrategyAdjustmentSuggestionVO();
+            suggestion.setIssue(candidate.getIssue());
+            suggestion.setReason(candidate.getReason());
+            suggestion.setAdjustments(candidate.getAdjustments());
+            suggestion.setExpectedEffect(candidate.getExpectedEffect());
+            suggestion.setValidated(assessment.isAccepted());
+            suggestion.setValidationScoreImprovement(assessment.getScoreImprovement());
+            suggestion.setValidationSummary(assessment.getSummary());
+            suggestion.setApplicable(assessment.isAccepted());
+            // 未通过候选仍保留参数供创建“观察版本”；applicable=false 明确禁止将其视为采纳建议。
+            suggestion.setProposedConfig(candidate.getProposedConfig());
+            result.getAdjustmentSuggestions().add(suggestion);
         }
     }
 
-    private void addSuggestion(BatchBacktestResultVO result, String issue, String reason,
-                               List<String> adjustments, String expectedEffect, QuantFactorConfigEntity proposedConfig) {
+    private boolean isBetterCandidate(ValidatedCandidate candidate, ValidatedCandidate current) {
+        if (candidate.assessment.isAccepted() != current.assessment.isAccepted()) {
+            return candidate.assessment.isAccepted();
+        }
+        return candidate.assessment.getScoreImprovement().compareTo(current.assessment.getScoreImprovement()) > 0;
+    }
+
+    private void addUnavailableSuggestion(BatchBacktestResultVO result, String issue, String reason,
+                                          String action, String validationSummary) {
         StrategyAdjustmentSuggestionVO suggestion = new StrategyAdjustmentSuggestionVO();
-        suggestion.setIssue(issue); suggestion.setReason(reason);
-        suggestion.setAdjustments(adjustments); suggestion.setExpectedEffect(expectedEffect);
-        suggestion.setApplicable(proposedConfig != null);
-        suggestion.setProposedConfig(proposedConfig);
+        suggestion.setIssue(issue);
+        suggestion.setReason(reason);
+        suggestion.setAdjustments(Collections.singletonList(action));
+        suggestion.setExpectedEffect("先提高评价可信度，暂不修改策略参数");
+        suggestion.setApplicable(false);
+        suggestion.setValidated(false);
+        suggestion.setValidationScoreImprovement(BigDecimal.ZERO);
+        suggestion.setValidationSummary(validationSummary);
         result.getAdjustmentSuggestions().add(suggestion);
     }
 
-    private QuantFactorConfigEntity copyConfig(QuantFactorConfigEntity source) {
-        return SmartBeanUtil.copy(source, QuantFactorConfigEntity.class);
+    private BatchBacktestResultVO evaluateSplitWindow(List<BatchBacktestSample> samples, BatchBacktestForm form,
+                                                       QuantFactorConfigEntity config, boolean validationWindow) {
+        BatchBacktestResultVO result = new BatchBacktestResultVO();
+        result.setTestedCount(samples.size());
+        BigDecimal strategySum = BigDecimal.ZERO;
+        BigDecimal benchmarkSum = BigDecimal.ZERO;
+        BigDecimal drawdownSum = BigDecimal.ZERO;
+        int profitableCount = 0;
+        int outperformCount = 0;
+        int noTradeCount = 0;
+        List<BigDecimal> returns = new ArrayList<>();
+        List<BigDecimal> drawdowns = new ArrayList<>();
+        BacktestForm singleForm = new BacktestForm();
+        singleForm.setStartDate(form.getStartDate());
+        singleForm.setEndDate(form.getEndDate());
+        singleForm.setInitialCapital(form.getInitialCapital());
+        singleForm.setMaxTotalPositionPct(form.getMaxTotalPositionPct());
+        singleForm.setMaxSinglePositionPct(form.getMaxSinglePositionPct());
+        singleForm.setRiskBudgetPct(form.getRiskBudgetPct());
+        singleForm.setCommissionRate(form.getCommissionRate());
+        singleForm.setMinimumCommission(form.getMinimumCommission());
+        singleForm.setStampDutyRate(form.getStampDutyRate());
+        singleForm.setTransferFeeRate(form.getTransferFeeRate());
+        singleForm.setSlippageRate(form.getSlippageRate());
+
+        for (BatchBacktestSample sample : samples) {
+            if (sample.validationStartIndex < 0) continue;
+            int windowStartIndex = validationWindow ? sample.validationStartIndex : sample.startIndex;
+            int windowEndIndex = validationWindow ? sample.endIndex : sample.validationStartIndex - 1;
+            if (windowStartIndex > windowEndIndex) continue;
+            try {
+                singleForm.setSecurityId(sample.security.getSecurityId());
+                BacktestResultVO backtest = runBacktest(sample.security, sample.quotes, windowStartIndex,
+                        windowEndIndex, singleForm, config);
+                BigDecimal strategyReturn = backtest.getTotalReturnPct();
+                BigDecimal benchmarkReturn = backtest.getBenchmarkReturnPct();
+                BigDecimal excessReturn = strategyReturn.subtract(benchmarkReturn);
+                strategySum = strategySum.add(strategyReturn);
+                benchmarkSum = benchmarkSum.add(benchmarkReturn);
+                drawdownSum = drawdownSum.add(backtest.getMaxDrawdownPct());
+                returns.add(strategyReturn);
+                drawdowns.add(backtest.getMaxDrawdownPct());
+                if (strategyReturn.signum() > 0) profitableCount++;
+                if (excessReturn.signum() > 0) outperformCount++;
+                if (backtest.getTradeCount() == 0) noTradeCount++;
+            } catch (RuntimeException ignored) {
+                // A candidate must be compared on the same valid subset without interrupting the batch.
+            }
+        }
+        returns.sort(BigDecimal::compareTo);
+        drawdowns.sort(BigDecimal::compareTo);
+        int successCount = returns.size();
+        result.setSuccessCount(successCount);
+        result.setSkippedCount(result.getTestedCount() - successCount);
+        result.setProfitableCount(profitableCount);
+        result.setProfitableRatePct(average(BigDecimal.valueOf(profitableCount * 100L), successCount));
+        result.setOutperformCount(outperformCount);
+        result.setOutperformRatePct(average(BigDecimal.valueOf(outperformCount * 100L), successCount));
+        result.setAverageStrategyReturnPct(average(strategySum, successCount));
+        result.setAverageBenchmarkReturnPct(average(benchmarkSum, successCount));
+        result.setAverageExcessReturnPct(average(strategySum.subtract(benchmarkSum), successCount));
+        result.setAverageMaxDrawdownPct(average(drawdownSum, successCount));
+        result.setMedianStrategyReturnPct(median(returns));
+        result.setMedianMaxDrawdownPct(median(drawdowns));
+        result.setTrimmedAverageStrategyReturnPct(trimmedAverage(returns));
+        result.setBestStrategyReturnPct(returns.isEmpty() ? BigDecimal.ZERO : returns.get(returns.size() - 1));
+        result.setWorstStrategyReturnPct(returns.isEmpty() ? BigDecimal.ZERO : returns.get(0));
+        result.setNoTradeCount(noTradeCount);
+        return result;
     }
 
+    private static class BatchBacktestSample {
+        private final QuantSecurityEntity security;
+        private final List<QuantDailyQuoteEntity> quotes;
+        private final int startIndex;
+        private final int endIndex;
+        private final int validationStartIndex;
+
+        private BatchBacktestSample(QuantSecurityEntity security, List<QuantDailyQuoteEntity> quotes,
+                                    int startIndex, int endIndex) {
+            this.security = security;
+            this.quotes = quotes;
+            this.startIndex = startIndex;
+            this.endIndex = endIndex;
+            int totalTradingDays = endIndex - startIndex + 1;
+            int validationDays = Math.max(40, totalTradingDays * 30 / 100);
+            this.validationStartIndex = totalTradingDays < 120 ? -1 : Math.max(startIndex, endIndex - validationDays + 1);
+        }
+    }
+
+    private static class ValidatedCandidate {
+        private final QuantStrategyTuningEngine.Candidate candidate;
+        private final QuantStrategyTuningEngine.Assessment assessment;
+
+        private ValidatedCandidate(QuantStrategyTuningEngine.Candidate candidate,
+                                   QuantStrategyTuningEngine.Assessment assessment) {
+            this.candidate = candidate;
+            this.assessment = assessment;
+        }
+    }
     private BacktestResultVO runBacktest(QuantSecurityEntity security, List<QuantDailyQuoteEntity> quotes,
                                          int startIndex, int endIndex, BacktestForm form) {
         return runBacktest(security, quotes, startIndex, endIndex, form, factorConfigService.getConfig());
@@ -777,11 +883,11 @@ public class QuantDecisionService {
         int tradeCount = result.getTrades().size();
         result.setWinRatePct(tradeCount == 0 ? BigDecimal.ZERO
                 : BigDecimal.valueOf(wins * 100L).divide(BigDecimal.valueOf(tradeCount), 2, RoundingMode.HALF_UP));
-        result.setProfitFactor(grossLoss.signum() == 0 ? (grossProfit.signum() > 0 ? new BigDecimal("999") : BigDecimal.ZERO)
+        result.setProfitFactor(grossLoss.signum() == 0 ? null
                 : grossProfit.divide(grossLoss, 2, RoundingMode.HALF_UP));
         BigDecimal averageWin = wins == 0 ? BigDecimal.ZERO : grossProfit.divide(BigDecimal.valueOf(wins), 8, RoundingMode.HALF_UP);
         BigDecimal averageLoss = losses == 0 ? BigDecimal.ZERO : grossLoss.divide(BigDecimal.valueOf(losses), 8, RoundingMode.HALF_UP);
-        result.setPayoffRatio(averageLoss.signum() == 0 ? (averageWin.signum() > 0 ? new BigDecimal("999") : BigDecimal.ZERO)
+        result.setPayoffRatio(averageLoss.signum() == 0 ? null
                 : averageWin.divide(averageLoss, 2, RoundingMode.HALF_UP));
         result.setAverageHoldingDays(tradeCount == 0 ? BigDecimal.ZERO
                 : BigDecimal.valueOf(holdingDays).divide(BigDecimal.valueOf(tradeCount), 2, RoundingMode.HALF_UP));
@@ -1022,6 +1128,7 @@ public class QuantDecisionService {
         return dailyQuoteDao.selectList(new LambdaQueryWrapper<QuantDailyQuoteEntity>()
                 .eq(QuantDailyQuoteEntity::getSecurityId, securityId)
                 .eq(QuantDailyQuoteEntity::getAdjustType, ADJUST_FORWARD)
+                .le(QuantDailyQuoteEntity::getTradeDate, quantDataQualityService.completedDailyKCutoffDate())
                 .orderByAsc(QuantDailyQuoteEntity::getTradeDate));
     }
 
@@ -1029,6 +1136,7 @@ public class QuantDecisionService {
         List<QuantDailyQuoteEntity> list = dailyQuoteDao.selectList(new LambdaQueryWrapper<QuantDailyQuoteEntity>()
                 .eq(QuantDailyQuoteEntity::getSecurityId, securityId)
                 .eq(QuantDailyQuoteEntity::getAdjustType, ADJUST_FORWARD)
+                .le(QuantDailyQuoteEntity::getTradeDate, quantDataQualityService.completedDailyKCutoffDate())
                 .orderByDesc(QuantDailyQuoteEntity::getTradeDate)
                 .last("LIMIT 1"));
         return list.isEmpty() ? null : list.get(0).getClosePrice();

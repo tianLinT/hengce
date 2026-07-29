@@ -18,6 +18,7 @@ import java.time.LocalDateTime;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /** 日 K 短事务持久化，事务内不执行任何远程行情请求。 */
 @Service
@@ -35,7 +36,10 @@ public class QuantKlinePersistenceService {
     @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = Exception.class)
     public KlineSyncResultDTO persist(QuantSecurityEntity security, KlineQueryForm form,
                                       List<TickFlowKlineDTO> klines) {
-        List<QuantDailyQuoteEntity> entities = toEntities(security.getSecurityId(), form.getAdjustType(), klines);
+        List<TickFlowKlineDTO> completedKlines = klines.stream()
+                .filter(item -> dataQualityService.isCompletedDailyK(item.getTradeDate()))
+                .collect(Collectors.toList());
+        List<QuantDailyQuoteEntity> entities = toEntities(security.getSecurityId(), form.getAdjustType(), completedKlines);
         for (int from = 0; from < entities.size(); from += QuantKlineSyncConstants.DATABASE_BATCH_SIZE) {
             dailyQuoteDao.upsertBatch(entities.subList(from,
                     Math.min(from + QuantKlineSyncConstants.DATABASE_BATCH_SIZE, entities.size())));
@@ -52,11 +56,11 @@ public class QuantKlinePersistenceService {
             security.setFullKlineSyncCount(quality == null ? klines.size() : quality.getActualCount());
             securityDao.updateById(security);
         }
-        LocalDate earliestDate = klines.stream().map(TickFlowKlineDTO::getTradeDate)
+        LocalDate earliestDate = completedKlines.stream().map(TickFlowKlineDTO::getTradeDate)
                 .filter(item -> item != null).min(LocalDate::compareTo).orElse(null);
-        LocalDate latestDate = klines.stream().map(TickFlowKlineDTO::getTradeDate)
+        LocalDate latestDate = completedKlines.stream().map(TickFlowKlineDTO::getTradeDate)
                 .filter(item -> item != null).max(LocalDate::compareTo).orElse(null);
-        return new KlineSyncResultDTO(klines.size(), entities.size(), earliestDate, latestDate,
+        return new KlineSyncResultDTO(klines.size(), completedKlines.size(), earliestDate, latestDate,
                 quality == null ? null : quality.getQualityStatus(),
                 quality == null ? null : quality.getProblemReason());
     }

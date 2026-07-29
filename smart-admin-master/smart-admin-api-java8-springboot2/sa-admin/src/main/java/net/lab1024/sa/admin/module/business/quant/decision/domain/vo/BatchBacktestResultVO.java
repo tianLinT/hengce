@@ -7,6 +7,12 @@ import java.util.List;
 
 @Data
 public class BatchBacktestResultVO {
+    /** 行业范围内满足数据要求、可参与抽样的标的总数。 */
+    private Integer eligibleUniverseCount;
+    /** 行业筛选范围，例如“全部行业”或“半导体、软件开发”。 */
+    private String industryScope;
+    /** 分层抽样方法、样本数量及行业数据口径说明。 */
+    private String selectionNote;
     private Integer testedCount;
     private Integer successCount;
     private Integer skippedCount;

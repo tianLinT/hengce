@@ -44,9 +44,9 @@ public class QuantZhituDataService {
     private static final String PROVIDER = "ZHITU";
     private static final String QUOTE = "REALTIME_QUOTE";
     private static final String INTRADAY_DAILY_K = "INTRADAY_DAILY_K";
-    private static final String PROFILE = "COMPANY_PROFILE";
-    private static final String FINANCIAL = "FINANCIAL_RATIOS";
-    private static final String LIMIT_PRICE = "LIMIT_PRICE";
+    static final String PROFILE = "COMPANY_PROFILE";
+    static final String FINANCIAL = "FINANCIAL_RATIOS";
+    static final String LIMIT_PRICE = "LIMIT_PRICE";
     private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     @Resource private ZhituApiConfig config;
@@ -132,8 +132,35 @@ public class QuantZhituDataService {
         limitPriceLookup.evict(security.getSecurityId());
     }
 
-    private void safeRefresh(QuantSecurityEntity security, String dataType, long ttlSeconds,
-                             Supplier<JSONObject> request, List<String> warnings) {
+    /**
+     * 强制更新一项适合持久缓存的知兔资料，供每日剩余额度批量任务调用。
+     * 实时行情和盘中日K不进入批量任务，避免分钟级缓存挤占免费额度。
+     */
+    public boolean refreshPersistentData(Long securityId, String dataType) {
+        QuantSecurityEntity security = requireStock(securityId);
+        if (!client.isConfigured()) {
+            throw new BusinessException(config.isEnabled() ? "尚未配置知兔Token" : "知兔数据源未启用");
+        }
+        List<String> warnings = new ArrayList<>();
+        if (PROFILE.equals(dataType)) {
+            return safeRefresh(security, PROFILE, config.getProfileCacheHours() * 3600L,
+                    () -> client.getCompanyProfile(security.getCode()), warnings);
+        }
+        if (FINANCIAL.equals(dataType)) {
+            return safeRefresh(security, FINANCIAL, config.getFinancialCacheHours() * 3600L,
+                    () -> client.getFinancialRatios(security.getSymbol()), warnings);
+        }
+        if (LIMIT_PRICE.equals(dataType)) {
+            boolean refreshed = safeRefresh(security, LIMIT_PRICE, config.getLimitPriceCacheHours() * 3600L,
+                    () -> client.getLimitPrices(security.getSymbol(), earliestKlineDate(securityId), LocalDate.now()), warnings);
+            if (refreshed) limitPriceLookup.evict(securityId);
+            return refreshed;
+        }
+        throw new BusinessException("不支持批量更新的数据类型：" + dataType);
+    }
+
+    private boolean safeRefresh(QuantSecurityEntity security, String dataType, long ttlSeconds,
+                                Supplier<JSONObject> request, List<String> warnings) {
         try {
             JSONObject payload = request.get();
             QuantExternalDataCacheEntity cache = new QuantExternalDataCacheEntity();
@@ -151,11 +178,13 @@ public class QuantZhituDataService {
                 financialMetricService.upsertZhituMetrics(security.getSecurityId(), cachedIndustry(security.getSecurityId()),
                         now, parseFinancials(payload));
             }
+            return true;
         } catch (RuntimeException e) {
             String message = StringUtils.abbreviate(StringUtils.defaultIfBlank(e.getMessage(), "请求失败"), 500);
             try { cacheDao.markError(PROVIDER, dataType, security.getSymbol(), message); }
             catch (RuntimeException ignored) { log.debug("记录知兔失败状态未成功", ignored); }
             warnings.add(dataTypeLabel(dataType) + "更新失败：" + message);
+            return false;
         }
     }
 
@@ -403,7 +432,7 @@ public class QuantZhituDataService {
         return false;
     }
 
-    private String dataTypeLabel(String dataType) {
+    String dataTypeLabel(String dataType) {
         if (QUOTE.equals(dataType)) return "实时行情";
         if (INTRADAY_DAILY_K.equals(dataType)) return "盘中日K";
         if (PROFILE.equals(dataType)) return "公司详情";

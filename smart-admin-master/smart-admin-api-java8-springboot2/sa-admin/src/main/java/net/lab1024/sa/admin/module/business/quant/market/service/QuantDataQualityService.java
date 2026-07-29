@@ -19,6 +19,11 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import javax.annotation.Resource;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -26,6 +31,9 @@ import java.util.stream.Collectors;
 @Slf4j
 @Service
 public class QuantDataQualityService {
+
+    private static final LocalTime DAILY_KLINE_READY_TIME = LocalTime.of(15, 30);
+    private Clock clock = Clock.system(ZoneId.of("Asia/Shanghai"));
 
     @Resource private QuantSecurityDao securityDao;
     @Resource private QuantDailyQuoteDao dailyQuoteDao;
@@ -63,7 +71,7 @@ public class QuantDataQualityService {
     }
 
     QuantDataQualityEntity checkSecurityLocal(Long securityId) {
-        refreshCalendar(false);
+        ensureLocalCalendarIfEmpty();
         return evaluateSecurity(securityId);
     }
 
@@ -77,7 +85,6 @@ public class QuantDataQualityService {
     public void markSyncFailure(Long securityId, String errorMessage) {
         QuantSecurityEntity security = securityDao.selectById(securityId);
         if (security == null) return;
-        refreshCalendar(false);
         evaluateAndSave(security, tradeCalendarDao.selectTradingDates(), errorMessage);
     }
 
@@ -112,19 +119,62 @@ public class QuantDataQualityService {
                 .eq(QuantDailyQuoteEntity::getSecurityId, security.getSecurityId())
                 .eq(QuantDailyQuoteEntity::getAdjustType, "forward")
                 .orderByAsc(QuantDailyQuoteEntity::getTradeDate));
+        List<java.time.LocalDate> completedCalendar = completedTradingDates(calendar);
         QuantDataQualityEntity quality = evaluator.evaluate(security, quotes,
-                calendar == null ? Collections.emptyList() : calendar,
+                completedCalendar,
                 QuantKlineSyncConstants.FULL_HISTORY_COUNT, syncError);
         quality.setCalendarSource(calendarSource);
         dataQualityDao.upsert(quality);
         return quality;
     }
 
+    /**
+     * 盘中当日K线尚未收盘，不应被当作必须存在的正式日K；收盘后预留数据落库时间。
+     */
+    public java.time.LocalDate completedDailyKCutoffDate() {
+        LocalDateTime now = LocalDateTime.now(clock);
+        return now.toLocalTime().isBefore(DAILY_KLINE_READY_TIME)
+                ? now.toLocalDate().minusDays(1) : now.toLocalDate();
+    }
+
+    public boolean isCompletedDailyK(java.time.LocalDate tradeDate) {
+        return tradeDate != null && !tradeDate.isAfter(completedDailyKCutoffDate());
+    }
+
+    public java.time.LocalDate latestCompletedTradingDate() {
+        ensureLocalCalendarIfEmpty();
+        List<java.time.LocalDate> completed = completedTradingDates(tradeCalendarDao.selectTradingDates());
+        return completed.isEmpty() ? null : completed.get(completed.size() - 1);
+    }
+
+    List<java.time.LocalDate> completedTradingDates(List<java.time.LocalDate> calendar) {
+        if (calendar == null || calendar.isEmpty()) return Collections.emptyList();
+        java.time.LocalDate cutoffDate = completedDailyKCutoffDate();
+        return calendar.stream().filter(date -> date != null && !date.isAfter(cutoffDate))
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
+
     private void refreshCalendar(boolean allowRemote) {
         if (allowRemote) {
             refreshBenchmarkCalendar();
         }
-        tradeCalendarDao.importFromLocalQuotes();
+        java.time.LocalDate latestQuoteDate = tradeCalendarDao.selectLatestLocalQuoteDate();
+        if (latestQuoteDate == null) return;
+        java.time.LocalDate latestCalendarDate = tradeCalendarDao.selectLatestTradingDate();
+        if (latestCalendarDate == null) {
+            tradeCalendarDao.importFromLocalQuotes();
+            return;
+        }
+        if (latestQuoteDate.isAfter(latestCalendarDate)) {
+            tradeCalendarDao.importFromLocalQuotesAfter(latestCalendarDate);
+        }
+    }
+
+    /** 批量同步期间只在交易日历为空时执行一次本地补建，避免每只标的扫描整张日K表。 */
+    private void ensureLocalCalendarIfEmpty() {
+        if (tradeCalendarDao.selectLatestTradingDate() == null) {
+            tradeCalendarDao.importFromLocalQuotes();
+        }
     }
 
     private synchronized void refreshBenchmarkCalendar() {

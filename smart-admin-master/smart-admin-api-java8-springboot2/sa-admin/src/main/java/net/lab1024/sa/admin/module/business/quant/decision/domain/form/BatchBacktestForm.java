@@ -7,8 +7,11 @@ import javax.validation.constraints.DecimalMin;
 import javax.validation.constraints.Max;
 import javax.validation.constraints.Min;
 import javax.validation.constraints.Pattern;
+import javax.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 
 @Data
 public class BatchBacktestForm {
@@ -16,6 +19,10 @@ public class BatchBacktestForm {
 
     @Pattern(regexp = "^(STOCK|ETF|ALL)$", message = "标的类型只能是股票、ETF或全部")
     private String securityType = "ALL";
+
+    /** 当前东方财富行业板块代码；为空表示全部行业。 */
+    @Size(max = 5, message = "单次最多选择5个行业")
+    private List<String> industrySectorCodes = new ArrayList<>();
     private LocalDate startDate;
     private LocalDate endDate;
 

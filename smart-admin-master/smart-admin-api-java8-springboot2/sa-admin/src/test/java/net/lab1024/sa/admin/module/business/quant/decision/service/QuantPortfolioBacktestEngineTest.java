@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class QuantPortfolioBacktestEngineTest {
@@ -42,6 +43,10 @@ class QuantPortfolioBacktestEngineTest {
                 .map(PortfolioBacktestOrderVO::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
         assertTrue(firstDayBuyAmount.compareTo(new BigDecimal("50000")) <= 0);
         assertTrue(result.getOrders().stream().anyMatch(item -> "达到最大持仓数量".equals(item.getReason())));
+        assertTrue(result.getTotalFee().signum() > 0);
+        assertTrue(result.getFeeRatioPct().signum() > 0);
+        assertNotNull(result.getExecutionAuditNote());
+        assertTrue(result.getExecutionAuditNote().contains("T+1"));
     }
 
     @Test

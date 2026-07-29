@@ -1,6 +1,5 @@
 package net.lab1024.sa.admin.module.business.quant.decision.service;
 
-import com.alibaba.fastjson.JSON;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.Getter;
 import net.lab1024.sa.admin.module.business.quant.analysis.client.EastmoneyIndexClient;
@@ -33,12 +32,10 @@ import net.lab1024.sa.base.common.domain.ResponseDTO;
 import net.lab1024.sa.base.common.exception.BusinessException;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import javax.annotation.Resource;
 import java.math.BigDecimal;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -59,10 +56,10 @@ public class QuantPortfolioBacktestService {
     @Resource private QuantPortfolioBacktestOrderDao orderDao;
     @Resource private QuantPortfolioBacktestSnapshotDao snapshotDao;
     @Resource private QuantPortfolioBacktestHoldingDao holdingDao;
+    @Resource private QuantPortfolioBacktestPersistenceService persistenceService;
 
     private final QuantPortfolioBacktestEngine engine = new QuantPortfolioBacktestEngine();
 
-    @Transactional(rollbackFor = Exception.class)
     public ResponseDTO<PortfolioBacktestResultVO> run(PortfolioBacktestForm form) {
         if (form.getStartDate() != null && form.getEndDate() != null && form.getStartDate().isAfter(form.getEndDate())) {
             return ResponseDTO.userErrorParam("开始日期不能晚于结束日期");
@@ -73,7 +70,7 @@ public class QuantPortfolioBacktestService {
         try {
             PreparedBacktest prepared = prepare(form);
             PortfolioBacktestResultVO result = executePrepared(prepared, form, prepared.config);
-            persist(prepared.employeeId, form, result);
+            persistenceService.persist(prepared.employeeId, form, result);
             return ResponseDTO.ok(result);
         } catch (IllegalArgumentException | BusinessException ex) {
             return ResponseDTO.userErrorParam(ex.getMessage());
@@ -121,12 +118,14 @@ public class QuantPortfolioBacktestService {
         result.setStrategyVersionName(run.getStrategyVersionName()); result.setInitialCapital(run.getInitialCapital());
         result.setFinalEquity(run.getFinalEquity()); result.setFinalCash(run.getFinalCash()); result.setTotalReturnPct(run.getTotalReturnPct());
         result.setAnnualizedReturnPct(run.getAnnualizedReturnPct()); result.setMaxDrawdownPct(run.getMaxDrawdownPct());
-        result.setSharpeRatio(run.getSharpeRatio()); result.setCalmarRatio(run.getCalmarRatio()); result.setTurnoverRatePct(run.getTurnoverRatePct());
-        result.setTotalFee(run.getTotalFee()); result.setTradeCount(run.getTradeCount()); result.setFailedOrderCount(run.getFailedOrderCount());
+        result.setSharpeRatio(run.getSharpeRatio()); result.setSortinoRatio(run.getSortinoRatio()); result.setCalmarRatio(run.getCalmarRatio());
+        result.setTurnoverRatePct(run.getTurnoverRatePct()); result.setTotalFee(run.getTotalFee()); result.setFeeRatioPct(run.getFeeRatioPct());
+        result.setProfitFactor(run.getProfitFactor()); result.setTradeCount(run.getTradeCount()); result.setFailedOrderCount(run.getFailedOrderCount());
         result.setMaxObservedPositionCount(run.getMaxObservedPositionCount()); result.setBenchmarkCode(run.getBenchmarkCode());
         result.setBenchmarkName(benchmarkName(run.getBenchmarkCode())); result.setBenchmarkStatus(run.getBenchmarkStatus());
         result.setBenchmarkReturnPct(run.getBenchmarkReturnPct()); result.setExcessReturnPct(run.getExcessReturnPct());
         result.setBenchmarkNote(run.getBenchmarkNote()); result.setIndustryConcentrationStatus(run.getIndustryConcentrationStatus());
+        result.setExecutionAuditNote(run.getExecutionAuditNote());
         for (QuantPortfolioBacktestSnapshotEntity item : snapshotDao.selectList(new LambdaQueryWrapper<QuantPortfolioBacktestSnapshotEntity>()
                 .eq(QuantPortfolioBacktestSnapshotEntity::getRunId, runId).orderByAsc(QuantPortfolioBacktestSnapshotEntity::getTradeDate))) {
             PortfolioBacktestPointVO point = new PortfolioBacktestPointVO();
@@ -188,47 +187,6 @@ public class QuantPortfolioBacktestService {
             return result;
         } catch (RuntimeException ignored) {
             return Collections.emptyMap();
-        }
-    }
-
-    private void persist(Long employeeId, PortfolioBacktestForm form, PortfolioBacktestResultVO result) {
-        QuantPortfolioBacktestRunEntity run = new QuantPortfolioBacktestRunEntity();
-        run.setEmployeeId(employeeId); run.setStrategyVersionId(form.getStrategyVersionId());
-        run.setStrategyVersionName(result.getStrategyVersionName()); run.setPoolType(form.getPoolType());
-        run.setSecurityType(form.getSecurityType()); run.setWatchlistGroupId(form.getWatchlistGroupId());
-        run.setPoolDescription(result.getPoolDescription()); run.setSecurityCount(result.getSecurityCount());
-        run.setBenchmarkCode(result.getBenchmarkCode()); run.setBenchmarkStatus(result.getBenchmarkStatus());
-        run.setStartDate(result.getStartDate()); run.setEndDate(result.getEndDate()); run.setInitialCapital(result.getInitialCapital());
-        run.setFinalEquity(result.getFinalEquity()); run.setTotalReturnPct(result.getTotalReturnPct());
-        run.setFinalCash(result.getFinalCash()); run.setAnnualizedReturnPct(result.getAnnualizedReturnPct());
-        run.setMaxDrawdownPct(result.getMaxDrawdownPct()); run.setSharpeRatio(result.getSharpeRatio()); run.setCalmarRatio(result.getCalmarRatio());
-        run.setTurnoverRatePct(result.getTurnoverRatePct()); run.setTotalFee(result.getTotalFee()); run.setTradeCount(result.getTradeCount());
-        run.setFailedOrderCount(result.getFailedOrderCount()); run.setMaxObservedPositionCount(result.getMaxObservedPositionCount());
-        run.setBenchmarkReturnPct(result.getBenchmarkReturnPct()); run.setExcessReturnPct(result.getExcessReturnPct());
-        run.setBenchmarkNote(result.getBenchmarkNote()); run.setIndustryConcentrationStatus(result.getIndustryConcentrationStatus());
-        run.setParametersJson(JSON.toJSONString(form)); run.setCreateTime(LocalDateTime.now());
-        runDao.insert(run); result.setRunId(run.getRunId());
-
-        for (PortfolioBacktestOrderVO item : result.getOrders()) {
-            QuantPortfolioBacktestOrderEntity entity = new QuantPortfolioBacktestOrderEntity();
-            entity.setRunId(run.getRunId()); entity.setSignalDate(item.getSignalDate()); entity.setTradeDate(item.getTradeDate());
-            entity.setSecurityId(item.getSecurityId()); entity.setSymbol(item.getSymbol()); entity.setSecurityName(item.getSecurityName());
-            entity.setSide(item.getSide()); entity.setOrderStatus(item.getStatus()); entity.setRequestedQuantity(item.getRequestedQuantity());
-            entity.setFilledQuantity(item.getFilledQuantity()); entity.setFillPrice(item.getFillPrice()); entity.setAmount(item.getAmount());
-            entity.setFee(item.getFee()); entity.setScore(item.getScore()); entity.setReason(item.getReason()); orderDao.insert(entity);
-        }
-        for (PortfolioBacktestPointVO item : result.getEquityCurve()) {
-            QuantPortfolioBacktestSnapshotEntity entity = new QuantPortfolioBacktestSnapshotEntity();
-            entity.setRunId(run.getRunId()); entity.setTradeDate(item.getTradeDate()); entity.setCash(item.getCash());
-            entity.setMarketValue(item.getMarketValue()); entity.setTotalEquity(item.getTotalEquity()); entity.setPositionPct(item.getPositionPct());
-            entity.setPositionCount(item.getPositionCount()); entity.setBenchmarkEquity(item.getBenchmarkEquity()); snapshotDao.insert(entity);
-        }
-        for (PortfolioBacktestHoldingVO item : result.getHoldings()) {
-            QuantPortfolioBacktestHoldingEntity entity = new QuantPortfolioBacktestHoldingEntity();
-            entity.setRunId(run.getRunId()); entity.setTradeDate(item.getTradeDate()); entity.setSecurityId(item.getSecurityId());
-            entity.setSymbol(item.getSymbol()); entity.setSecurityName(item.getSecurityName()); entity.setQuantity(item.getQuantity());
-            entity.setAverageCost(item.getAverageCost()); entity.setClosePrice(item.getClosePrice()); entity.setMarketValue(item.getMarketValue());
-            entity.setUnrealizedProfit(item.getUnrealizedProfit()); entity.setPositionPct(item.getPositionPct()); holdingDao.insert(entity);
         }
     }
 

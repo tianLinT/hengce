@@ -35,6 +35,25 @@ public interface QuantSecurityDao extends BaseMapper<QuantSecurityEntity> {
     List<QuantSecurityEntity> selectBacktestSecurities(@Param("securityType") String securityType,
                                                        @Param("limit") Integer limit);
 
+    /**
+     * 查询全部满足批量回测基础要求的标的，具体数量限制由业务层执行分层抽样。
+     */
+    @Select("SELECT s.* FROM t_quant_security s " +
+            "INNER JOIN (SELECT security_id FROM t_quant_daily_quote WHERE adjust_type = 'forward' " +
+            "GROUP BY security_id HAVING COUNT(daily_quote_id) >= 61) q ON q.security_id = s.security_id " +
+            "INNER JOIN t_quant_data_quality dq ON dq.security_id = s.security_id " +
+            "AND dq.adjust_type = 'forward' AND dq.quality_status = 'COMPLETE' " +
+            "WHERE s.deleted_flag = 0 AND s.listed_flag = 1 " +
+            "AND (#{securityType} = 'ALL' OR s.security_type = #{securityType}) " +
+            "ORDER BY s.security_type, s.market, s.symbol")
+    List<QuantSecurityEntity> selectBacktestUniverse(@Param("securityType") String securityType);
+
+    /** 查询行业范围统计所需的全部在市标的。 */
+    @Select("SELECT s.* FROM t_quant_security s WHERE s.deleted_flag = 0 AND s.listed_flag = 1 " +
+            "AND (#{securityType} = 'ALL' OR s.security_type = #{securityType}) " +
+            "ORDER BY s.security_type, s.market, s.symbol")
+    List<QuantSecurityEntity> selectListedSecurities(@Param("securityType") String securityType);
+
     @Select("SELECT COUNT(*) FROM t_quant_security s LEFT JOIN t_quant_data_quality q " +
             "ON q.security_id = s.security_id AND q.adjust_type = 'forward' " +
             "WHERE s.deleted_flag = 0 AND s.listed_flag = 1 " +

@@ -162,17 +162,20 @@ export const useUserStore = defineStore({
       this.lastLoginUserAgent = data.lastLoginUserAgent;
       this.lastLoginTime = data.lastLoginTime;
 
+      // 产品版不加载框架演示菜单及其所有后代节点。
+      const productMenuList = filterProductMenus(data.menuList);
+
       //菜单权限
-      this.menuTree = buildMenuTree(data.menuList);
+      this.menuTree = buildMenuTree(productMenuList);
 
       //拥有路由的菜单
-      this.menuRouterList = data.menuList.filter((e) => e.path || e.frameUrl);
+      this.menuRouterList = productMenuList.filter((e) => e.path || e.frameUrl);
 
       //父级菜单集合
       this.menuParentIdListMap = buildMenuParentIdListMap(this.menuTree);
 
       //功能点
-      this.pointsList = data.menuList.filter((menu) => menu.menuType === MENU_TYPE_ENUM.POINTS.value && menu.visibleFlag && !menu.disabledFlag);
+      this.pointsList = productMenuList.filter((menu) => menu.menuType === MENU_TYPE_ENUM.POINTS.value && menu.visibleFlag && !menu.disabledFlag);
 
       // 获取用户未读消息
       this.queryUnreadMessageCount();
@@ -297,6 +300,23 @@ export const useUserStore = defineStore({
   },
 });
 
+/**
+ * 移除框架演示菜单及其所有后代，避免演示功能进入产品导航和动态路由。
+ */
+function filterProductMenus(menuList) {
+  const removedMenuIds = new Set(menuList.filter((menu) => menu.menuName === '功能Demo').map((menu) => menu.menuId));
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const menu of menuList) {
+      if (!removedMenuIds.has(menu.menuId) && removedMenuIds.has(menu.parentId)) {
+        removedMenuIds.add(menu.menuId);
+        changed = true;
+      }
+    }
+  }
+  return menuList.filter((menu) => !removedMenuIds.has(menu.menuId));
+}
 /**
  * 构建菜单父级集合
  */

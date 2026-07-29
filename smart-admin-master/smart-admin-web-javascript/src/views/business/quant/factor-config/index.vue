@@ -70,17 +70,44 @@
       </div>
     </div>
 
-    <div class="section-heading"><h2>策略版本</h2><span>保留每次调参记录，便于分段验证</span></div>
+    <div class="section-heading version-heading">
+      <div><h2>策略版本</h2><span>保留每次调参记录，便于分段验证</span></div>
+      <a-input
+        v-model:value="versionKeyword"
+        allow-clear
+        class="version-search"
+        placeholder="搜索版本名称、备注、时间或参数"
+      >
+        <template #prefix><SearchOutlined /></template>
+      </a-input>
+    </div>
     <section class="version-panel">
-      <a-table size="small" row-key="versionId" :columns="versionColumns" :data-source="versions" :pagination="false">
+      <a-table
+        size="small"
+        row-key="versionId"
+        :columns="versionColumns"
+        :data-source="filteredVersions"
+        :pagination="versionPagination"
+        :scroll="{ x: 1450 }"
+        @change="handleVersionTableChange"
+      >
         <template #bodyCell="{ column, record }">
-          <template v-if="column.dataIndex === 'versionName'"><a-space><strong>{{ record.versionName }}</strong><a-tag v-if="record.activeFlag" color="green">当前启用</a-tag></a-space><div class="version-remark">{{ record.remark || '--' }}</div></template>
+          <template v-if="column.dataIndex === 'versionName'">
+            <div class="version-title-row"><a-tooltip :title="record.versionName"><strong>{{ record.versionName }}</strong></a-tooltip><a-tag v-if="record.activeFlag" color="green">当前启用</a-tag></div>
+            <a-tooltip :title="record.remark || '--'"><div class="version-remark">{{ record.remark || '--' }}</div></a-tooltip>
+          </template>
+          <template v-else-if="column.dataIndex === 'validationStatus'">
+            <a-tag :color="validationColor(record.validationStatus)">{{ validationLabel(record.validationStatus) }}</a-tag>
+            <a-tooltip :title="record.validationNote || record.activationBlockReason"><div class="version-remark">{{ record.validationNote || record.activationBlockReason || '--' }}</div></a-tooltip>
+          </template>
           <template v-else-if="column.dataIndex === 'weights'">{{ record.trendWeight }}/{{ record.momentumWeight }}/{{ record.volumeWeight }}/{{ record.riskWeight }}/{{ record.stabilityWeight }}/{{ record.fundamentalWeight }}</template>
           <template v-else-if="column.dataIndex === 'rules'">{{ record.buyScore }}/{{ record.holdScore }}/{{ record.sellScore }} · 止损{{ record.atrStopMultiplier }}ATR · 止盈{{ record.atrTakeProfitMultiplier }}ATR</template>
           <template v-else-if="column.dataIndex === 'action'">
             <a-space>
               <a-button type="link" size="small" @click="loadVersion(record)">载入参数</a-button>
-              <a-button v-if="!record.activeFlag" type="link" size="small" @click="activateVersion(record)">启用</a-button>
+              <a-tooltip v-if="!record.activeFlag" :title="record.activationBlockReason || '已具备启用条件'">
+                <span><a-button type="link" size="small" :disabled="!record.activationAllowed" @click="activateVersion(record)">启用</a-button></span>
+              </a-tooltip>
               <a-button type="link" size="small" @click="copyVersion(record)">复制</a-button>
               <a-popconfirm v-if="!record.activeFlag" title="确认删除该策略版本吗？" @confirm="deleteVersion(record)"><a-button type="link" danger size="small">删除</a-button></a-popconfirm>
             </a-space>
@@ -98,9 +125,9 @@
 </template>
 
 <script setup>
-  import { computed, onMounted, reactive, ref } from 'vue';
+  import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue';
   import { message } from 'ant-design-vue';
-  import { LineChartOutlined, ThunderboltOutlined, BarChartOutlined, SafetyOutlined, FundOutlined, AuditOutlined, CopyOutlined, ReloadOutlined, SaveOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue';
+  import { LineChartOutlined, ThunderboltOutlined, BarChartOutlined, SafetyOutlined, FundOutlined, AuditOutlined, CopyOutlined, ReloadOutlined, SaveOutlined, QuestionCircleOutlined, SearchOutlined } from '@ant-design/icons-vue';
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
 
   const saving = ref(false);
@@ -108,6 +135,10 @@
   const versionSaving = ref(false);
   const versionForm = reactive({ versionName: '', remark: '' });
   const versions = ref([]);
+  const versionKeyword = ref('');
+  const versionPage = ref(1);
+  const versionPageSize = ref(5);
+  const pageMounted = ref(false);
   const defaults = { trendWeight: 24, momentumWeight: 16, volumeWeight: 12, riskWeight: 16, stabilityWeight: 12, fundamentalWeight: 20, buyScore: 75, holdScore: 60, sellScore: 45, reducePositionPct: 50, atrStopMultiplier: 2, atrTakeProfitMultiplier: 4, maxHoldingDays: 20, cooldownDays: 3 };
   const form = reactive({ ...defaults });
   const factors = [
@@ -130,11 +161,37 @@
   ];
   const total = computed(() => factors.reduce((sum, item) => sum + Number(form[item.key] || 0), 0));
   const activeVersion = computed(() => versions.value.find((item) => item.activeFlag));
+  const filteredVersions = computed(() => {
+    const keyword = versionKeyword.value.trim().toLowerCase();
+    if (!keyword) return versions.value;
+    return versions.value.filter((item) => [
+      item.versionName,
+      item.remark,
+      item.createTime,
+      item.activeFlag ? '当前启用' : '',
+      `${item.trendWeight}/${item.momentumWeight}/${item.volumeWeight}/${item.riskWeight}/${item.stabilityWeight}/${item.fundamentalWeight}`,
+      `${item.buyScore}/${item.holdScore}/${item.sellScore}`,
+      `止损${item.atrStopMultiplier}ATR`,
+      `止盈${item.atrTakeProfitMultiplier}ATR`,
+    ].some((value) => String(value ?? '').toLowerCase().includes(keyword)));
+  });
+  const versionPagination = computed(() => ({
+    current: versionPage.value,
+    pageSize: versionPageSize.value,
+    total: filteredVersions.value.length,
+    showSizeChanger: true,
+    pageSizeOptions: ['5', '10', '20', '50'],
+    showTotal: (totalCount) => `共 ${totalCount} 个版本`,
+  }));
   const versionColumns = [
-    { title: '版本', dataIndex: 'versionName', width: 220 }, { title: '六项权重', dataIndex: 'weights', width: 220 },
-    { title: '核心规则', dataIndex: 'rules' }, { title: '创建时间', dataIndex: 'createTime', width: 170 },
-    { title: '操作', dataIndex: 'action', width: 280, fixed: 'right' },
+    { title: '版本', dataIndex: 'versionName', width: 320 }, { title: '验证状态', dataIndex: 'validationStatus', width: 220 },
+    { title: '六项权重', dataIndex: 'weights', width: 210 },
+    { title: '核心规则', dataIndex: 'rules', width: 280 }, { title: '创建时间', dataIndex: 'createTime', width: 170 },
+    { title: '操作', dataIndex: 'action', width: 230, fixed: 'right' },
   ];
+
+  function validationLabel(value) { return ({ UNVALIDATED: '未验证', FAILED: '滚动验证失败', READY_FOR_PAPER: '可进入模拟盘', PAPER_VALIDATED: '模拟验证通过', LEGACY_ACTIVE: '历史启用版本' })[value] || '未验证'; }
+  function validationColor(value) { return ({ UNVALIDATED: 'default', FAILED: 'error', READY_FOR_PAPER: 'processing', PAPER_VALIDATED: 'success', LEGACY_ACTIVE: 'warning' })[value] || 'default'; }
 
   function restoreDefaults() {
     Object.assign(form, defaults);
@@ -142,7 +199,15 @@
   }
 
   async function load() { Object.assign(form, (await quantDecisionApi.getFactorConfig()).data); await loadVersions(); }
-  async function loadVersions() { versions.value = (await quantDecisionApi.listStrategyVersions()).data || []; }
+  async function loadVersions() {
+    versions.value = (await quantDecisionApi.listStrategyVersions()).data || [];
+    const maxPage = Math.max(1, Math.ceil(filteredVersions.value.length / versionPageSize.value));
+    versionPage.value = Math.min(versionPage.value, maxPage);
+  }
+  function handleVersionTableChange(pagination) {
+    versionPage.value = pagination.current || 1;
+    versionPageSize.value = pagination.pageSize || 5;
+  }
   async function save() {
     if (total.value !== 100) return message.warning('六项因子权重总和必须为100');
     if (!(Number(form.buyScore) > Number(form.holdScore) && Number(form.holdScore) > Number(form.sellScore))) return message.warning('买入分数必须大于持有分数，持有分数必须大于清仓分数');
@@ -157,10 +222,22 @@
     try { await quantDecisionApi.saveStrategyVersion({ ...form, ...versionForm }); message.success('策略版本已保存'); versionVisible.value = false; Object.assign(versionForm, { versionName: '', remark: '' }); await loadVersions(); }
     finally { versionSaving.value = false; }
   }
-  async function activateVersion(record) { await quantDecisionApi.activateStrategyVersion(record.versionId); message.success(`已启用“${record.versionName}”`); await load(); }
+  async function activateVersion(record) {
+    if (!record.activationAllowed) return message.warning(record.activationBlockReason || '该版本尚未通过滚动验证');
+    await quantDecisionApi.activateStrategyVersion(record.versionId);
+    message.success(`已启用“${record.versionName}”`);
+    await load();
+  }
   async function copyVersion(record) { await quantDecisionApi.copyStrategyVersion(record.versionId); message.success('版本副本已创建'); await loadVersions(); }
   async function deleteVersion(record) { await quantDecisionApi.deleteStrategyVersion(record.versionId); message.success('策略版本已删除'); await loadVersions(); }
-  onMounted(load);
+  watch(versionKeyword, () => { versionPage.value = 1; });
+  onMounted(async () => {
+    await load();
+    pageMounted.value = true;
+  });
+  onActivated(() => {
+    if (pageMounted.value) loadVersions();
+  });
 </script>
 
 <style scoped lang="less">
@@ -183,6 +260,8 @@
   .section-heading { width: 100%; margin: 22px auto 9px; display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
   .section-heading h2 { margin: 0; font-size: 16px; letter-spacing: 0; }
   .section-heading span { color: #8b9199; font-size: 12px; }
+  .version-heading > div { display: flex; align-items: baseline; gap: 12px; }
+  .version-search { width: min(360px, 42vw); }
   .config-panel { width: 100%; border: 1px solid #e0e5eb; border-radius: 6px; background: #fff; overflow: hidden; }
   .config-column .config-panel { flex: 1; }
   .factor-item { min-height: 82px; padding: 14px 16px; border-bottom: 1px solid #edf0f3; display: grid; grid-template-columns: 40px minmax(0, 1fr) minmax(70px, 150px) 112px; align-items: center; gap: 12px; transition: background-color 0.2s ease; }
@@ -216,7 +295,10 @@
   .rule-step.reduce strong { color: #d46b08; }
   .rule-step.sell strong { color: #722ed1; }
   .version-panel { width: 100%; margin: 0 auto; border: 1px solid #e4e8ed; border-radius: 6px; background: #fff; overflow: hidden; }
-  .version-remark { margin-top: 3px; color: #7a8089; font-size: 12px; }
+  .version-title-row { min-width: 0; display: flex; align-items: center; gap: 8px; }
+  .version-title-row strong { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .version-title-row :deep(.ant-tag) { flex-shrink: 0; }
+  .version-remark { display: -webkit-box; margin-top: 5px; overflow: hidden; color: #7a8089; font-size: 12px; line-height: 1.55; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   @media (max-width: 1100px) {
     .config-workspace { grid-template-columns: 1fr; gap: 0; }
     .config-workspace .strategy-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 28px; }
@@ -235,6 +317,8 @@
     .status-item { min-height: 72px; border-right: 0; border-bottom: 1px solid #edf0f3; }
     .status-item:last-child { border-bottom: 0; }
     .section-heading span { display: none; }
+    .version-heading { align-items: stretch; flex-direction: column; }
+    .version-search { width: 100%; }
     .factor-item { grid-template-columns: 40px minmax(0, 1fr) 112px; gap: 10px; padding: 13px 12px; }
     .factor-icon { width: 36px; height: 36px; }
     .factor-item :deep(.ant-input-number-group-wrapper) { width: 112px; }

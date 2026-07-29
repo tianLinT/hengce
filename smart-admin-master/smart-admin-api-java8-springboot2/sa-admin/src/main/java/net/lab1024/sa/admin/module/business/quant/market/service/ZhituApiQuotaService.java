@@ -50,6 +50,11 @@ public class ZhituApiQuotaService {
         return usage == null || usage.getRequestCount() == null ? 0 : usage.getRequestCount();
     }
 
+    /** 返回今日仍可使用的知兔请求次数。 */
+    public int remainingToday() {
+        return Math.max(0, config.getDailyLimit() - usedToday());
+    }
+
     private QuantExternalApiUsageEntity find(LocalDate date) {
         return usageDao.selectOne(new LambdaQueryWrapper<QuantExternalApiUsageEntity>()
                 .eq(QuantExternalApiUsageEntity::getProvider, PROVIDER)

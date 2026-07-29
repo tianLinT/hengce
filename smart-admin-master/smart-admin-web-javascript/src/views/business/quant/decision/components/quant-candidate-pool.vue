@@ -1,16 +1,21 @@
 <template>
   <div class="candidate-pool">
     <div class="candidate-toolbar">
+      <a-segmented v-model:value="form.mode" :options="modeOptions" />
       <a-segmented v-model:value="form.securityType" :options="typeOptions" />
       <a-tooltip title="默认50用于先确认本地数据是否完整；正式筛选可调到70或75以上。"><a-input-number v-model:value="form.minScore" :min="50" :max="95" addon-before="最低评分" /></a-tooltip>
       <a-tooltip title="20日日均成交额下限，设为0可先排查是否有日K数据。"><a-input-number v-model:value="minAverageAmountWan" :min="0" :step="1000" addon-before="日均成交额" addon-after="万" /></a-tooltip>
       <a-input-number v-model:value="form.limit" :min="5" :max="100" addon-before="显示" addon-after="只" />
-      <a-button type="primary" :loading="loading" @click="scan"><ScanOutlined />扫描候选</a-button>
+      <a-button type="primary" :loading="loading" @click="scan"><ScanOutlined />{{ form.mode === 'INTRADAY' ? '盘中复评' : '扫描候选' }}</a-button>
+      <a-button :disabled="!pool.candidates.length" @click="exportExcel"><DownloadOutlined />导出Excel</a-button>
     </div>
 
-    <a-alert type="info" show-icon :message="pool.dataNote || '候选池使用本地前复权日K扫描，不请求全市场实时行情。'" />
+    <a-alert :type="pool.generatedTime && pool.fullMarketComparable === false ? 'warning' : 'info'" show-icon :message="pool.dataNote || '收盘筛选使用正式日K；盘中判断只对收盘预选结果进行实时临时复评。'" />
     <div v-if="pool.generatedTime" class="candidate-summary">
-      <span>行情日期 <strong>{{ pool.quoteDate || '--' }}</strong></span>
+      <span>扫描模式 <strong>{{ pool.mode === 'INTRADAY' ? (pool.intradayAvailable ? '盘中复评' : '盘中回退') : '收盘筛选' }}</strong></span>
+      <span>收盘基准日 <strong>{{ pool.quoteDate || '--' }}</strong></span>
+      <span>数据覆盖 <strong>{{ formatPct(pool.coveragePct) }}</strong><small>{{ pool.localDataSecurityCount || 0 }}/{{ pool.totalUniverseCount || 0 }}只</small></span>
+      <span v-if="pool.mode === 'INTRADAY'">实时行情 <strong>{{ pool.realtimeAvailableCount || 0 }}/{{ pool.realtimeRequestedCount || 0 }}只</strong><small>{{ formatDateTime(pool.realtimeQuoteTime) }}</small></span>
       <span>本地 <strong>{{ pool.localDataSecurityCount || 0 }}</strong> 只</span>
       <span>扫描 <strong>{{ pool.scannedCount }}</strong> 只</span>
       <span>达标 <strong>{{ pool.qualifiedCount }}</strong> 只</span>
@@ -34,11 +39,11 @@
         <template v-if="column.dataIndex === 'security'">
           <div class="security-cell"><strong>{{ record.securityName }}</strong><span>{{ record.symbol }}</span></div>
         </template>
-        <template v-else-if="column.dataIndex === 'candidateLevel'"><a-tag :color="levelColor(record.candidateLevel)">{{ record.candidateLevel }}</a-tag></template>
-        <template v-else-if="column.dataIndex === 'totalScore'"><strong class="score-value">{{ record.totalScore }}</strong></template>
-        <template v-else-if="column.dataIndex === 'closePrice'">{{ formatPrice(record.closePrice) }}</template>
+        <template v-else-if="column.dataIndex === 'candidateLevel'"><a-tag :color="levelColor(record.candidateLevel)">{{ record.candidateLevel }}</a-tag><a-tag v-if="record.intraday" color="blue">盘中临时</a-tag></template>
+        <template v-else-if="column.dataIndex === 'totalScore'"><div class="score-cell"><strong class="score-value">{{ record.totalScore }}</strong><small v-if="record.intraday">收盘{{ record.closeScore }} · {{ signedScore(record.scoreChange) }}</small></div></template>
+        <template v-else-if="column.dataIndex === 'closePrice'"><div class="price-cell"><span>{{ formatPrice(record.intraday ? record.currentPrice : record.closePrice) }}</span><small>{{ record.intraday ? '实时现价' : '收盘价' }}</small></div></template>
         <template v-else-if="['changePct', 'return20Pct'].includes(column.dataIndex)"><span :class="priceClass(record[column.dataIndex])">{{ signedPct(record[column.dataIndex]) }}</span></template>
-        <template v-else-if="column.dataIndex === 'factorScores'"><span class="factor-text">趋{{ record.trendScore }} · 动{{ record.momentumScore }} · 量{{ record.volumeScore }} · 风{{ record.riskScore }} · 财{{ record.fundamentalScore ?? 0 }}</span></template>
+        <template v-else-if="column.dataIndex === 'factorScores'"><span class="factor-text">趋{{ record.trendScore }} · 动{{ record.momentumScore }} · 量{{ record.volumeScore }} · 风{{ record.riskScore }} · 财{{ record.fundamentalAvailable ? record.fundamentalScore : '--' }}</span></template>
         <template v-else-if="column.dataIndex === 'entryRange'">{{ formatPrice(record.entryLow) }} - {{ formatPrice(record.entryHigh) }}</template>
         <template v-else-if="column.dataIndex === 'stopLoss'"><span class="price-down">{{ formatPrice(record.stopLoss) }}</span></template>
         <template v-else-if="column.dataIndex === 'targetPrice'"><span class="price-up">{{ formatPrice(record.targetPrice) }}</span></template>
@@ -58,20 +63,22 @@
 
 <script setup>
   import { computed, reactive, ref } from 'vue';
-  import { LineChartOutlined, ScanOutlined } from '@ant-design/icons-vue';
+  import { DownloadOutlined, LineChartOutlined, ScanOutlined } from '@ant-design/icons-vue';
   import { quantCandidateApi } from '/@/api/business/quant/quant-candidate-api';
   import { smartSentry } from '/@/lib/smart-sentry';
+  import { message } from 'ant-design-vue';
 
   defineEmits(['analyze']);
   const loading = ref(false);
   const minAverageAmountWan = ref(0);
-  const form = reactive({ securityType: 'STOCK', minScore: 50, limit: 20 });
-  const pool = reactive({ quoteDate: '', generatedTime: '', localDataSecurityCount: 0, scannedCount: 0, qualifiedCount: 0, insufficientHistoryCount: 0, staleQuoteCount: 0, excludedNameCount: 0, lowLiquidityCount: 0, insufficientMetricCount: 0, belowScoreCount: 0, highestScore: undefined, fundFlowAvailable: false, scanScope: '', dataNote: '', diagnostics: [], candidates: [] });
+  const form = reactive({ mode: 'CLOSE', securityType: 'STOCK', minScore: 50, limit: 20 });
+  const pool = reactive({ mode: 'CLOSE', quoteDate: '', realtimeQuoteTime: '', generatedTime: '', totalUniverseCount: 0, localDataSecurityCount: 0, coveragePct: 0, fullMarketComparable: false, scannedCount: 0, qualifiedCount: 0, closeQualifiedCount: 0, realtimeRequestedCount: 0, realtimeAvailableCount: 0, realtimeDelayedCount: 0, intradayAvailable: false, insufficientHistoryCount: 0, staleQuoteCount: 0, excludedNameCount: 0, lowLiquidityCount: 0, insufficientMetricCount: 0, belowScoreCount: 0, highestScore: undefined, fundFlowAvailable: false, scanScope: '', dataNote: '', diagnostics: [], candidates: [] });
+  const modeOptions = [{ label: '收盘筛选', value: 'CLOSE' }, { label: '盘中判断', value: 'INTRADAY' }];
   const typeOptions = [{ label: 'A股', value: 'STOCK' }, { label: 'ETF', value: 'ETF' }, { label: '全部', value: 'ALL' }];
   const columns = [
     { title: '#', dataIndex: 'rank', width: 52, fixed: 'left' }, { title: '标的', dataIndex: 'security', width: 170, fixed: 'left' },
-    { title: '候选结论', dataIndex: 'candidateLevel', width: 105 }, { title: '评分', dataIndex: 'totalScore', width: 70, align: 'center' },
-    { title: '收盘价', dataIndex: 'closePrice', width: 90, align: 'right' }, { title: '当日', dataIndex: 'changePct', width: 85, align: 'right' },
+    { title: '候选结论', dataIndex: 'candidateLevel', width: 125 }, { title: '评分', dataIndex: 'totalScore', width: 105, align: 'center' },
+    { title: '价格', dataIndex: 'closePrice', width: 95, align: 'right' }, { title: '当日', dataIndex: 'changePct', width: 85, align: 'right' },
     { title: '近20日', dataIndex: 'return20Pct', width: 90, align: 'right' }, { title: '核心因子', dataIndex: 'factorScores', width: 180 },
     { title: '参考买入区间', dataIndex: 'entryRange', width: 150, align: 'right' }, { title: '止损', dataIndex: 'stopLoss', width: 90, align: 'right' },
     { title: '目标', dataIndex: 'targetPrice', width: 90, align: 'right' }, { title: '20日日均额', dataIndex: 'averageAmount20', width: 115, align: 'right' },
@@ -90,7 +97,59 @@
     catch (error) { smartSentry.captureError(error); }
     finally { loading.value = false; }
   }
+  function exportExcel() {
+    if (!pool.candidates.length) return message.warning('请先扫描出候选股票');
+    const rows = pool.candidates.map((item) => ({
+      排名: item.rank,
+      股票名称: item.securityName,
+      代码: item.symbol,
+      候选结论: item.candidateLevel,
+      评分: item.totalScore,
+      扫描模式: item.intraday ? '盘中临时' : '收盘确认',
+      当前价格: formatPrice(item.intraday ? item.currentPrice : item.closePrice),
+      收盘价: formatPrice(item.closePrice),
+      收盘评分: item.closeScore,
+      盘中评分变化: signedScore(item.scoreChange),
+      当日涨跌幅: signedPct(item.changePct),
+      近20日涨跌幅: signedPct(item.return20Pct),
+      趋势因子: item.trendScore,
+      动量因子: item.momentumScore,
+      量价因子: item.volumeScore,
+      风险因子: item.riskScore,
+      基本面因子: item.fundamentalScore ?? 0,
+      参考买入区间: `${formatPrice(item.entryLow)} - ${formatPrice(item.entryHigh)}`,
+      止损价: formatPrice(item.stopLoss),
+      目标价: formatPrice(item.targetPrice),
+      日均成交额20日: formatAmount(item.averageAmount20),
+      资金共振板块: item.strongFlowSector || '未共振',
+      板块主力净流入: formatAmount(item.sectorMainNetInflow),
+      波动风险: item.riskLevel,
+      行情日期: pool.quoteDate || '',
+      扫描时间: pool.generatedTime || '',
+    }));
+    const headers = Object.keys(rows[0]);
+    const table = `<table><thead><tr>${headers.map((header) => `<th>${escapeExcelCell(header)}</th>`).join('')}</tr></thead><tbody>${rows
+      .map((row) => `<tr>${headers.map((header) => `<td>${escapeExcelCell(row[header])}</td>`).join('')}</tr>`)
+      .join('')}</tbody></table>`;
+    const worksheet = `<!doctype html><html><head><meta charset="UTF-8" /></head><body>${table}</body></html>`;
+    const blob = new Blob(['\ufeff', worksheet], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `量化候选池_${pool.quoteDate || new Date().toISOString().slice(0, 10)}.xls`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(link.href);
+    message.success(`已导出 ${rows.length} 条候选记录`);
+  }
+
+  function escapeExcelCell(value) {
+    return `${value ?? ''}`.replace(/[&<>"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[char]));
+  }
   function formatPrice(value) { return value == null ? '--' : Number(value).toFixed(Number(value) < 10 ? 3 : 2); }
+  function formatPct(value) { return value == null ? '--' : Number(value).toFixed(2) + '%'; }
+  function formatDateTime(value) { return value ? String(value).replace('T', ' ').slice(5, 16) : '--'; }
+  function signedScore(value) { const n = Number(value || 0); return (n > 0 ? '+' : '') + n + '分'; }
   function signedPct(value) { return value == null ? '--' : `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%`; }
   function formatAmount(value) { if (value == null) return '--'; const n = Math.abs(Number(value)); return n >= 1e8 ? `${(Number(value) / 1e8).toFixed(2)}亿` : `${(Number(value) / 1e4).toFixed(2)}万`; }
   function priceClass(value) { return Number(value) > 0 ? 'price-up' : Number(value) < 0 ? 'price-down' : ''; }
@@ -99,17 +158,28 @@
 </script>
 
 <style scoped lang="less">
-  .candidate-pool { min-width: 0; }
-  .candidate-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
-  .candidate-summary { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; min-height: 46px; margin: 10px 0; padding: 8px 14px; border: 1px solid #e7ebef; border-radius: 6px; color: #707780; font-size: 12px; }
-  .candidate-summary strong { color: #1f2329; font-size: 15px; }
-  .candidate-diagnostics { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
+  .candidate-pool { min-width: 0; border: 1px solid #e4eaf1; border-radius: 8px; padding: 14px; background: #fff; box-shadow: 0 8px 22px rgba(21, 35, 52, 0.05); }
+  .candidate-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-bottom: 1px solid #eef2f6; margin-bottom: 12px; padding-bottom: 12px; }
+  .candidate-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; min-height: 46px; margin: 10px 0; color: #707780; font-size: 12px; }
+  .candidate-summary span { border: 1px solid #e7edf3; border-radius: 8px; padding: 10px 12px; background: linear-gradient(180deg, #fff, #fbfcfe); }
+  .candidate-summary strong { display: block; margin-top: 4px; color: #1f2329; font-size: 16px; font-weight: 650; }
+  .candidate-summary small { display: block; margin-top: 2px; color: #8a929c; }
+  .candidate-diagnostics { display: flex; flex-wrap: wrap; gap: 8px; border: 1px dashed #dfe6ee; border-radius: 8px; margin: 10px 0 0; padding: 10px; background: #fbfcfe; }
   .diagnostic-alert { margin-top: 10px; }
-  .candidate-table { margin-top: 10px; }
-  .security-cell { display: flex; flex-direction: column; }
+  .candidate-table { margin-top: 12px; }
+  .candidate-table :deep(.ant-table-thead > tr > th) { background: #f6f8fb; color: #526070; font-weight: 600; }
+  .candidate-table :deep(.ant-table-tbody > tr:hover > td) { background: #f4f9f8; }
+  .security-cell { display: flex; flex-direction: column; line-height: 1.45; }
   .security-cell span { color: #7a8089; font-size: 12px; }
-  .score-value { color: #1677ff; font-size: 18px; }
-  .factor-text { color: #505761; white-space: nowrap; }
+  .score-cell, .price-cell { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+  .score-cell small, .price-cell small { color: #8a929c; font-size: 10px; white-space: nowrap; }
+  .score-value { display: inline-flex; align-items: center; justify-content: center; min-width: 42px; height: 28px; border-radius: 14px; background: #eef5ff; color: #1677ff; font-size: 17px; }
+  .factor-text { border-radius: 12px; padding: 3px 8px; background: #f5f7fa; color: #505761; white-space: nowrap; }
   .price-up { color: #cf1322; font-weight: 600; }
   .price-down { color: #07885a; font-weight: 600; }
+  @media (max-width: 760px) {
+    .candidate-pool { padding: 10px; }
+    .candidate-toolbar { align-items: stretch; flex-direction: column; }
+    .candidate-toolbar :deep(.ant-input-number-group-wrapper), .candidate-toolbar :deep(.ant-segmented), .candidate-toolbar :deep(.ant-btn) { width: 100%; }
+  }
 </style>

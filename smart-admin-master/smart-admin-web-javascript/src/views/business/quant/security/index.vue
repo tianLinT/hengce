@@ -30,6 +30,16 @@
           <template #icon><SafetyCertificateOutlined /></template>同步知兔股票
         </a-button>
       </a-popconfirm>
+      <a-popconfirm
+        title="将使用今日知兔剩余额度，只补全缺失或过期的公司详情、财务指标和历史涨跌停；实时行情和盘中日K仍按需刷新。确认开始吗？"
+        ok-text="开始补全"
+        cancel-text="取消"
+        @confirm="startZhituBatchRefresh"
+      >
+        <a-button :loading="zhituBatchStatus.running" :disabled="!zhituBatchStatus.configured || zhituBatchStatus.remainingToday <= 0" v-privilege="'quant:security:sync'">
+          <template #icon><FundProjectionScreenOutlined /></template>补全知兔资料
+        </a-button>
+      </a-popconfirm>
       <a-button :loading="batchSyncStatus.running" v-privilege="'quant:security:sync'" @click="startBatchKlineSync">
         <template #icon><CloudDownloadOutlined /></template>增量同步日K
       </a-button>
@@ -46,6 +56,11 @@
       </a-button>
       <a-button @click="openTaskHistory"><template #icon><HistoryOutlined /></template>同步记录</a-button>
       <span class="toolbar-note">{{ batchSyncNote }}</span>
+    </div>
+    <div v-if="zhituBatchStatus.running || zhituBatchStatus.finishTime" class="zhitu-batch-note">
+      <SyncOutlined v-if="zhituBatchStatus.running" spin />
+      <CheckCircleOutlined v-else />
+      <span>{{ zhituBatchNote }}</span>
     </div>
     <a-table size="small" bordered row-key="securityId" :loading="loading" :columns="columns" :data-source="tableData" :pagination="false" :scroll="{ x: 1500 }">
       <template #bodyCell="{ column, record }">
@@ -276,6 +291,8 @@
   const syncingSecurityId = ref();
   const batchSyncStatus = reactive({ running: false, total: 0, processed: 0, success: 0, failed: 0, skipped: 0, pending: 0, currentSecurity: '', message: '' });
   let batchStatusTimer;
+  const zhituBatchStatus = reactive({ configured: false, running: false, dailyLimit: 200, usedToday: 0, remainingToday: 0, total: 0, processed: 0, success: 0, failed: 0, staleTotal: 0, skippedFresh: 0, message: '' });
+  let zhituBatchStatusTimer;
   const tableData = ref([]);
   const total = ref(0);
   const groups = ref([]);
@@ -329,6 +346,9 @@
   const batchSyncNote = computed(() => batchSyncStatus.running
     ? `${batchSyncStatus.message} ${batchSyncStatus.processed}/${batchSyncStatus.total}，成功 ${batchSyncStatus.success}，失败 ${batchSyncStatus.failed}，待处理 ${batchSyncStatus.pending}${batchSyncStatus.estimatedRemainingSeconds ? `，预计剩余 ${formatDuration(batchSyncStatus.estimatedRemainingSeconds)}` : ''}${batchSyncStatus.currentSecurity ? ` · ${batchSyncStatus.currentSecurity}` : ''}`
     : (batchSyncStatus.message || '批量同步默认补充每只标的最近5根前复权日K'));
+  const zhituBatchNote = computed(() => zhituBatchStatus.running
+    ? `${zhituBatchStatus.message} ${zhituBatchStatus.processed}/${zhituBatchStatus.total}，成功 ${zhituBatchStatus.success}，失败 ${zhituBatchStatus.failed}，今日剩余 ${zhituBatchStatus.remainingToday} 次${zhituBatchStatus.currentSecurity ? ` · ${zhituBatchStatus.currentSecurity} / ${zhituBatchStatus.currentDataType}` : ''}`
+    : `${zhituBatchStatus.message || '知兔资料补全未执行'}；今日已用 ${zhituBatchStatus.usedToday}/${zhituBatchStatus.dailyLimit} 次`);
 
   const columns = [
     { title: '代码', dataIndex: 'symbol', width: 130 },
@@ -428,6 +448,28 @@
       await loadData();
     } catch (error) { smartSentry.captureError(error); }
     finally { syncingZhitu.value = false; }
+  }
+
+  async function startZhituBatchRefresh() {
+    try {
+      const result = await quantApi.startZhituBatchRefresh();
+      message.success(result.msg || '已启动知兔资料后台补全');
+      await loadZhituBatchStatus();
+    } catch (error) { smartSentry.captureError(error); }
+  }
+
+  async function loadZhituBatchStatus() {
+    try {
+      const wasRunning = zhituBatchStatus.running;
+      Object.assign(zhituBatchStatus, (await quantApi.getZhituBatchRefreshStatus()).data || {});
+      if (!zhituBatchStatus.running && zhituBatchStatusTimer) {
+        clearInterval(zhituBatchStatusTimer);
+        zhituBatchStatusTimer = undefined;
+        if (wasRunning) message.success(zhituBatchStatus.message || '知兔资料补全完成');
+      } else if (zhituBatchStatus.running && !zhituBatchStatusTimer) {
+        zhituBatchStatusTimer = setInterval(loadZhituBatchStatus, 2000);
+      }
+    } catch (error) { smartSentry.captureError(error); }
   }
 
   async function syncDailyKline(record) {
@@ -563,13 +605,18 @@
   }
 
   function openKline(record) { klineDrawer.value.show(record); }
-  onMounted(() => { loadData(); loadBatchSyncStatus(); });
-  onBeforeUnmount(() => { if (batchStatusTimer) clearInterval(batchStatusTimer); });
+  onMounted(() => { loadData(); loadBatchSyncStatus(); loadZhituBatchStatus(); });
+  onBeforeUnmount(() => {
+    if (batchStatusTimer) clearInterval(batchStatusTimer);
+    if (zhituBatchStatusTimer) clearInterval(zhituBatchStatusTimer);
+  });
 </script>
 
 <style scoped lang="less">
   .table-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
   .toolbar-note { flex: 1 1 360px; color: #7a8089; font-size: 13px; line-height: 22px; }
+  .zhitu-batch-note { display: flex; align-items: center; gap: 8px; padding: 8px 11px; border-left: 3px solid #0f766e; margin: -2px 0 12px; background: #f3f8f7; color: #52616a; font-size: 12px; line-height: 20px; }
+  .zhitu-batch-note :deep(.anticon) { flex: none; color: #0f766e; }
   .ml8 { margin-left: 8px; }
   .zhitu-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
   .zhitu-title strong { overflow: hidden; color: #172b3a; font-size: 16px; text-overflow: ellipsis; white-space: nowrap; }

@@ -12,10 +12,14 @@ export const quantApi = {
   getKlineSyncTaskDetails: (taskId) => getRequest(`/quant/security/syncKlines/tasks/${taskId}/details`),
   checkKlineDataQuality: () => getRequest('/quant/security/quality/check'),
   getKlines: (param) => postRequest('/quant/security/klines', param),
+  getRealtimeSnapshot: (securityId, period = '1', forceRefresh = false) =>
+    getRequest('/quant/security/realtime/' + securityId, { period, forceRefresh }),
   getZhituStockData: (securityId) => getRequest(`/quant/security/zhitu/${securityId}`),
   refreshZhituStockData: (securityId) => postRequest(`/quant/security/zhitu/${securityId}/refresh`),
   refreshZhituIntradayDailyK: (securityId) => postRequest(`/quant/security/zhitu/${securityId}/intradayDailyK/refresh`),
   syncZhituSecurities: () => postRequest('/quant/security/zhitu/syncSecurities'),
+  startZhituBatchRefresh: () => postRequest('/quant/security/zhitu/batch/start'),
+  getZhituBatchRefreshStatus: () => getRequest('/quant/security/zhitu/batch/status'),
 
   listWatchlistGroups: () => getRequest('/quant/watchlist/group/list'),
   saveWatchlistGroup: (param) => postRequest('/quant/watchlist/group/save', param),

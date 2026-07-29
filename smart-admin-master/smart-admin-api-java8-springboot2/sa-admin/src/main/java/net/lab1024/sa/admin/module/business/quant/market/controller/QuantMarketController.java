@@ -8,12 +8,16 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.form.SecurityQue
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncDetailEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncTaskEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeMarketSnapshotVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineBatchSyncStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituBatchRefreshStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituStockDataVO;
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantRealtimeMarketService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituBatchRefreshService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituDataService;
 import net.lab1024.sa.admin.module.business.quant.market.job.QuantDailyKlineSyncJob;
 import net.lab1024.sa.base.common.domain.PageResult;
@@ -38,11 +42,15 @@ public class QuantMarketController {
     @Resource
     private QuantMarketService marketService;
     @Resource
+    private QuantRealtimeMarketService quantRealtimeMarketService;
+    @Resource
     private QuantDailyKlineSyncJob quantDailyKlineSyncJob;
     @Resource
     private QuantDataQualityService quantDataQualityService;
     @Resource
     private QuantZhituDataService quantZhituDataService;
+    @Resource
+    private QuantZhituBatchRefreshService quantZhituBatchRefreshService;
 
     @PostMapping("/query")
     @Operation(summary = "分页查询标的", description = "按代码、名称、证券类型和市场查询本地A股及ETF主数据。")
@@ -130,6 +138,15 @@ public class QuantMarketController {
         return marketService.getKlines(form);
     }
 
+    @GetMapping("/realtime/{securityId}")
+    @Operation(summary = "查询AKShare单标的盘中行情", description = "按需返回现价、当天动态日K和指定周期分钟K；未收盘数据不写入正式日K表。")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<RealtimeMarketSnapshotVO> realtime(@PathVariable Long securityId,
+            @RequestParam(defaultValue = "1") String period,
+            @RequestParam(defaultValue = "false") boolean forceRefresh) {
+        return quantRealtimeMarketService.getSnapshot(securityId, period, forceRefresh);
+    }
+
     @GetMapping("/zhitu/{securityId}")
     @Operation(summary = "查询知兔补充数据", description = "读取已缓存的实时行情、盘中日K、公司详情、财务指标和历史涨跌停价格，不消耗远端额度。")
     @SaCheckPermission("quant:security:query")
@@ -156,5 +173,22 @@ public class QuantMarketController {
     @SaCheckPermission("quant:security:sync")
     public ResponseDTO<String> syncZhituSecurities() {
         return quantZhituDataService.syncStockList();
+    }
+
+    @PostMapping("/zhitu/batch/start")
+    @Operation(summary = "使用今日剩余额度补全知兔资料", description = "后台更新缺失或过期的公司详情、财务指标和历史涨跌停；分钟级行情不参与批量更新。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> startZhituBatchRefresh() {
+        if (!quantZhituBatchRefreshService.startAsync()) {
+            return ResponseDTO.userErrorParam("知兔资料批量补全正在执行中，请勿重复启动");
+        }
+        return ResponseDTO.okMsg("已启动知兔资料后台补全，将按缺失优先使用今日剩余额度");
+    }
+
+    @GetMapping("/zhitu/batch/status")
+    @Operation(summary = "查询知兔资料批量补全进度")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<ZhituBatchRefreshStatusVO> zhituBatchRefreshStatus() {
+        return ResponseDTO.ok(quantZhituBatchRefreshService.getStatus());
     }
 }

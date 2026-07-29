@@ -7,6 +7,10 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.dto.CandidateQ
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.CandidateQueryForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidatePoolVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeQuoteVO;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
@@ -18,13 +22,20 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -36,6 +47,10 @@ class QuantCandidateServiceTest {
     private QuantFundFlowService quantFundFlowService;
     @Mock
     private EastmoneyAnalysisClient eastmoneyAnalysisClient;
+    @Mock
+    private QuantDataQualityService quantDataQualityService;
+    @Mock
+    private QuantMarketService quantMarketService;
     @Mock
     private QuantFactorConfigService quantFactorConfigService;
     @Spy
@@ -51,7 +66,7 @@ class QuantCandidateServiceTest {
 
     @Test
     void shouldBuildCandidateFromCompleteLocalDailyQuotes() {
-        when(quantCandidateDao.selectRecentCandidateQuotes(80)).thenReturn(uptrendRows(80));
+        mockCandidateRows(uptrendRows(80));
         when(quantFundFlowService.topInflowSectors(8)).thenReturn(Collections.emptyList());
         CandidateQueryForm form = new CandidateQueryForm();
         form.setMinAverageAmount(BigDecimal.ZERO);
@@ -71,7 +86,7 @@ class QuantCandidateServiceTest {
 
     @Test
     void shouldReturnDiagnosticsWhenNoCandidateMatchesScore() {
-        when(quantCandidateDao.selectRecentCandidateQuotes(80)).thenReturn(uptrendRows(80));
+        mockCandidateRows(uptrendRows(80));
         when(quantFundFlowService.topInflowSectors(8)).thenReturn(Collections.emptyList());
         CandidateQueryForm form = new CandidateQueryForm();
         form.setMinAverageAmount(BigDecimal.ZERO);
@@ -86,6 +101,57 @@ class QuantCandidateServiceTest {
         assertTrue(result.getHighestScore() < 95);
         assertTrue(result.getDiagnostics().stream().anyMatch(item -> item.contains("低于最低评分95分")));
     }
+    @Test
+    void shouldReScoreCloseCandidatesWithRealtimeQuoteDuringTradingSession() {
+        List<CandidateQuoteRowDTO> rows = uptrendRows(80);
+        mockCandidateRows(rows);
+        when(quantFundFlowService.topInflowSectors(8)).thenReturn(Collections.emptyList());
+        ZoneId zone = ZoneId.of("Asia/Shanghai");
+        ReflectionTestUtils.setField(service, "clock",
+                Clock.fixed(Instant.parse("2026-05-29T02:00:00Z"), zone));
+
+        QuantSecurityEntity security = new QuantSecurityEntity();
+        security.setSecurityId(1L);
+        security.setSymbol("600000.SH");
+        security.setSecurityName("测试银行");
+        security.setSecurityType("STOCK");
+        when(quantMarketService.getSecurities(anyList())).thenReturn(Collections.singletonList(security));
+
+        RealtimeQuoteVO realtime = new RealtimeQuoteVO();
+        realtime.setSecurityId(1L);
+        realtime.setSymbol("600000.SH");
+        realtime.setLastPrice(rows.get(rows.size() - 1).getClosePrice().add(new BigDecimal("0.20")));
+        realtime.setPrevClose(rows.get(rows.size() - 1).getClosePrice());
+        realtime.setOpenPrice(realtime.getPrevClose());
+        realtime.setHighPrice(realtime.getLastPrice());
+        realtime.setLowPrice(realtime.getPrevClose().subtract(new BigDecimal("0.10")));
+        realtime.setVolume(250000L);
+        realtime.setAmount(new BigDecimal("50000000"));
+        realtime.setQuoteTime(LocalDateTime.of(2026, 5, 29, 10, 0));
+        realtime.setDelayedFlag(false);
+        when(quantMarketService.getRealtimeQuotes(anyList(), eq(false))).thenReturn(Collections.singletonList(realtime));
+
+        CandidateQueryForm form = new CandidateQueryForm();
+        form.setMode("INTRADAY");
+        form.setMinScore(70);
+        CandidatePoolVO result = service.scan(form).getData();
+
+        assertEquals("INTRADAY", result.getMode());
+        assertTrue(result.getIntradayAvailable());
+        assertEquals(1, result.getRealtimeRequestedCount());
+        assertEquals(1, result.getRealtimeAvailableCount());
+        assertEquals(1, result.getCandidates().size());
+        assertTrue(result.getCandidates().get(0).getIntraday());
+        assertEquals(realtime.getLastPrice().setScale(4), result.getCandidates().get(0).getCurrentPrice());
+        assertTrue(result.getCandidates().get(0).getCloseScore() > 0);
+    }
+    private void mockCandidateRows(List<CandidateQuoteRowDTO> rows) {
+        LocalDate completedDate = rows.get(rows.size() - 1).getTradeDate();
+        when(quantDataQualityService.latestCompletedTradingDate()).thenReturn(completedDate);
+        when(quantCandidateDao.selectCandidateSecurityIds("STOCK", completedDate)).thenReturn(Collections.singletonList(1L));
+        when(quantCandidateDao.selectCandidateHistoryStartDate(80, completedDate)).thenReturn(rows.get(0).getTradeDate());
+        when(quantCandidateDao.selectRecentCandidateQuotesBySecurityIds(anyList(), any(LocalDate.class), eq(completedDate))).thenReturn(rows);
+    }
     private List<CandidateQuoteRowDTO> uptrendRows(int size) {
         List<CandidateQuoteRowDTO> result = new ArrayList<>();
         for (int i = 0; i < size; i++) {
@@ -96,7 +162,7 @@ class QuantCandidateServiceTest {
             row.setSecurityName("测试银行");
             row.setSecurityType("STOCK");
             row.setMarket("SH");
-            row.setTradeDate(LocalDate.of(2026, 1, 1).plusDays(i));
+            row.setTradeDate(LocalDate.of(2026, 3, 10).plusDays(i));
             row.setOpenPrice(close.subtract(new BigDecimal("0.05")));
             row.setHighPrice(close.add(new BigDecimal("0.20")));
             row.setLowPrice(close.subtract(new BigDecimal("0.20")));

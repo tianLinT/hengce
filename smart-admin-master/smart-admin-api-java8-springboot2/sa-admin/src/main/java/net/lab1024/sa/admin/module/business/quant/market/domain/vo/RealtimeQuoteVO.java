@@ -23,7 +23,14 @@ public class RealtimeQuoteVO {
     private BigDecimal changePct;
     private BigDecimal changeAmount;
     private BigDecimal amplitude;
+    @Schema(description = "换手率，百分数值，例如1.25表示1.25%")
     private BigDecimal turnoverRate;
+    @Schema(description = "总市值，单位：元；ETF等不适用标的为空")
+    private BigDecimal totalMarketValue;
+    @Schema(description = "流通市值，单位：元；ETF等不适用标的为空")
+    private BigDecimal floatMarketValue;
+    @Schema(description = "滚动市盈率（TTM）；ETF等不适用标的为空")
+    private BigDecimal peTtm;
     private String session;
     private Long sourceTimestamp;
     private LocalDateTime quoteTime;

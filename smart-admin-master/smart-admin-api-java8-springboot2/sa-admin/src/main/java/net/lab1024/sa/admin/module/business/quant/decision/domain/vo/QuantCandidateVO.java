@@ -4,6 +4,7 @@ import lombok.Data;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -16,11 +17,18 @@ public class QuantCandidateVO {
     private String securityType;
     private String market;
     private LocalDate quoteDate;
+    private LocalDateTime quoteTime;
     private BigDecimal closePrice;
+    private BigDecimal currentPrice;
     private BigDecimal changePct;
     private BigDecimal return20Pct;
     private BigDecimal averageAmount20;
     private Integer totalScore;
+    private Integer closeScore;
+    private Integer scoreChange;
+    private Boolean intraday;
+    private Boolean delayedFlag;
+    private Boolean fundamentalAvailable;
     private Integer trendScore;
     private Integer momentumScore;
     private Integer volumeScore;

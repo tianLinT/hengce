@@ -1,4 +1,4 @@
-<template>
+﻿<template>
   <section class="fund-flow-section">
     <div class="flow-header">
       <div class="flow-title">
@@ -93,28 +93,30 @@
 </script>
 
 <style scoped lang="less">
-  .fund-flow-section { min-width: 0; margin: 4px 0 22px; }
-  .flow-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 46px; border-bottom: 1px solid #e7ebef; margin-bottom: 10px; }
+  .fund-flow-section { min-width: 0; border: 1px solid #e4eaf1; border-radius: 8px; margin: 4px 0 22px; padding: 14px; background: #fff; box-shadow: 0 8px 22px rgba(21, 35, 52, 0.05); }
+  .flow-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 46px; border-bottom: 1px solid #eef2f6; margin-bottom: 12px; }
   .flow-title, .flow-title > div, .flow-actions { display: flex; align-items: center; gap: 8px; }
   .flow-title { color: #0f766e; }
   .flow-title > div { align-items: baseline; }
   .flow-title h2 { margin: 0; color: #172b3a; font-size: 16px; letter-spacing: 0; }
   .flow-title span { color: #87919b; font-size: 12px; }
-  .flow-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid #e7ebef; border-radius: 6px; }
-  .flow-summary > div { min-height: 68px; padding: 10px 16px; border-right: 1px solid #edf0f3; display: flex; flex-direction: column; justify-content: center; }
+  .flow-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: hidden; border: 1px solid #e4eaf1; border-radius: 8px; background: linear-gradient(180deg, #fff, #fbfcfe); }
+  .flow-summary > div { min-height: 72px; padding: 12px 16px; border-right: 1px solid #edf0f3; display: flex; flex-direction: column; justify-content: center; }
   .flow-summary > div:last-child { border-right: 0; }
   .flow-summary span { color: #7a8089; font-size: 12px; }
   .flow-summary strong { margin-top: 4px; font-size: 18px; }
   .flow-summary .time-value { color: #414851; font-size: 13px; }
   .flow-note { margin: 10px 0; }
   .flow-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
-  .flow-table-panel { min-width: 0; border: 1px solid #e7ebef; border-radius: 6px; padding: 10px; }
-  .table-title { display: flex; align-items: center; gap: 7px; min-height: 34px; color: #cf1322; }
+  .flow-table-panel { min-width: 0; border: 1px solid #e4eaf1; border-radius: 8px; padding: 12px; background: #fbfcfe; }
+  .table-title { display: flex; align-items: center; gap: 7px; min-height: 36px; border-bottom: 1px solid #eef2f6; margin-bottom: 8px; color: #cf1322; }
   .table-title span { margin-left: auto; color: #8b939c; font-size: 12px; }
   .out-title { color: #07885a; }
   .sector-cell { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .sector-cell button { min-width: 0; overflow: hidden; border: 0; padding: 0; background: transparent; color: #172b3a; font: inherit; font-weight: 600; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
   .sector-cell button:hover { color: #0f766e; text-decoration: underline; text-underline-offset: 3px; }
+  :deep(.ant-table-thead > tr > th) { background: #f6f8fb; color: #526070; font-weight: 600; }
+  :deep(.ant-table-tbody > tr:hover > td) { background: #f4f9f8; }
   .flow-in { color: #cf1322; font-weight: 600; }
   .flow-out { color: #07885a; font-weight: 600; }
   @media (max-width: 1100px) { .flow-grid { grid-template-columns: 1fr; } }

@@ -14,8 +14,17 @@ import java.util.List;
 public interface QuantTradeCalendarDao extends BaseMapper<QuantTradeCalendarEntity> {
 
     @Insert("INSERT IGNORE INTO t_quant_trade_calendar (market, trade_date, trading_day_flag, source) " +
-            "SELECT 'CN', trade_date, 1, 'LOCAL_DAILY_QUOTE' FROM t_quant_daily_quote WHERE adjust_type = 'forward'")
+            "SELECT DISTINCT 'CN', trade_date, 1, 'LOCAL_DAILY_QUOTE' " +
+            "FROM t_quant_daily_quote WHERE adjust_type = 'forward'")
     int importFromLocalQuotes();
+
+    @Insert("INSERT IGNORE INTO t_quant_trade_calendar (market, trade_date, trading_day_flag, source) " +
+            "SELECT DISTINCT 'CN', trade_date, 1, 'LOCAL_DAILY_QUOTE' " +
+            "FROM t_quant_daily_quote WHERE adjust_type = 'forward' AND trade_date > #{afterDate}")
+    int importFromLocalQuotesAfter(@Param("afterDate") LocalDate afterDate);
+
+    @Select("SELECT MAX(trade_date) FROM t_quant_daily_quote WHERE adjust_type = 'forward'")
+    LocalDate selectLatestLocalQuoteDate();
 
     @Insert({"<script>",
             "INSERT INTO t_quant_trade_calendar (market, trade_date, trading_day_flag, source) VALUES ",

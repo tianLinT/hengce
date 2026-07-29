@@ -6,10 +6,12 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantRollingBacktestRunDao;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantRollingBacktestSensitivityDao;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantRollingBacktestWindowDao;
+import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantStrategyVersionDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRollingBacktestRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRollingBacktestSensitivityEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRollingBacktestWindowEntity;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantStrategyVersionEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PortfolioBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.RollingBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestResultVO;
@@ -37,6 +39,7 @@ public class QuantRollingBacktestService {
     @Resource private QuantRollingBacktestRunDao runDao;
     @Resource private QuantRollingBacktestWindowDao windowDao;
     @Resource private QuantRollingBacktestSensitivityDao sensitivityDao;
+    @Resource private QuantStrategyVersionDao strategyVersionDao;
 
     private final QuantRollingBacktestEngine rollingEngine = new QuantRollingBacktestEngine();
 
@@ -104,6 +107,7 @@ public class QuantRollingBacktestService {
     }
 
     private String validate(RollingBacktestForm form) {
+        if (form.getStrategyVersionId() == null) return "滚动验证必须选择已保存的策略版本，确保验证证据可追溯";
         if (form.getStartDate() == null || form.getEndDate() == null) return "滚动验证必须设置完整起止日期";
         if (form.getStartDate().isAfter(form.getEndDate())) return "开始日期不能晚于结束日期";
         if (form.getStepMonths() < form.getValidationMonths()) return "滚动步长不能小于验证长度，避免验证窗口重叠";
@@ -191,6 +195,22 @@ public class QuantRollingBacktestService {
             QuantRollingBacktestSensitivityEntity entity = SmartBeanUtil.copy(item, QuantRollingBacktestSensitivityEntity.class);
             entity.setRunId(run.getRunId()); sensitivityDao.insert(entity);
         }
+        updateStrategyValidation(form.getStrategyVersionId(), run.getRunId(), result);
+    }
+
+    /** 滚动验证是策略版本进入模拟盘的证据，结论自动回写，禁止依赖人工口头判断。 */
+    private void updateStrategyValidation(Long strategyVersionId, Long runId, RollingBacktestResultVO result) {
+        if (strategyVersionId == null) return;
+        QuantStrategyVersionEntity version = strategyVersionDao.selectById(strategyVersionId);
+        if (version == null) return;
+        boolean ready = "READY_FOR_PAPER".equals(result.getConclusion());
+        version.setValidationStatus(ready ? QuantStrategyVersionService.VALIDATION_READY_FOR_PAPER
+                : QuantStrategyVersionService.VALIDATION_FAILED);
+        version.setValidationRunId(runId);
+        version.setValidationTime(LocalDateTime.now());
+        version.setValidationNote(result.getConclusionLabel() + "：" + result.getDescription());
+        version.setUpdateTime(LocalDateTime.now());
+        strategyVersionDao.updateById(version);
     }
 
     private BigDecimal average(BigDecimal total, int count) {

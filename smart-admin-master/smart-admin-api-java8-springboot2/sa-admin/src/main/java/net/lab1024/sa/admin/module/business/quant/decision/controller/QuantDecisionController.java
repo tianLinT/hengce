@@ -13,6 +13,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.form.RollingBa
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PositionSaveForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BatchBacktestResultVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BacktestIndustryOptionVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.SegmentedBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioOverviewVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioSettingVO;
@@ -22,6 +23,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RollingBack
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioBacktestRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRollingBacktestRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantDecisionService;
+import net.lab1024.sa.admin.module.business.quant.decision.service.QuantBacktestUniverseService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantPortfolioBacktestService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantRollingBacktestService;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
@@ -48,6 +50,8 @@ public class QuantDecisionController {
     private QuantPortfolioBacktestService portfolioBacktestService;
     @Resource
     private QuantRollingBacktestService rollingBacktestService;
+    @Resource
+    private QuantBacktestUniverseService backtestUniverseService;
 
     @GetMapping("/overview")
     @Operation(summary = "查询当前用户持仓总览", description = "按最新可用行情计算持仓市值、累计浮盈亏和账户仓位；forceRefresh=true时优先刷新行情。")
@@ -103,6 +107,13 @@ public class QuantDecisionController {
     @SaCheckPermission("quant:decision:analyze")
     public ResponseDTO<BatchBacktestResultVO> batchBacktest(@RequestBody @Valid BatchBacktestForm form) {
         return decisionService.batchBacktest(form);
+    }
+
+    @GetMapping("/backtest/industry/options")
+    @Operation(summary = "查询批量回测行业选项", description = "返回东方财富当前行业板块代码和名称，供批量回测限定行业范围。")
+    @SaCheckPermission("quant:decision:analyze")
+    public ResponseDTO<List<BacktestIndustryOptionVO>> backtestIndustryOptions() {
+        return ResponseDTO.ok(backtestUniverseService.listIndustryOptions());
     }
 
     @PostMapping("/backtest/segmented")

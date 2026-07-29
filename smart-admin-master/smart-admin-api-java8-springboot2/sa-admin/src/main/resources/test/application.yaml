@@ -20,3 +20,10 @@ server:
 spring:
   profiles:
     active: '@profiles.active@'
+# 本地AKShare单标的盘中行情服务。
+akshare-market:
+  enabled: ${AKSHARE_MARKET_ENABLED:true}
+  base-url: ${AKSHARE_MARKET_BASE_URL:http://127.0.0.1:18081}
+  connect-timeout-millis: 3000
+  read-timeout-millis: 12000
+  cache-seconds: 10

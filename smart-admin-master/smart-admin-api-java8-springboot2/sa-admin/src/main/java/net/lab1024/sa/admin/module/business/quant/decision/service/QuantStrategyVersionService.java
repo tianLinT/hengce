@@ -15,13 +15,21 @@ import java.util.List;
 
 @Service
 public class QuantStrategyVersionService {
+    public static final String VALIDATION_UNVALIDATED = "UNVALIDATED";
+    public static final String VALIDATION_FAILED = "FAILED";
+    public static final String VALIDATION_READY_FOR_PAPER = "READY_FOR_PAPER";
+    public static final String VALIDATION_PAPER_VALIDATED = "PAPER_VALIDATED";
+    public static final String VALIDATION_LEGACY_ACTIVE = "LEGACY_ACTIVE";
+
     @Resource private QuantStrategyVersionDao quantStrategyVersionDao;
     @Resource private QuantFactorConfigService quantFactorConfigService;
 
     public List<QuantStrategyVersionEntity> list() {
-        return quantStrategyVersionDao.selectList(new LambdaQueryWrapper<QuantStrategyVersionEntity>()
+        List<QuantStrategyVersionEntity> versions = quantStrategyVersionDao.selectList(new LambdaQueryWrapper<QuantStrategyVersionEntity>()
                 .orderByDesc(QuantStrategyVersionEntity::getActiveFlag)
                 .orderByDesc(QuantStrategyVersionEntity::getVersionId));
+        versions.forEach(this::decorateActivationStatus);
+        return versions;
     }
 
     public QuantFactorConfigEntity getConfig(Long versionId) {
@@ -44,6 +52,7 @@ public class QuantStrategyVersionService {
         if (!validation.getOk()) return ResponseDTO.userErrorParam(validation.getMsg());
         QuantStrategyVersionEntity entity = SmartBeanUtil.copy(form, QuantStrategyVersionEntity.class);
         entity.setActiveFlag(false);
+        resetValidation(entity, "新版本尚未执行组合滚动验证");
         entity.setCreateTime(LocalDateTime.now());
         entity.setUpdateTime(LocalDateTime.now());
         quantStrategyVersionDao.insert(entity);
@@ -56,6 +65,7 @@ public class QuantStrategyVersionService {
         source.setVersionId(null);
         source.setVersionName(source.getVersionName() + "-副本");
         source.setActiveFlag(false);
+        resetValidation(source, "复制版本必须重新执行组合滚动验证");
         source.setCreateTime(LocalDateTime.now());
         source.setUpdateTime(LocalDateTime.now());
         quantStrategyVersionDao.insert(source);
@@ -66,12 +76,43 @@ public class QuantStrategyVersionService {
     public ResponseDTO<String> activate(Long versionId) {
         QuantStrategyVersionEntity version = quantStrategyVersionDao.selectById(versionId);
         if (version == null) return ResponseDTO.userErrorParam("策略版本不存在");
+        decorateActivationStatus(version);
+        if (!Boolean.TRUE.equals(version.getActivationAllowed())) {
+            return ResponseDTO.userErrorParam(version.getActivationBlockReason());
+        }
         List<QuantStrategyVersionEntity> active = quantStrategyVersionDao.selectList(new LambdaQueryWrapper<QuantStrategyVersionEntity>()
                 .eq(QuantStrategyVersionEntity::getActiveFlag, true));
         for (QuantStrategyVersionEntity item : active) { item.setActiveFlag(false); quantStrategyVersionDao.updateById(item); }
         version.setActiveFlag(true); version.setUpdateTime(LocalDateTime.now()); quantStrategyVersionDao.updateById(version);
         quantFactorConfigService.applyVersion(version);
         return ResponseDTO.ok();
+    }
+
+    private void resetValidation(QuantStrategyVersionEntity version, String reason) {
+        version.setValidationStatus(VALIDATION_UNVALIDATED);
+        version.setValidationRunId(null);
+        version.setValidationTime(null);
+        version.setValidationNote(reason);
+    }
+
+    private void decorateActivationStatus(QuantStrategyVersionEntity version) {
+        if (Boolean.TRUE.equals(version.getActiveFlag())) {
+            version.setActivationAllowed(true);
+            version.setActivationBlockReason(null);
+            return;
+        }
+        String status = version.getValidationStatus() == null ? VALIDATION_UNVALIDATED : version.getValidationStatus();
+        boolean allowed = VALIDATION_READY_FOR_PAPER.equals(status) || VALIDATION_PAPER_VALIDATED.equals(status);
+        version.setActivationAllowed(allowed);
+        if (allowed) {
+            version.setActivationBlockReason(null);
+        } else if (VALIDATION_FAILED.equals(status)) {
+            version.setActivationBlockReason("最近一次滚动验证未通过，禁止启用；请保留为研究基线并重新验证");
+        } else if (VALIDATION_LEGACY_ACTIVE.equals(status)) {
+            version.setActivationBlockReason("历史版本缺少可追溯验证证据，请重新执行组合滚动验证后再启用");
+        } else {
+            version.setActivationBlockReason("该版本尚未通过组合滚动验证，请先在个股决策中心选择该版本执行滚动验证");
+        }
     }
 
     public ResponseDTO<String> delete(Long versionId) {

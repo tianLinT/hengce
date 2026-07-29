@@ -14,7 +14,6 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlin
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.KlineQueryForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineBatchSyncStatusVO;
-import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
 import net.lab1024.sa.base.module.support.job.core.SmartJob;
 import org.springframework.stereotype.Service;
@@ -38,7 +37,6 @@ public class QuantDailyKlineSyncJob implements SmartJob {
 
     @Resource private QuantSecurityDao quantSecurityDao;
     @Resource private QuantMarketService quantMarketService;
-    @Resource private QuantDataQualityService quantDataQualityService;
     @Resource private QuantDataQualityDao quantDataQualityDao;
     @Resource private QuantKlineSyncTaskDao taskDao;
     @Resource private QuantKlineSyncDetailDao detailDao;
@@ -175,7 +173,6 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                     detail.setSyncResult("FAILED");
                     detail.setErrorMessage(truncate(ex.getMessage(), 1000));
                     task.setFailedCount(value(task.getFailedCount()) + 1);
-                    markSyncFailureSafely(security, ex);
                     log.warn("同步{}日K失败: {}", security.getSymbol(), ex.getMessage());
                 }
                 detail.setFinishTime(LocalDateTime.now());
@@ -220,15 +217,6 @@ public class QuantDailyKlineSyncJob implements SmartJob {
             }
         }
         return task.getMessage();
-    }
-
-    private void markSyncFailureSafely(QuantSecurityEntity security, Exception syncException) {
-        try {
-            quantDataQualityService.markSyncFailure(security.getSecurityId(), syncException.getMessage());
-        } catch (RuntimeException recordException) {
-            log.error("记录{}日K同步失败状态时异常，批量任务继续处理下一只标的",
-                    security.getSymbol(), recordException);
-        }
     }
 
     private Long createTask(String type, int targetCount) {

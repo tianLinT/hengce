@@ -41,3 +41,17 @@ zhitu:
   profile-cache-hours: 168
   financial-cache-hours: 24
   limit-price-cache-hours: 12
+
+# ETF资金和汇金/证金定期报告公开数据，仅供研究观察；后端缓存降低第三方依赖。
+etf-capital-data:
+  enabled: true
+  base-url: https://forgpt-d0g49jg3794cda582-1456017603.tcloudbaseapp.com
+  cache-minutes: 30
+
+# 本地AKShare仅按当前查看的股票或ETF拉取盘中行情，不执行全市场实时扫描。
+akshare-market:
+  enabled: ${AKSHARE_MARKET_ENABLED:true}
+  base-url: ${AKSHARE_MARKET_BASE_URL:http://127.0.0.1:18081}
+  connect-timeout-millis: 3000
+  read-timeout-millis: 12000
+  cache-seconds: 10

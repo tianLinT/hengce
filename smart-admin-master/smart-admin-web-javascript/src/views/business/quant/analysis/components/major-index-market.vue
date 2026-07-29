@@ -1,4 +1,4 @@
-<template>
+﻿<template>
   <section class="index-market">
     <div class="section-header index-header">
       <div><LineChartOutlined /><h2>主要指数</h2></div>
@@ -203,28 +203,28 @@
 </script>
 
 <style scoped lang="less">
-  .index-market { min-width: 0; margin-bottom: 22px; }
-  .section-header { display: flex; align-items: center; justify-content: space-between; min-height: 38px; border-bottom: 1px solid #e7ebef; margin-bottom: 10px; }
+  .index-market { min-width: 0; border: 1px solid #e4eaf1; border-radius: 8px; margin-bottom: 22px; padding: 14px; background: #fff; box-shadow: 0 8px 22px rgba(21, 35, 52, 0.05); }
+  .section-header { display: flex; align-items: center; justify-content: space-between; min-height: 38px; border-bottom: 1px solid #eef2f6; margin-bottom: 12px; }
   .section-header > div:first-child { display: flex; align-items: center; gap: 7px; color: #0f766e; }
   .section-header h2 { margin: 0; color: #172b3a; font-size: 16px; font-weight: 600; letter-spacing: 0; }
   .index-actions { display: flex; align-items: center; color: #87919b; font-size: 12px; }
-  .index-grid { display: grid; grid-template-columns: repeat(4, minmax(210px, 1fr)); border-top: 1px solid #e7ebef; border-left: 1px solid #e7ebef; }
-  .index-item { min-width: 0; border: 0; border-right: 1px solid #e7ebef; border-bottom: 1px solid #e7ebef; padding: 11px 13px; background: #fff; color: #172b3a; text-align: left; cursor: pointer; }
-  .index-item:hover { background: #f7faf9; }
-  .index-item.active { box-shadow: inset 3px 0 0 #0f766e; background: #f4f9f8; }
+  .index-grid { display: grid; grid-template-columns: repeat(4, minmax(210px, 1fr)); gap: 10px; }
+  .index-item { min-width: 0; border: 1px solid #e6ecf2; border-radius: 8px; padding: 12px 13px; background: linear-gradient(180deg, #fff, #fbfcfe); color: #172b3a; text-align: left; cursor: pointer; transition: border-color 0.2s, box-shadow 0.2s, transform 0.2s; }
+  .index-item:hover { border-color: rgba(15, 118, 110, 0.24); box-shadow: 0 8px 18px rgba(21, 35, 52, 0.07); transform: translateY(-1px); }
+  .index-item.active { border-color: rgba(15, 118, 110, 0.38); box-shadow: inset 3px 0 0 #0f766e, 0 8px 18px rgba(21, 35, 52, 0.06); background: #f4f9f8; }
   .index-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
   .index-title strong { overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
   .index-title small { color: #9099a2; font-size: 11px; }
   .index-price { display: inline-block; margin-top: 6px; font-size: 21px; font-weight: 650; line-height: 1; }
   .index-change { margin-left: 10px; font-size: 13px; font-weight: 600; }
   .index-change small { margin-left: 4px; font-size: 11px; font-weight: 400; }
-  .index-metrics { display: grid; grid-template-columns: repeat(5, auto); gap: 5px; margin-top: 8px; color: #77818b; }
+  .index-metrics { display: grid; grid-template-columns: repeat(5, auto); gap: 5px; border-top: 1px dashed #e8edf2; margin-top: 10px; padding-top: 8px; color: #77818b; }
   .index-metrics small { overflow: hidden; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
   .trend-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; margin-top: 10px; }
   .trend-title { display: flex; align-items: baseline; gap: 10px; }
   .trend-title strong { color: #172b3a; font-size: 15px; }
   .trend-title span { font-size: 14px; font-weight: 600; }
-  .index-chart { width: 100%; height: 420px; }
+  .index-chart { width: 100%; height: 420px; border: 1px solid #edf1f5; border-radius: 8px; background: #fff; }
   .trend-empty { height: 300px; padding-top: 80px; }
   .price-up { color: #cf1322 !important; }
   .price-down { color: #07885a !important; }

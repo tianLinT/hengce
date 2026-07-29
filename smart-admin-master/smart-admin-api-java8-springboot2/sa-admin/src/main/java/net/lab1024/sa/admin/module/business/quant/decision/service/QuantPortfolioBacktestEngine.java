@@ -51,6 +51,8 @@ public class QuantPortfolioBacktestEngine {
         BigDecimal cash = form.getInitialCapital();
         BigDecimal totalFee = BigDecimal.ZERO;
         BigDecimal turnover = BigDecimal.ZERO;
+        BigDecimal realizedGrossProfit = BigDecimal.ZERO;
+        BigDecimal realizedGrossLoss = BigDecimal.ZERO;
         BigDecimal peak = form.getInitialCapital();
         BigDecimal maxDrawdown = BigDecimal.ZERO;
         int tradeCount = 0;
@@ -113,6 +115,9 @@ public class QuantPortfolioBacktestEngine {
                 BigDecimal gross = execution.getPrice().multiply(execution.getQuantity());
                 BigDecimal costBasis = position.positionCost.multiply(execution.getQuantity())
                         .divide(position.quantity, 8, RoundingMode.HALF_UP);
+                BigDecimal realizedProfit = gross.subtract(execution.getFee()).subtract(costBasis);
+                if (realizedProfit.signum() > 0) realizedGrossProfit = realizedGrossProfit.add(realizedProfit);
+                else if (realizedProfit.signum() < 0) realizedGrossLoss = realizedGrossLoss.add(realizedProfit.abs());
                 cash = cash.add(gross.subtract(execution.getFee()));
                 position.positionCost = position.positionCost.subtract(costBasis).max(BigDecimal.ZERO);
                 position.quantity = position.quantity.subtract(execution.getQuantity());
@@ -202,19 +207,25 @@ public class QuantPortfolioBacktestEngine {
         long calendarDays = Math.max(1, ChronoUnit.DAYS.between(result.getStartDate(), result.getEndDate()));
         double annualized = Math.pow(last.getTotalEquity().divide(form.getInitialCapital(), 10, RoundingMode.HALF_UP).doubleValue(), 365.0 / calendarDays) - 1;
         result.setAnnualizedReturnPct(BigDecimal.valueOf(annualized * 100).setScale(2, RoundingMode.HALF_UP));
+        result.setSortinoRatio(sortino(result.getEquityCurve()));
         result.setMaxDrawdownPct(maxDrawdown.multiply(ONE_HUNDRED).setScale(2, RoundingMode.HALF_UP));
         result.setSharpeRatio(sharpe(result.getEquityCurve()));
         result.setCalmarRatio(result.getMaxDrawdownPct().signum() == 0 ? BigDecimal.ZERO
                 : result.getAnnualizedReturnPct().divide(result.getMaxDrawdownPct().abs(), 2, RoundingMode.HALF_UP));
         result.setTurnoverRatePct(turnover.divide(form.getInitialCapital(), 8, RoundingMode.HALF_UP)
                 .multiply(ONE_HUNDRED).setScale(2, RoundingMode.HALF_UP));
-        result.setTotalFee(money(totalFee)); result.setTradeCount(tradeCount);
+        result.setTotalFee(money(totalFee));
+        result.setFeeRatioPct(turnover.signum() == 0 ? BigDecimal.ZERO : percent(totalFee, turnover));
+        result.setProfitFactor(realizedGrossLoss.signum() == 0 ? null
+                : realizedGrossProfit.divide(realizedGrossLoss, 2, RoundingMode.HALF_UP));
+        result.setTradeCount(tradeCount);
         result.setFailedOrderCount((int) result.getOrders().stream().filter(item -> "FAILED".equals(item.getStatus())).count());
         result.setMaxObservedPositionCount(maxObservedPositions);
         result.setBenchmarkStatus(benchmark.available ? "AVAILABLE" : "MISSING");
         result.setBenchmarkNote(benchmark.available ? "使用真实指数日线，并按组合回测交易日对齐" : "未取得真实指数日线，不使用任何标的收益冒充市场基准");
         result.setBenchmarkReturnPct(benchmark.returnPct());
         result.setExcessReturnPct(benchmark.available ? result.getTotalReturnPct().subtract(result.getBenchmarkReturnPct()) : null);
+        result.setExecutionAuditNote("前一交易日信号、下一交易日开盘撮合；执行T+1、停牌、涨跌停、100股整手、佣金最低值、印花税、过户费、滑点、现金与仓位上限。");
         return result;
     }
 
@@ -346,6 +357,20 @@ public class QuantPortfolioBacktestEngine {
         double mean = returns.stream().mapToDouble(Double::doubleValue).average().orElse(0);
         double variance = returns.stream().mapToDouble(value -> Math.pow(value - mean, 2)).sum() / Math.max(1, returns.size() - 1);
         return variance <= 0 ? BigDecimal.ZERO : BigDecimal.valueOf(mean / Math.sqrt(variance) * Math.sqrt(252)).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal sortino(List<PortfolioBacktestPointVO> curve) {
+        if (curve.size() < 3) return null;
+        List<Double> returns = new ArrayList<>();
+        for (int i = 1; i < curve.size(); i++) {
+            BigDecimal previous = curve.get(i - 1).getTotalEquity(), current = curve.get(i).getTotalEquity();
+            if (previous.signum() > 0) returns.add(current.divide(previous, 10, RoundingMode.HALF_UP).subtract(BigDecimal.ONE).doubleValue());
+        }
+        if (returns.isEmpty()) return null;
+        double mean = returns.stream().mapToDouble(Double::doubleValue).average().orElse(0);
+        double downsideVariance = returns.stream().mapToDouble(value -> Math.pow(Math.min(0, value), 2)).sum() / returns.size();
+        return downsideVariance <= 0 ? null
+                : BigDecimal.valueOf(mean / Math.sqrt(downsideVariance) * Math.sqrt(252)).setScale(2, RoundingMode.HALF_UP);
     }
 
     private BenchmarkContext createBenchmarkContext(Map<LocalDate, BigDecimal> closes, List<LocalDate> dates, BigDecimal initial) {

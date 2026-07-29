@@ -22,9 +22,12 @@ public class PortfolioBacktestResultVO {
     private BigDecimal annualizedReturnPct;
     private BigDecimal maxDrawdownPct;
     private BigDecimal sharpeRatio;
+    private BigDecimal sortinoRatio;
     private BigDecimal calmarRatio;
     private BigDecimal turnoverRatePct;
     private BigDecimal totalFee;
+    private BigDecimal feeRatioPct;
+    private BigDecimal profitFactor;
     private Integer tradeCount;
     private Integer failedOrderCount;
     private Integer maxObservedPositionCount;
@@ -36,6 +39,7 @@ public class PortfolioBacktestResultVO {
     private BigDecimal excessReturnPct;
     private String industryConcentrationStatus;
     private List<PortfolioBacktestPointVO> equityCurve = new ArrayList<>();
+    private String executionAuditNote;
     private List<PortfolioBacktestOrderVO> orders = new ArrayList<>();
     private List<PortfolioBacktestHoldingVO> holdings = new ArrayList<>();
 }

@@ -9,6 +9,7 @@ export const quantDecisionApi = {
   analyze: (param) => postRequest('/quant/decision/analyze', param),
   backtest: (param) => postRequest('/quant/decision/backtest', param),
   batchBacktest: (param) => postRequest('/quant/decision/backtest/batch', param),
+  listBacktestIndustries: () => getRequest('/quant/decision/backtest/industry/options'),
   getFactorConfig: () => getRequest('/quant/factor-config'),
   saveFactorConfig: (param) => postRequest('/quant/factor-config', param),
   listStrategyVersions: () => getRequest('/quant/factor-config/version/list'),

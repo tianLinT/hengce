@@ -1,0 +1,23 @@
+<template>
+  <div class="page-stack">
+    <PageSection flush>
+      <div class="toolbar"><a-input-search v-model:value="form.searchWord" placeholder="代码或名称" enter-button="查询" @search="reset" /><a-select v-model:value="form.securityType" allow-clear placeholder="全部类型" :options="typeOptions" @change="reset" /></div>
+    </PageSection>
+    <div class="quality-actions"><a-button :loading="qualityLoading" @click="checkQuality"><SafetyCertificateOutlined />检查数据质量</a-button><span>盘中正式日K检查到上一交易日</span></div>
+    <a-spin :spinning="loading"><div v-if="rows.length" class="security-list"><article v-for="item in rows" :key="item.securityId"><header><div><strong>{{ item.securityName }}</strong><span>{{ item.symbol }} · {{ typeName(item.securityType) }} · {{ item.market }}</span></div><a-tag :color="qualityColor(item.qualityStatus)">{{ qualityName(item.qualityStatus) }}</a-tag></header><div class="two-column-detail"><div class="detail-item"><span>实际 / 应有K线</span><strong>{{ item.actualKlineCount ?? item.actualCount ?? '--' }} / {{ item.expectedKlineCount ?? item.expectedCount ?? '--' }}</strong></div><div class="detail-item"><span>最后交易日</span><strong>{{ item.latestTradeDate || item.latestDate || '--' }}</strong></div></div><p>{{ item.qualityProblemReason || item.problemReason || '尚未检查数据质量' }}</p><footer><a-button type="link" size="small" :loading="syncingId===item.securityId" @click="sync(item)">同步日K</a-button><a-button type="link" size="small" @click="kline.open(item)">分时K线</a-button><a-button type="link" size="small" @click="selectDecision(item)">个股分析</a-button></footer></article></div><div v-else class="empty-block"><a-empty description="没有匹配的标的" /></div></a-spin>
+    <a-button v-if="rows.length < total" block :loading="loadingMore" @click="loadMore">加载更多（{{ rows.length }}/{{ total }}）</a-button>
+    <SecurityRealtimeKline ref="kline" />
+  </div>
+</template>
+
+<script setup>
+import { onMounted, reactive, ref } from 'vue';import { useRouter } from 'vue-router';import { message } from 'ant-design-vue';import { SafetyCertificateOutlined } from '@ant-design/icons-vue';import PageSection from '@/components/PageSection.vue';import SecurityRealtimeKline from '@/components/SecurityRealtimeKline.vue';import { quantApi } from '@/api';
+const router=useRouter(),rows=ref([]),total=ref(0),loading=ref(false),loadingMore=ref(false),qualityLoading=ref(false),syncingId=ref(),kline=ref();const form=reactive({searchWord:'',securityType:undefined,pageNum:1,pageSize:20});const typeOptions=[{label:'A股',value:'STOCK'},{label:'ETF',value:'ETF'},{label:'基金',value:'FUND'}];
+async function query(append=false){append?loadingMore.value=true:loading.value=true;try{const r=await quantApi.securities(form),d=r.data||{};rows.value=append?[...rows.value,...(d.list||[])]:d.list||[];total.value=d.total||rows.value.length;}finally{loading.value=false;loadingMore.value=false;}}function reset(){form.pageNum=1;query();}function loadMore(){form.pageNum+=1;query(true);}
+async function checkQuality(){qualityLoading.value=true;try{await quantApi.checkQuality();message.success('质量检查完成');await reset();}finally{qualityLoading.value=false;}}async function sync(item){syncingId.value=item.securityId;try{await quantApi.syncKline({securityId:item.securityId,adjustType:'forward',limit:1500});message.success(`${item.securityName}日K已更新`);await reset();}finally{syncingId.value=undefined;}}
+function selectDecision(item){localStorage.setItem('hengce_mobile_security',JSON.stringify(item));router.push('/decision');}function typeName(v){return({STOCK:'股票',ETF:'ETF',FUND:'基金'}[v]||v);}function qualityName(v){return({COMPLETE:'完整',INSUFFICIENT_HISTORY:'历史不足',MISSING_LATEST:'缺少最新数据',MIDDLE_GAP:'中间缺口',PRICE_ANOMALY:'价格异常',SYNC_FAILED:'同步失败'}[v]||'未检查');}function qualityColor(v){return v==='COMPLETE'?'green':v==='SYNC_FAILED'||v==='PRICE_ANOMALY'?'red':'orange';}onMounted(query);
+</script>
+
+<style scoped>
+.quality-actions{display:flex;align-items:center;gap:10px}.quality-actions span{color:#838b94;font-size:10px}.security-list{display:flex;flex-direction:column;gap:10px}.security-list article{overflow:hidden;border:1px solid #e0e4e8;border-radius:8px;background:#fff}.security-list header{padding:12px 14px;display:flex;align-items:flex-start;justify-content:space-between;gap:8px}.security-list header>div{min-width:0;display:flex;flex-direction:column}.security-list header span{margin-top:3px;color:#8a929b;font-size:10px}.security-list p{margin:0;padding:10px 14px;color:#747c85;font-size:11px;line-height:1.5}.security-list footer{padding:4px 7px;border-top:1px solid #edf0f2;text-align:right}
+</style>

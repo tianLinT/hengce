@@ -3,6 +3,10 @@ CREATE TABLE IF NOT EXISTS `t_quant_strategy_version` (
   `version_name` varchar(50) NOT NULL,
   `remark` varchar(255) DEFAULT NULL,
   `active_flag` bit(1) NOT NULL DEFAULT b'0',
+  `validation_status` varchar(30) NOT NULL DEFAULT 'UNVALIDATED' COMMENT '验证状态',
+  `validation_run_id` bigint DEFAULT NULL COMMENT '最近滚动验证运行ID',
+  `validation_time` datetime DEFAULT NULL COMMENT '最近验证时间',
+  `validation_note` varchar(500) DEFAULT NULL COMMENT '最近验证结论',
   `trend_weight` int NOT NULL,
   `momentum_weight` int NOT NULL,
   `volume_weight` int NOT NULL,
@@ -20,5 +24,6 @@ CREATE TABLE IF NOT EXISTS `t_quant_strategy_version` (
   `create_time` datetime NOT NULL,
   `update_time` datetime NOT NULL,
   PRIMARY KEY (`version_id`),
-  KEY `idx_quant_strategy_version_active` (`active_flag`)
+  KEY `idx_quant_strategy_version_active` (`active_flag`),
+  KEY `idx_quant_strategy_validation` (`validation_status`, `validation_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='量化策略配置版本';

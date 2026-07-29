@@ -1,0 +1,9 @@
+server:
+  host: 127.0.0.1
+  port: 18081
+
+market:
+  cache-seconds: 10
+  quote-detail-cache-seconds: 60
+  lookback-days: 10
+  timezone: Asia/Shanghai

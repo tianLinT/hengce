@@ -18,10 +18,12 @@
         </a-button>
       </div>
       <div v-else class="toolbar-actions">
-        <a-tag color="orange">知兔盘中数据</a-tag>
-        <a-button v-if="security?.securityType === 'STOCK'" type="primary" :loading="intradayRefreshing" @click="refreshIntradayDailyK">
+        <a-tag color="green">AKShare · 东方财富公开行情</a-tag>
+        <a-segmented v-if="viewMode === 'minute'" v-model:value="minutePeriod" :options="minutePeriodOptions" @change="changeMinutePeriod" />
+        <a-segmented v-if="viewMode === 'minute'" v-model:value="minuteChartType" :options="minuteChartTypeOptions" @change="renderMinuteChart" />
+        <a-button type="primary" :loading="intradayRefreshing" @click="refreshRealtimeData">
           <template #icon><SyncOutlined /></template>
-          刷新盘中日K
+          刷新实时行情
         </a-button>
       </div>
     </div>
@@ -48,35 +50,43 @@
       </a-spin>
     </div>
 
-    <div v-show="viewMode === 'intraday'" class="kline-view">
+    <div v-show="viewMode === 'minute'" class="kline-view">
       <a-spin :spinning="intradayLoading">
-        <template v-if="intradayDailyK">
-          <div class="intraday-headline">
-            <div>
-              <a-tag color="orange">盘中未收盘</a-tag>
-              <strong>{{ intradayDailyK.tradeDate }}</strong>
-              <span>独立展示，不写入历史日K，也不参与正式回测</span>
-            </div>
-            <span>缓存更新时间 {{ intradayFetchedAt || '--' }}</span>
+        <div v-if="minuteBars.length" class="minute-headline">
+          <div>
+            <a-tag :color="marketStatusMeta.color">{{ marketStatusMeta.label }}</a-tag>
+            <strong>{{ minutePeriod }}分钟{{ minuteChartType === 'candlestick' ? 'K' : '折线' }}</strong>
+            <span>仅按当前标的请求，共 {{ minuteBars.length }} 根</span>
           </div>
-          <div class="intraday-summary">
-            <div><span>最新</span><strong :class="priceClass(intradayChange)">{{ formatChartPrice(intradayDailyK.closePrice) }}</strong></div>
-            <div><span>涨跌</span><strong :class="priceClass(intradayChange)">{{ formatSigned(intradayChange) }}</strong></div>
-            <div><span>涨跌幅</span><strong :class="priceClass(intradayChange)">{{ formatPercent(intradayChangePct) }}</strong></div>
-            <div><span>开盘</span><strong>{{ formatChartPrice(intradayDailyK.openPrice) }}</strong></div>
-            <div><span>最高</span><strong>{{ formatChartPrice(intradayDailyK.highPrice) }}</strong></div>
-            <div><span>最低</span><strong>{{ formatChartPrice(intradayDailyK.lowPrice) }}</strong></div>
+          <span>行情时间 {{ realtimeQuote?.quoteTime || '--' }} · 服务刷新 {{ intradayFetchedAt || '--' }}</span>
+        </div>
+
+        <div v-if="realtimeQuote" class="realtime-quote-panel">
+          <div class="quote-primary">
+            <span>价格</span>
+            <strong :class="priceClass(realtimeQuote.changeAmount)">{{ formatChartPrice(realtimeQuote.lastPrice) }}</strong>
+            <small :class="priceClass(realtimeQuote.changeAmount)">
+              {{ formatSigned(realtimeQuote.changeAmount) }}　{{ formatRatioPercent(realtimeQuote.changePct) }}
+            </small>
           </div>
-          <div class="intraday-chart-title">
-            <div><LineChartOutlined /><strong>盘中日K走势</strong></div>
-            <span>最近59个已收盘交易日作为走势参考，橙色标记为今日盘中K线</span>
+          <div class="quote-metrics">
+            <div><span>今开</span><strong>{{ formatChartPrice(realtimeQuote.openPrice) }}</strong></div>
+            <div><span>最高</span><strong>{{ formatChartPrice(realtimeQuote.highPrice) }}</strong></div>
+            <div><span>最低</span><strong>{{ formatChartPrice(realtimeQuote.lowPrice) }}</strong></div>
+            <div><span>换手率</span><strong>{{ formatPercentPoint(realtimeQuote.turnoverRate) }}</strong></div>
+            <div><span>成交量</span><strong>{{ formatLots(realtimeQuote.volume) }}</strong></div>
+            <div><span>成交额</span><strong>{{ formatAmount(realtimeQuote.amount) }}</strong></div>
+            <div><span>总市值</span><strong>{{ formatAmount(realtimeQuote.totalMarketValue) }}</strong></div>
+            <div><span>流通市值</span><strong>{{ formatAmount(realtimeQuote.floatMarketValue) }}</strong></div>
+            <div><span>市盈率 TTM</span><strong>{{ formatNumber(realtimeQuote.peTtm) }}</strong></div>
           </div>
-          <div ref="intradayChartRef" class="kline-chart intraday-chart"></div>
-        </template>
+        </div>
+
+        <div v-show="minuteBars.length" ref="minuteChartRef" class="kline-chart minute-chart"></div>
         <a-empty
-          v-else-if="!intradayLoading"
+          v-if="!intradayLoading && !minuteBars.length"
           class="chart-empty"
-          :description="security?.securityType === 'STOCK' ? '暂无盘中日K缓存，请点击右上角刷新' : '当前仅股票支持知兔盘中日K'"
+          description="暂无当天分钟K，请确认AKShare服务已启动"
         />
       </a-spin>
     </div>
@@ -86,15 +96,28 @@
 <script setup>
   import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
   import { message } from 'ant-design-vue';
-  import { CloudDownloadOutlined, LineChartOutlined, SyncOutlined } from '@ant-design/icons-vue';
+  import { CloudDownloadOutlined, SyncOutlined } from '@ant-design/icons-vue';
   import * as echarts from 'echarts';
   import { quantApi } from '/@/api/business/quant/quant-api';
   import { smartSentry } from '/@/lib/smart-sentry';
 
   const viewOptions = [
     { label: '历史日K', value: 'history' },
-    { label: '盘中日K', value: 'intraday' },
+
+    { label: '分时K线', value: 'minute' },
   ];
+  const minutePeriodOptions = [
+    { label: '1分', value: '1' },
+    { label: '5分', value: '5' },
+    { label: '15分', value: '15' },
+    { label: '30分', value: '30' },
+    { label: '60分', value: '60' },
+  ];
+  const minuteChartTypeOptions = [
+    { label: 'K线', value: 'candlestick' },
+    { label: '折线', value: 'line' },
+  ];
+
   const adjustOptions = [
     { label: '比例前复权', value: 'forward' },
     { label: '差值前复权', value: 'forward_additive' },
@@ -102,20 +125,28 @@
   ];
   const visible = ref(false);
   const security = ref();
-  const viewMode = ref('history');
+  const viewMode = ref('minute');
   const adjustType = ref('forward');
   const dataList = ref([]);
-  const intradayHistory = ref([]);
-  const intradayDailyK = ref();
+
+  const realtimeQuote = ref();
+  const minuteBars = ref([]);
+  const minutePeriod = ref('1');
+  const minuteChartType = ref('line');
+  const marketStatus = ref('NO_DATA');
+
   const intradayFetchedAt = ref();
   const loading = ref(false);
   const intradayLoading = ref(false);
   const syncing = ref(false);
   const intradayRefreshing = ref(false);
   const historyChartRef = ref();
-  const intradayChartRef = ref();
+
+  const minuteChartRef = ref();
   let historyChart;
-  let intradayChart;
+
+  let minuteChart;
+  let realtimeTimer;
 
   const latestHistory = computed(() => dataList.value[dataList.value.length - 1]);
   const historyRange = computed(() => dataList.value.length
@@ -136,33 +167,43 @@
     };
     return statusMap[status] || { label: '日期正常', color: 'blue', stale: false };
   });
-  const intradayChange = computed(() => {
-    const close = Number(intradayDailyK.value?.closePrice);
-    const previous = Number(intradayDailyK.value?.prevClose);
-    return Number.isFinite(close) && Number.isFinite(previous) ? close - previous : undefined;
+  const marketStatusMeta = computed(() => {
+    const values = {
+      PRE_OPEN: { label: '等待开盘', color: 'blue' },
+      TRADING: { label: '交易中', color: 'red' },
+      BREAK: { label: '午间休市', color: 'orange' },
+      CLOSED: { label: '已收盘', color: 'green' },
+      NO_DATA: { label: '暂无数据', color: 'default' },
+    };
+    return values[marketStatus.value] || values.NO_DATA;
   });
-  const intradayChangePct = computed(() => {
-    const previous = Number(intradayDailyK.value?.prevClose);
-    return Number.isFinite(intradayChange.value) && previous ? intradayChange.value / previous * 100 : undefined;
-  });
-  const intradayRows = computed(() => buildIntradayRows(intradayHistory.value, intradayDailyK.value));
+
 
   function show(row) {
     security.value = row;
-    viewMode.value = 'history';
+    viewMode.value = 'minute';
     adjustType.value = 'forward';
     dataList.value = [];
-    intradayHistory.value = [];
-    intradayDailyK.value = undefined;
+
+    realtimeQuote.value = undefined;
+    minuteBars.value = [];
+    minutePeriod.value = '1';
+    minuteChartType.value = 'line';
+    marketStatus.value = 'NO_DATA';
+
     intradayFetchedAt.value = undefined;
     visible.value = true;
+    startRealtimeTimer();
     nextTick(loadAllData);
   }
 
-  function close() { visible.value = false; }
+  function close() {
+    visible.value = false;
+    stopRealtimeTimer();
+  }
 
   async function loadAllData() {
-    await Promise.all([loadHistoricalData(), loadIntradayData()]);
+    await Promise.all([loadHistoricalData(), loadRealtimeData(false)]);
   }
 
   async function loadHistoricalData() {
@@ -180,19 +221,22 @@
     }
   }
 
-  async function loadIntradayData() {
-    if (security.value?.securityType !== 'STOCK') return;
+  async function loadRealtimeData(forceRefresh = false, notify = false) {
+    if (!security.value?.securityId || !['STOCK', 'ETF'].includes(security.value.securityType)) return;
     intradayLoading.value = true;
     try {
-      const [historyResult, zhituResult] = await Promise.all([
-        quantApi.getKlines({ securityId: security.value.securityId, count: 60, adjustType: 'forward' }),
-        quantApi.getZhituStockData(security.value.securityId),
-      ]);
-      intradayHistory.value = sortRows(historyResult.data || []);
-      intradayDailyK.value = zhituResult.data?.intradayDailyK;
-      intradayFetchedAt.value = zhituResult.data?.intradayDailyKFetchedAt;
+      const result = await quantApi.getRealtimeSnapshot(security.value.securityId, minutePeriod.value, forceRefresh);
+      const snapshot = result.data || {};
+
+      realtimeQuote.value = snapshot.quote;
+      minuteBars.value = snapshot.minuteBars || [];
+      marketStatus.value = snapshot.marketStatus || 'NO_DATA';
+
+      intradayFetchedAt.value = snapshot.fetchedAt;
       await nextTick();
-      if (viewMode.value === 'intraday') renderIntradayChart();
+
+      if (viewMode.value === 'minute') renderMinuteChart();
+      if (notify) message.success('AKShare实时行情已刷新');
     } catch (error) {
       smartSentry.captureError(error);
     } finally {
@@ -207,7 +251,7 @@
       const text = result.msg || '历史日K同步完成';
       if (text.includes('明显滞后') || text.includes('注意')) message.warning(text, 6);
       else message.success(text);
-      await Promise.all([loadHistoricalData(), loadIntradayHistory()]);
+      await loadHistoricalData();
     } catch (error) {
       smartSentry.captureError(error);
     } finally {
@@ -215,61 +259,30 @@
     }
   }
 
-  async function loadIntradayHistory() {
-    if (security.value?.securityType !== 'STOCK') return;
-    try {
-      const result = await quantApi.getKlines({ securityId: security.value.securityId, count: 60, adjustType: 'forward' });
-      intradayHistory.value = sortRows(result.data || []);
-    } catch (error) {
-      smartSentry.captureError(error);
-    }
-  }
-
-  async function refreshIntradayDailyK() {
+  async function refreshRealtimeData() {
     intradayRefreshing.value = true;
     try {
-      const result = await quantApi.refreshZhituIntradayDailyK(security.value.securityId);
-      intradayDailyK.value = result.data?.intradayDailyK;
-      intradayFetchedAt.value = result.data?.intradayDailyKFetchedAt;
-      message.success('盘中日K已刷新，本次使用1次知兔额度');
-      await nextTick();
-      renderIntradayChart();
-    } catch (error) {
-      smartSentry.captureError(error);
+      await loadRealtimeData(true, true);
     } finally {
       intradayRefreshing.value = false;
     }
   }
 
+  async function changeMinutePeriod() {
+    await loadRealtimeData(false);
+  }
+
+
   async function changeView() {
     await nextTick();
     window.requestAnimationFrame(() => {
       if (viewMode.value === 'history') renderHistoryChart();
-      else renderIntradayChart();
+      else renderMinuteChart();
     });
   }
 
   function sortRows(rows) {
     return [...rows].sort((left, right) => `${left.tradeDate}`.localeCompare(`${right.tradeDate}`));
-  }
-
-  function buildIntradayRows(history, intraday) {
-    if (!intraday?.tradeDate || !intraday?.openPrice || !intraday?.highPrice || !intraday?.lowPrice || !intraday?.closePrice) return [];
-    const rows = sortRows(history).slice(-59).map((item) => ({ ...item }));
-    const current = { ...intraday, intraday: true };
-    if (rows[rows.length - 1]?.tradeDate === current.tradeDate) rows[rows.length - 1] = current;
-    else rows.push(current);
-    const index = rows.length - 1;
-    rows[index].ma26 = averageClose(rows, index, 26);
-    rows[index].ma60 = averageClose(rows, index, 60);
-    return rows;
-  }
-
-  function averageClose(rows, index, period) {
-    if (index < period - 1) return null;
-    const values = rows.slice(index - period + 1, index + 1).map((item) => Number(item.closePrice));
-    if (values.some((value) => !Number.isFinite(value))) return null;
-    return Number((values.reduce((sum, value) => sum + value, 0) / period).toFixed(6));
   }
 
   function renderHistoryChart() {
@@ -281,15 +294,123 @@
     renderCandlestickChart(historyChart, dataList.value, false);
   }
 
-  function renderIntradayChart() {
-    if (!intradayChartRef.value || !intradayRows.value.length) return;
-    if (!intradayChart || intradayChart.getDom() !== intradayChartRef.value) {
-      intradayChart?.dispose();
-      intradayChart = echarts.init(intradayChartRef.value);
+  function renderMinuteChart() {
+    if (!minuteChartRef.value || !minuteBars.value.length) return;
+    if (!minuteChart || minuteChart.getDom() !== minuteChartRef.value) {
+      minuteChart?.dispose();
+      minuteChart = echarts.init(minuteChartRef.value);
     }
-    renderCandlestickChart(intradayChart, intradayRows.value, true);
+    const metricRows = addMinuteLineMetrics(minuteBars.value, realtimeQuote.value?.prevClose);
+    const rows = metricRows;
+    const labels = formatMinuteAxisLabels(rows);
+    const labelInterval = createMinuteLabelInterval(labels);
+    const candles = rows.map((item) => [item.openPrice, item.closePrice, item.lowPrice, item.highPrice]);
+    const lineMode = minuteChartType.value === 'line';
+    const priceName = lineMode ? '价格' : minutePeriod.value + '分钟K';
+    const priceSeries = lineMode
+      ? {
+        name: priceName,
+        type: 'line',
+        data: rows.map((item) => item.closePrice),
+        showSymbol: false,
+        connectNulls: false,
+        lineStyle: { width: 1.8, color: '#1677ff' },
+        itemStyle: { color: '#1677ff' },
+      }
+      : {
+        name: priceName,
+        type: 'candlestick',
+        data: candles,
+        itemStyle: { color: '#cf1322', color0: '#07885a', borderColor: '#cf1322', borderColor0: '#07885a' },
+      };
+    const averageSeries = {
+      name: '均价',
+      type: 'line',
+      data: rows.map((item) => item.averagePrice),
+      showSymbol: false,
+      connectNulls: false,
+      lineStyle: { width: 1.5, color: '#d48806' },
+      itemStyle: { color: '#d48806' },
+    };
+    const legendData = lineMode ? ['价格', '均价', '成交量'] : [priceName, '成交量'];
+    const start = lineMode ? 0 : rows.length > 120 ? Math.max(0, (rows.length - 120) / rows.length * 100) : 0;
+    minuteChart.setOption({
+      animation: false,
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'cross' },
+        formatter: (params) => formatMinuteTooltip(params, rows),
+      },
+      legend: { data: legendData, top: 5 },
+      grid: [
+        { left: 62, right: 28, top: 48, height: '62%' },
+        { left: 62, right: 28, top: '76%', height: '11%' },
+      ],
+      xAxis: [
+        { type: 'category', data: labels, boundaryGap: true, axisLabel: { hideOverlap: true, interval: labelInterval, color: (value) => value === '11:30/13:00' ? '#d48806' : '#666' } },
+        { type: 'category', gridIndex: 1, data: labels, boundaryGap: true, axisLabel: { show: false }, axisTick: { show: false } },
+      ],
+      yAxis: [
+        { scale: true, splitLine: { lineStyle: { color: '#edf0f3' } } },
+        { scale: true, gridIndex: 1, splitNumber: 2, axisLabel: { formatter: formatCompact }, splitLine: { show: false } },
+      ],
+      dataZoom: [
+        { type: 'inside', xAxisIndex: [0, 1], start, end: 100 },
+        { type: 'slider', xAxisIndex: [0, 1], bottom: 5, height: 18, start, end: 100 },
+      ],
+      series: [
+        priceSeries,
+        ...(lineMode ? [averageSeries] : []),
+        {
+          name: '成交量',
+          type: 'bar',
+          xAxisIndex: 1,
+          yAxisIndex: 1,
+          data: rows.map((item) => item.volume),
+          itemStyle: { color: (params) => Number(rows[params.dataIndex]?.closePrice) >= Number(rows[params.dataIndex]?.openPrice) ? '#e59b9f' : '#78b7a4' },
+        },
+      ],
+    }, true);
+    minuteChart.resize();
   }
 
+  function addMinuteLineMetrics(rows, previousCloseValue) {
+    const previousClose = Number(previousCloseValue);
+    let cumulativeVolume = 0;
+    let cumulativeAmount = 0;
+    return rows.map((row) => {
+      const volume = Number(row.volume);
+      const amount = Number(row.amount);
+      if (Number.isFinite(volume) && volume > 0) cumulativeVolume += volume;
+      if (Number.isFinite(amount) && amount > 0) cumulativeAmount += amount;
+      const closePrice = Number(row.closePrice);
+      const changeAmount = Number.isFinite(closePrice) && Number.isFinite(previousClose)
+        ? closePrice - previousClose : undefined;
+      return {
+        ...row,
+        averagePrice: cumulativeVolume > 0 ? cumulativeAmount / cumulativeVolume : undefined,
+        changeAmount,
+        changePct: Number.isFinite(changeAmount) && previousClose ? changeAmount / previousClose * 100 : undefined,
+      };
+    });
+  }
+
+  function formatMinuteAxisLabels(rows) {
+    let previousTime = '';
+    return rows.map((row, index) => {
+      const currentTime = String(row.time || '').slice(11, 16);
+      let label = currentTime;
+      if (index === 0 && currentTime <= '09:35') label = '09:30';
+      if (previousTime && previousTime <= '11:30' && currentTime >= '13:00') label = '11:30/13:00';
+      if (index === rows.length - 1 && currentTime >= '14:55') label = '15:00';
+      previousTime = currentTime;
+      return label;
+    });
+  }
+
+  function createMinuteLabelInterval(labels) {
+    return (index, value) => index === 0 || index === labels.length - 1 || value === '11:30/13:00';
+  }
   function renderCandlestickChart(chart, rows, intradayMode) {
     const dates = rows.map((item) => item.tradeDate);
     const candles = rows.map((item) => {
@@ -304,7 +425,7 @@
       animation: false,
       tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, formatter: (params) => formatKlineTooltip(params, rows) },
       axisPointer: { link: [{ xAxisIndex: 'all' }] },
-      legend: { data: ['日K', 'MA26', 'MA60', '成交量'], top: 5 },
+      legend: { data: intradayMode ? ['当日盘中K', '成交量'] : ['日K', 'MA26', 'MA60', '成交量'], top: 5 },
       grid: [
         { left: 62, right: 28, top: 48, height: '62%' },
         { left: 62, right: 28, top: '76%', height: '11%' },
@@ -322,12 +443,15 @@
         : [{ type: 'inside', xAxisIndex: [0, 1], start, end: 100 }, { type: 'slider', xAxisIndex: [0, 1], bottom: 5, height: 18, start, end: 100 }],
       series: [
         {
-          name: '日K', type: 'candlestick', data: candles,
+          name: intradayMode ? '当日盘中K' : '日K', type: 'candlestick', data: candles,
+          barMaxWidth: intradayMode ? 44 : undefined,
           itemStyle: { color: '#cf1322', color0: '#07885a', borderColor: '#cf1322', borderColor0: '#07885a' },
           markPoint: intradayMode ? { symbol: 'pin', symbolSize: 42, itemStyle: { color: '#d46b08' }, data: [{ coord: [dates.length - 1, rows[rows.length - 1].highPrice], value: '盘中' }] } : undefined,
         },
-        { name: 'MA26', type: 'line', data: rows.map((item) => item.ma26), showSymbol: false, lineStyle: { width: 1.4, color: '#1677ff' } },
-        { name: 'MA60', type: 'line', data: rows.map((item) => item.ma60), showSymbol: false, lineStyle: { width: 1.4, color: '#d48806' } },
+        ...(intradayMode ? [] : [
+          { name: 'MA26', type: 'line', data: rows.map((item) => item.ma26), showSymbol: false, lineStyle: { width: 1.4, color: '#1677ff' } },
+          { name: 'MA60', type: 'line', data: rows.map((item) => item.ma60), showSymbol: false, lineStyle: { width: 1.4, color: '#d48806' } },
+        ]),
         {
           name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: rows.map((item) => item.volume),
           itemStyle: { color: (params) => Number(rows[params.dataIndex]?.closePrice) >= Number(rows[params.dataIndex]?.openPrice) ? '#e59b9f' : '#78b7a4' },
@@ -350,16 +474,49 @@
       `<div class="kline-tooltip-row"><span>最高</span><strong>${formatChartPrice(row.highPrice)}</strong></div>`,
       `<div class="kline-tooltip-row"><span>成交量</span><strong>${formatVolume(row.volume)}</strong></div>`,
       `<div class="kline-tooltip-row"><span>成交额</span><strong>${formatAmount(row.amount)}</strong></div>`,
-      `<div class="kline-tooltip-row"><span>MA26</span><strong>${formatChartPrice(row.ma26)}</strong></div>`,
-      `<div class="kline-tooltip-row"><span>MA60</span><strong>${formatChartPrice(row.ma60)}</strong></div>`,
+      ...(row.intraday ? [] : [
+        `<div class="kline-tooltip-row"><span>MA26</span><strong>${formatChartPrice(row.ma26)}</strong></div>`,
+        `<div class="kline-tooltip-row"><span>MA60</span><strong>${formatChartPrice(row.ma60)}</strong></div>`,
+      ]),
     ].join('');
   }
 
+  function formatMinuteTooltip(params, rows) {
+    const first = Array.isArray(params) ? params[0] : params;
+    const row = rows[first?.dataIndex];
+    if (!row) return '';
+
+    const title = '<div class="kline-tooltip-title"><strong>' + (row.time?.replace('T', ' ') || '--') +
+      '</strong><span class="kline-tooltip-status">' + minutePeriod.value + '分钟' +
+      (minuteChartType.value === 'line' ? '折线' : 'K') + '</span></div>';
+    if (minuteChartType.value === 'line') {
+      return [
+        title,
+        '<div class="kline-tooltip-row"><span>价格</span><strong>' + formatChartPrice(row.closePrice) + '</strong></div>',
+        '<div class="kline-tooltip-row"><span>均价</span><strong>' + formatChartPrice(row.averagePrice) + '</strong></div>',
+        '<div class="kline-tooltip-row"><span>涨跌额</span><strong style="color:' + tooltipPriceColor(row.changeAmount) + '">' + formatSigned(row.changeAmount) + '</strong></div>',
+        '<div class="kline-tooltip-row"><span>涨跌幅</span><strong style="color:' + tooltipPriceColor(row.changeAmount) + '">' + formatPercent(row.changePct) + '</strong></div>',
+        '<div class="kline-tooltip-row"><span>成交量</span><strong>' + formatLots(row.volume) + '</strong></div>',
+      ].join('');
+    }
+    return [
+      title,
+      '<div class="kline-tooltip-row"><span>开盘</span><strong>' + formatChartPrice(row.openPrice) + '</strong></div>',
+      '<div class="kline-tooltip-row"><span>价格</span><strong>' + formatChartPrice(row.closePrice) + '</strong></div>',
+      '<div class="kline-tooltip-row"><span>最低</span><strong>' + formatChartPrice(row.lowPrice) + '</strong></div>',
+      '<div class="kline-tooltip-row"><span>最高</span><strong>' + formatChartPrice(row.highPrice) + '</strong></div>',
+      '<div class="kline-tooltip-row"><span>成交量</span><strong>' + formatVolume(row.volume) + '</strong></div>',
+      '<div class="kline-tooltip-row"><span>成交额</span><strong>' + formatAmount(row.amount) + '</strong></div>',
+    ].join('');
+  }
   function formatChartPrice(value) {
     if (value == null || !Number.isFinite(Number(value))) return '--';
     return Number(value).toFixed(Number(value) < 10 ? 3 : 2);
   }
   function formatSigned(value) { return value == null || !Number.isFinite(Number(value)) ? '--' : `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}`; }
+  function formatRatioPercent(value) { return value == null || !Number.isFinite(Number(value)) ? '--' : `${Number(value) > 0 ? '+' : ''}${(Number(value) * 100).toFixed(2)}%`; }
+  function formatPercentPoint(value) { return value == null || !Number.isFinite(Number(value)) ? '--' : `${Number(value).toFixed(2)}%`; }
+  function formatNumber(value) { return value == null || !Number.isFinite(Number(value)) ? '--' : Number(value).toFixed(2); }
   function formatPercent(value) { return value == null || !Number.isFinite(Number(value)) ? '--' : `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%`; }
   function formatCompact(value) {
     const number = Number(value);
@@ -371,19 +528,48 @@
     if (!Number.isFinite(number)) return '--';
     return Math.abs(number) >= 1e8 ? `${(number / 1e8).toFixed(2)}亿股` : `${(number / 1e4).toFixed(2)}万股`;
   }
+  function formatLots(value) {
+    const number = Number(value);
+    if (value == null || value === '' || !Number.isFinite(number)) return '--';
+    return (number / 100).toLocaleString('zh-CN', { maximumFractionDigits: 2 }) + '手';
+  }
   function formatAmount(value) {
     const number = Number(value);
-    if (!Number.isFinite(number)) return '--';
+    if (value == null || value === '' || !Number.isFinite(number)) return '--';
     return Math.abs(number) >= 1e8 ? `${(number / 1e8).toFixed(2)}亿元` : `${(number / 1e4).toFixed(2)}万元`;
   }
   function priceClass(value) { return Number(value) > 0 ? 'price-up' : Number(value) < 0 ? 'price-down' : ''; }
-  function resizeCharts() { historyChart?.resize(); intradayChart?.resize(); }
+  function tooltipPriceColor(value) { return Number(value) > 0 ? '#cf1322' : Number(value) < 0 ? '#07885a' : '#333940'; }
+  function isRealtimeWindow() {
+    const now = new Date();
+    const day = now.getDay();
+    const hhmm = now.getHours() * 100 + now.getMinutes();
+    return day >= 1 && day <= 5 && ((hhmm >= 930 && hhmm <= 1130) || (hhmm >= 1300 && hhmm <= 1500));
+  }
+
+  function startRealtimeTimer() {
+    stopRealtimeTimer();
+    realtimeTimer = window.setInterval(() => {
+      if (!visible.value || document.hidden || viewMode.value === 'history' || !isRealtimeWindow()) return;
+      loadRealtimeData(false);
+    }, 10000);
+  }
+
+  function stopRealtimeTimer() {
+    if (realtimeTimer) window.clearInterval(realtimeTimer);
+    realtimeTimer = undefined;
+  }
+
+
+  function resizeCharts() { historyChart?.resize(); minuteChart?.resize(); }
 
   onMounted(() => window.addEventListener('resize', resizeCharts));
   onBeforeUnmount(() => {
+    stopRealtimeTimer();
     window.removeEventListener('resize', resizeCharts);
     historyChart?.dispose();
-    intradayChart?.dispose();
+
+    minuteChart?.dispose();
   });
   defineExpose({ show });
 </script>
@@ -410,6 +596,21 @@
   .intraday-headline > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .intraday-headline :deep(.ant-tag) { margin-inline-end: 0; }
   .intraday-headline strong { color: #332e28; font-size: 14px; }
+  .minute-headline { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 58px; padding: 10px 14px; border-left: 3px solid #07885a; margin: 14px 0 12px; background: #f6ffed; color: #59656e; font-size: 12px; }
+  .minute-headline > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .minute-headline :deep(.ant-tag) { margin-inline-end: 0; }
+  .minute-headline strong { color: #172b3a; font-size: 14px; }
+  .realtime-quote-panel { display: grid; grid-template-columns: 180px minmax(0, 1fr); overflow: hidden; border: 1px solid #e3e8eb; border-radius: 6px; margin-bottom: 12px; background: #fff; }
+  .quote-primary { display: flex; flex-direction: column; justify-content: center; min-height: 132px; padding: 18px 22px; border-right: 1px solid #e9edf0; background: #fafbfc; }
+  .quote-primary > span { color: #7a8089; font-size: 12px; }
+  .quote-primary > strong { margin-top: 4px; color: #25313c; font-size: 30px; line-height: 1.2; }
+  .quote-primary > small { margin-top: 5px; color: #69737d; font-size: 12px; }
+  .quote-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .quote-metrics > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 44px; padding: 8px 14px; border-right: 1px solid #edf0f3; border-bottom: 1px solid #edf0f3; }
+  .quote-metrics > div:nth-child(3n) { border-right: 0; }
+  .quote-metrics > div:nth-last-child(-n + 3) { border-bottom: 0; }
+  .quote-metrics span { color: #7a8089; font-size: 12px; white-space: nowrap; }
+  .quote-metrics strong { overflow: hidden; color: #25313c; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
   .intraday-summary { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); border: 1px solid #e3e8eb; border-radius: 6px; }
   .intraday-summary > div { display: flex; flex-direction: column; justify-content: center; min-height: 76px; padding: 11px 14px; border-right: 1px solid #edf0f3; }
   .intraday-summary > div:last-child { border-right: 0; }
@@ -422,6 +623,7 @@
   .intraday-chart-title > div strong { color: #172b3a; }
   .intraday-chart-title > span { color: #87919b; font-size: 12px; }
   .intraday-chart { height: 540px; }
+  .minute-chart { height: 540px; }
   :global(.kline-tooltip-title) { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-bottom: 6px; border-bottom: 1px solid #edf0f3; margin-bottom: 5px; }
   :global(.kline-tooltip-status) { color: #d46b08; font-size: 12px; font-weight: 400; }
   :global(.kline-tooltip-row) { display: flex; justify-content: space-between; gap: 24px; min-width: 166px; line-height: 22px; }
@@ -432,6 +634,8 @@
     .history-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .history-summary > div:nth-child(2) { border-right: 0; }
     .history-summary > div:nth-child(-n + 2) { border-bottom: 1px solid #edf0f3; }
+    .realtime-quote-panel { grid-template-columns: 1fr; }
+    .quote-primary { min-height: auto; border-right: 0; border-bottom: 1px solid #e9edf0; }
     .intraday-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .intraday-summary > div { border-bottom: 1px solid #edf0f3; }
     .intraday-summary > div:nth-child(2n) { border-right: 0; }

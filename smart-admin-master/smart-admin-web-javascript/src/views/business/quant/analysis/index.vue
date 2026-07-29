@@ -1,5 +1,17 @@
 <template>
   <div class="analysis-page">
+    <section class="analysis-hero">
+      <div>
+        <span class="hero-kicker">A股行情雷达</span>
+        <h1>{{ keyword === '全市场' ? '市场热度与大事件分析' : `${keyword}行情分析` }}</h1>
+        <p>聚合指数、板块涨跌、主力资金、代表标的和公开资讯，辅助判断当前题材是否值得继续跟踪。</p>
+      </div>
+      <div class="hero-metrics">
+        <span>行情日 <strong>{{ analysis.tradeDate || tradeDate }}</strong></span>
+        <span>板块 <strong>{{ sectorTypeName }}</strong></span>
+        <span>数据 <strong>{{ analysis.realtimeFlag ? '实时快照' : '历史日线' }}</strong></span>
+      </div>
+    </section>
     <a-form class="smart-query-form analysis-query" layout="inline">
       <a-form-item label="交易日期">
         <a-date-picker v-model:value="tradeDate" value-format="YYYY-MM-DD" :disabled-date="disabledFutureDate" />
@@ -37,6 +49,8 @@
     <MajorIndexMarket />
 
     <FundFlowPanel @select-sector="drillDownSector" />
+
+    <EtfCapitalPanel />
 
     <section class="market-summary">
       <div class="summary-item">
@@ -198,6 +212,7 @@
   import { smartSentry } from '/@/lib/smart-sentry';
   import MajorIndexMarket from './components/major-index-market.vue';
   import FundFlowPanel from './components/fund-flow-panel.vue';
+  import EtfCapitalPanel from './components/etf-capital-panel.vue';
 
   const themeNames = ['科技芯片', '人工智能', '新能源', '医药生物', '金融', '军工', '消费'];
   const sectorTypeOptions = [
@@ -355,20 +370,59 @@
 </script>
 
 <style scoped lang="less">
-  .analysis-page { min-width: 0; padding: 14px 18px 24px; background: #fff; }
+  .analysis-page { min-width: 0; padding: 18px; background: #fff5f5; color: #182536; }
   .analysis-anchor { position: relative; top: -8px; }
-  .analysis-query { display: flex; flex-wrap: wrap; margin-bottom: 12px; }
+  .analysis-hero {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    min-height: 126px;
+    border: 1px solid rgba(207, 19, 34, 0.16);
+    border-radius: 8px;
+    margin-bottom: 14px;
+    padding: 24px 28px;
+    background: linear-gradient(135deg, rgba(207, 19, 34, 0.97), rgba(130, 24, 26, 0.94));
+    box-shadow: 0 12px 28px rgba(145, 32, 38, 0.18);
+    color: #fff;
+  }
+  .hero-kicker { color: rgba(255, 255, 255, 0.74); font-size: 12px; letter-spacing: 1px; }
+  .analysis-hero h1 { margin: 4px 0 8px; color: #fff; font-size: 26px; font-weight: 650; line-height: 1.2; }
+  .analysis-hero p { max-width: 680px; margin: 0; color: rgba(255, 255, 255, 0.78); font-size: 13px; line-height: 1.7; }
+  .hero-metrics { display: grid; grid-template-columns: repeat(3, minmax(88px, 1fr)); gap: 10px; min-width: 360px; }
+  .hero-metrics span {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 8px;
+    padding: 11px 13px;
+    background: rgba(255, 255, 255, 0.09);
+    color: rgba(255, 255, 255, 0.68);
+    font-size: 12px;
+  }
+  .hero-metrics strong { color: #fff; font-size: 14px; font-weight: 650; }
+  .analysis-query {
+    display: flex;
+    flex-wrap: wrap;
+    border: 1px solid #e4eaf1;
+    border-radius: 8px;
+    margin-bottom: 12px;
+    padding: 14px 16px 4px;
+    background: #fff;
+    box-shadow: 0 6px 18px rgba(21, 35, 52, 0.05);
+  }
   .ml8 { margin-left: 8px; }
   .data-note, .warning-note { margin-bottom: 10px; }
-  .market-summary { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)) minmax(220px, 1.4fr); align-items: stretch; border: 1px solid #e7ebef; border-radius: 6px; margin-bottom: 18px; }
+  .market-summary { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)) minmax(220px, 1.4fr); align-items: stretch; overflow: hidden; border: 1px solid #e4eaf1; border-radius: 8px; margin-bottom: 18px; background: #fff; box-shadow: 0 8px 22px rgba(21, 35, 52, 0.06); }
   .summary-item { display: flex; flex-direction: column; justify-content: center; min-height: 76px; padding: 12px 18px; border-right: 1px solid #edf0f3; }
   .summary-label { color: #7a8089; font-size: 12px; }
   .summary-item strong { margin-top: 5px; color: #172b3a; font-size: 22px; line-height: 1; }
   .summary-item strong small { color: #87919b; font-size: 12px; font-weight: 400; }
   .summary-source { display: flex; flex-direction: column; justify-content: center; gap: 5px; padding: 12px 18px; color: #68727d; font-size: 12px; }
   .analysis-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(340px, 0.85fr); gap: 20px; }
-  .analysis-section { min-width: 0; margin-bottom: 22px; }
-  .section-header { display: flex; align-items: center; justify-content: space-between; min-height: 38px; border-bottom: 1px solid #e7ebef; margin-bottom: 10px; }
+  .analysis-section { min-width: 0; border: 1px solid #e4eaf1; border-radius: 8px; margin-bottom: 22px; padding: 14px; background: #fff; box-shadow: 0 8px 22px rgba(21, 35, 52, 0.05); }
+  .section-header { display: flex; align-items: center; justify-content: space-between; min-height: 38px; border-bottom: 1px solid #eef2f6; margin-bottom: 12px; }
   .section-header > div { display: flex; align-items: center; gap: 7px; color: #0f766e; }
   .section-header h2 { margin: 0; color: #172b3a; font-size: 16px; font-weight: 600; letter-spacing: 0; }
   .section-header > span { color: #87919b; font-size: 12px; }
@@ -383,7 +437,8 @@
   .text-link { min-width: 0; overflow: hidden; border: 0; padding: 0; background: transparent; color: #172b3a; font: inherit; font-weight: 600; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
   .text-link:hover { color: #0f766e; text-decoration: underline; text-underline-offset: 3px; }
   .event-list { max-height: 470px; overflow-y: auto; padding-right: 4px; }
-  .event-item { padding: 2px 0 13px; border-bottom: 1px solid #edf0f3; margin-bottom: 12px; }
+  .event-item { border: 1px solid #edf1f5; border-radius: 8px; margin-bottom: 10px; padding: 12px; background: #fbfcfe; transition: border-color 0.2s, box-shadow 0.2s, transform 0.2s; }
+  .event-item:hover { border-color: rgba(15, 118, 110, 0.22); box-shadow: 0 8px 18px rgba(21, 35, 52, 0.06); transform: translateY(-1px); }
   .event-item:last-child { border-bottom: 0; }
   .event-item > a, .event-title { color: #172b3a; font-size: 14px; font-weight: 600; line-height: 1.5; }
   .event-item > a:hover { color: #0f766e; }
@@ -400,11 +455,13 @@
   .price-up { color: #cf1322 !important; font-weight: 600; }
   .price-down { color: #07885a !important; font-weight: 600; }
   .hot-sector-list { display: grid; grid-template-columns: repeat(4, minmax(180px, 1fr)); gap: 8px 14px; }
-  .hot-sector-item { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto auto; align-items: center; gap: 7px; min-height: 38px; border-bottom: 1px solid #edf0f3; }
+  .hot-sector-item { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto auto; align-items: center; gap: 7px; min-height: 44px; border: 1px solid #edf1f5; border-radius: 8px; padding: 0 10px; background: #fbfcfe; }
   .rank { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; background: #eff5f4; color: #0f766e; font-size: 12px; }
   .hot-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .risk-note { border-top: 1px solid #e7ebef; padding-top: 12px; color: #8a6262; font-size: 12px; line-height: 1.6; }
   @media (max-width: 1100px) {
+    .analysis-hero { align-items: flex-start; flex-direction: column; }
+    .hero-metrics { width: 100%; min-width: 0; }
     .market-summary { grid-template-columns: repeat(2, 1fr); }
     .summary-source { grid-column: 1 / -1; }
     .analysis-grid { grid-template-columns: 1fr; }
@@ -412,6 +469,9 @@
   }
   @media (max-width: 680px) {
     .analysis-page { padding: 10px; }
+    .analysis-hero { padding: 18px; }
+    .analysis-hero h1 { font-size: 22px; }
+    .hero-metrics { grid-template-columns: 1fr; }
     .market-summary, .hot-sector-list { grid-template-columns: 1fr; }
     .summary-item { border-right: 0; border-bottom: 1px solid #edf0f3; }
     .section-filter, .event-filter { align-items: stretch; flex-direction: column; }
