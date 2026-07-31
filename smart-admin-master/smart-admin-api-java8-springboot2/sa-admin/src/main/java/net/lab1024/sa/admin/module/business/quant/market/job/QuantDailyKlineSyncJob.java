@@ -2,7 +2,7 @@ package net.lab1024.sa.admin.module.business.quant.market.job;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.extern.slf4j.Slf4j;
-import net.lab1024.sa.admin.module.business.quant.market.config.TickFlowConfig;
+import net.lab1024.sa.admin.module.business.quant.market.client.QuantSecurityDataClient;
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDataQualityDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantKlineSyncDetailDao;
@@ -40,7 +40,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
     @Resource private QuantDataQualityDao quantDataQualityDao;
     @Resource private QuantKlineSyncTaskDao taskDao;
     @Resource private QuantKlineSyncDetailDao detailDao;
-    @Resource private TickFlowConfig tickFlowConfig;
+    @Resource private QuantSecurityDataClient quantSecurityDataClient;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private volatile boolean running;
@@ -148,17 +148,16 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                 ? all.stream().filter(item -> incompleteIds.contains(item.getSecurityId())).collect(Collectors.toList()) : all;
         task.setTotalCount(securities.size());
         task.setSkippedCount(all.size() - securities.size());
-        task.setMessage(taskLabel(task.getTaskType()) + "进行中（目标每只" + count + "根）");
+        task.setMessage(taskLabel(task.getTaskType()) + "进行中（AKShare优先，目标每只" + count + "根）");
         taskDao.updateById(task);
 
-        long interval = Math.max(1000L, 60_000L /
-                Math.max(1, tickFlowConfig.getRealtime().getMaxRequestsPerMinute()) + 200L);
         boolean interrupted = false;
         try {
             for (QuantSecurityEntity security : securities) {
                 task.setCurrentSecurity(security.getSecurityName() + " " + security.getSymbol());
                 taskDao.updateById(task);
                 QuantKlineSyncDetailEntity detail = newDetail(task, security);
+                String dataSource = null;
                 try {
                     KlineQueryForm form = new KlineQueryForm();
                     form.setSecurityId(security.getSecurityId());
@@ -168,6 +167,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                     detail.setReturnCount(result.getReturnCount());
                     detail.setWriteCount(result.getWriteCount());
                     detail.setSyncResult("SUCCESS");
+                    dataSource = result.getDataSource();
                     task.setSuccessCount(value(task.getSuccessCount()) + 1);
                 } catch (Exception ex) {
                     detail.setSyncResult("FAILED");
@@ -181,7 +181,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                 taskDao.updateById(task);
                 if (task.getCompletedCount() < task.getTotalCount()) {
                     try {
-                        Thread.sleep(interval);
+                        Thread.sleep(quantSecurityDataClient.recommendedIntervalMillis(dataSource));
                     } catch (InterruptedException ex) {
                         Thread.currentThread().interrupt();
                         interrupted = true;

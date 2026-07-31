@@ -1,0 +1,9 @@
+.env
+artifacts/
+backups/
+data/
+logs/
+release/
+*.tar.gz
+*.sql
+*.sql.gz

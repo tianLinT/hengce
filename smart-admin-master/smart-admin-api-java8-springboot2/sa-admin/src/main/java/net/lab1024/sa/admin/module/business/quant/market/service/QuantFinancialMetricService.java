@@ -17,7 +17,8 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class QuantFinancialMetricService {
 
-    private static final String PROVIDER = "ZHITU";
+    private static final String ZHITU_PROVIDER = "ZHITU";
+    private static final String AKSHARE_PROVIDER = "AKSHARE";
 
     @Resource
     private QuantFinancialMetricDao financialMetricDao;
@@ -51,7 +52,7 @@ public class QuantFinancialMetricService {
             entity.setDebtRatioPct(source.getDebtRatioPct());
             entity.setOperatingCashRevenueRatio(source.getOperatingCashRevenueRatio());
             entity.setIndustryName(industryName);
-            entity.setProvider(PROVIDER);
+            entity.setProvider(ZHITU_PROVIDER);
             entity.setSourceFetchedAt(fetchedAt == null ? now : fetchedAt);
             entity.setUpdateTime(now);
             financialMetricDao.upsert(entity);
@@ -59,6 +60,37 @@ public class QuantFinancialMetricService {
         evict(securityId);
     }
 
+    /**
+     * 保存AKShare财务摘要，并以首次采集日作为保守披露日。
+     *
+     * <p>AKShare财务摘要本身不提供公告披露日期。首次采集日虽然可能晚于真实披露日，
+     * 但不会让历史回测提前看到数据，可避免未来函数。后续刷新同一报告期时沿用首次采集日。</p>
+     */
+    public void upsertAkshareMetrics(Long securityId, String industryName, LocalDateTime fetchedAt,
+                                     List<QuantFinancialMetricEntity> metrics) {
+        if (securityId == null || metrics == null || metrics.isEmpty()) return;
+        LocalDateTime observedAt = fetchedAt == null ? LocalDateTime.now() : fetchedAt;
+        LocalDateTime now = LocalDateTime.now();
+        for (QuantFinancialMetricEntity entity : metrics) {
+            if (entity == null || entity.getReportDate() == null) continue;
+            QuantFinancialMetricEntity existing = financialMetricDao.selectOne(
+                    new LambdaQueryWrapper<QuantFinancialMetricEntity>()
+                            .eq(QuantFinancialMetricEntity::getSecurityId, securityId)
+                            .eq(QuantFinancialMetricEntity::getReportDate, entity.getReportDate())
+                            .eq(QuantFinancialMetricEntity::getProvider, AKSHARE_PROVIDER)
+                            .orderByAsc(QuantFinancialMetricEntity::getDisclosureDate)
+                            .last("LIMIT 1"));
+            entity.setSecurityId(securityId);
+            entity.setDisclosureDate(existing == null
+                    ? observedAt.toLocalDate() : existing.getDisclosureDate());
+            entity.setIndustryName(industryName);
+            entity.setProvider(AKSHARE_PROVIDER);
+            entity.setSourceFetchedAt(observedAt);
+            entity.setUpdateTime(now);
+            financialMetricDao.upsert(entity);
+        }
+        evict(securityId);
+    }
     public void evict(Long securityId) {
         if (securityId != null) securityCache.remove(securityId);
     }

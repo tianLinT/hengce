@@ -2,7 +2,7 @@ package net.lab1024.sa.admin.module.business.quant.decision.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.Getter;
-import net.lab1024.sa.admin.module.business.quant.analysis.client.EastmoneyIndexClient;
+import net.lab1024.sa.admin.module.business.quant.analysis.client.QuantIndexClient;
 import net.lab1024.sa.admin.module.business.quant.analysis.domain.vo.IndexTrendPointVO;
 import net.lab1024.sa.admin.module.business.quant.analysis.domain.vo.IndexTrendVO;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantPortfolioBacktestHoldingDao;
@@ -51,7 +51,7 @@ public class QuantPortfolioBacktestService {
     @Resource private QuantWatchlistGroupDao watchlistGroupDao;
     @Resource private QuantWatchlistItemDao watchlistItemDao;
     @Resource private QuantStrategyVersionService strategyVersionService;
-    @Resource private EastmoneyIndexClient indexClient;
+    @Resource private QuantIndexClient indexClient;
     @Resource private QuantPortfolioBacktestRunDao runDao;
     @Resource private QuantPortfolioBacktestOrderDao orderDao;
     @Resource private QuantPortfolioBacktestSnapshotDao snapshotDao;

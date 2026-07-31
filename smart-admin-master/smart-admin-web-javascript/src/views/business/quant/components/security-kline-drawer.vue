@@ -18,10 +18,10 @@
         </a-button>
       </div>
       <div v-else class="toolbar-actions">
-        <a-tag color="green">AKShare · 东方财富公开行情</a-tag>
+        <a-tag color="green">AKShare · 新浪优先 / 东方财富备用</a-tag>
         <a-segmented v-if="viewMode === 'minute'" v-model:value="minutePeriod" :options="minutePeriodOptions" @change="changeMinutePeriod" />
         <a-segmented v-if="viewMode === 'minute'" v-model:value="minuteChartType" :options="minuteChartTypeOptions" @change="renderMinuteChart" />
-        <a-button type="primary" :loading="intradayRefreshing" @click="refreshRealtimeData">
+        <a-button type="primary" @click="refreshRealtimeData">
           <template #icon><SyncOutlined /></template>
           刷新实时行情
         </a-button>
@@ -147,6 +147,7 @@
 
   let minuteChart;
   let realtimeTimer;
+  const pendingRealtimeRequests = new Set();
 
   const latestHistory = computed(() => dataList.value[dataList.value.length - 1]);
   const historyRange = computed(() => dataList.value.length
@@ -223,27 +224,36 @@
 
   async function loadRealtimeData(forceRefresh = false, notify = false) {
     if (!security.value?.securityId || !['STOCK', 'ETF'].includes(security.value.securityType)) return;
-    intradayLoading.value = true;
+    const requestSecurityId = security.value.securityId;
+    const requestPeriod = minutePeriod.value;
+    const requestKey = `${requestSecurityId}:${requestPeriod}`;
+    if (pendingRealtimeRequests.has(requestKey)) return;
+
+    const showInitialLoading = minuteBars.value.length === 0;
+    pendingRealtimeRequests.add(requestKey);
+    if (showInitialLoading) intradayLoading.value = true;
     try {
-      const result = await quantApi.getRealtimeSnapshot(security.value.securityId, minutePeriod.value, forceRefresh);
+      const result = await quantApi.getRealtimeSnapshot(requestSecurityId, requestPeriod, forceRefresh);
+      if (security.value?.securityId !== requestSecurityId || minutePeriod.value !== requestPeriod) return;
       const snapshot = result.data || {};
 
       realtimeQuote.value = snapshot.quote;
       minuteBars.value = snapshot.minuteBars || [];
       marketStatus.value = snapshot.marketStatus || 'NO_DATA';
-
       intradayFetchedAt.value = snapshot.fetchedAt;
       await nextTick();
 
       if (viewMode.value === 'minute') renderMinuteChart();
-      if (notify) message.success('AKShare实时行情已刷新');
+      if (notify) message.success('实时行情已刷新');
     } catch (error) {
       smartSentry.captureError(error);
     } finally {
-      intradayLoading.value = false;
+      pendingRealtimeRequests.delete(requestKey);
+      if (security.value?.securityId === requestSecurityId && minutePeriod.value === requestPeriod) {
+        intradayLoading.value = false;
+      }
     }
   }
-
   async function syncData() {
     syncing.value = true;
     try {
@@ -260,9 +270,10 @@
   }
 
   async function refreshRealtimeData() {
+    if (intradayRefreshing.value) return;
     intradayRefreshing.value = true;
     try {
-      await loadRealtimeData(true, true);
+      await loadRealtimeData(false, true);
     } finally {
       intradayRefreshing.value = false;
     }
@@ -552,7 +563,7 @@
     realtimeTimer = window.setInterval(() => {
       if (!visible.value || document.hidden || viewMode.value === 'history' || !isRealtimeWindow()) return;
       loadRealtimeData(false);
-    }, 10000);
+    }, 5000);
   }
 
   function stopRealtimeTimer() {

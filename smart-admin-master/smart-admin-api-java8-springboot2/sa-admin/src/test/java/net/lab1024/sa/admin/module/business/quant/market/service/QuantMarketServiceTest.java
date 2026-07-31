@@ -1,8 +1,9 @@
 package net.lab1024.sa.admin.module.business.quant.market.service;
 
-import net.lab1024.sa.admin.module.business.quant.market.client.TickFlowClient;
+import net.lab1024.sa.admin.module.business.quant.market.client.QuantSecurityDataClient;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.KlineSyncResultDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDataResultDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.KlineQueryForm;
@@ -32,7 +33,7 @@ class QuantMarketServiceTest {
     @Mock
     private QuantSecurityDao securityDao;
     @Mock
-    private TickFlowClient tickFlowClient;
+    private QuantSecurityDataClient securityDataClient;
     @Mock
     private QuantDataQualityService dataQualityService;
     @Mock
@@ -44,7 +45,7 @@ class QuantMarketServiceTest {
     void remoteFailureShouldNotEnterPersistenceTransaction() {
         QuantSecurityEntity security = security();
         when(securityDao.selectById(1L)).thenReturn(security);
-        when(tickFlowClient.getDailyKlines("600000.SH", 60, "forward"))
+        when(securityDataClient.getDailyKlines("600000.SH", "STOCK", 60, "forward"))
                 .thenThrow(new IllegalStateException("TickFlow timeout"));
 
         assertThrows(IllegalStateException.class, () -> marketService.syncDailyKlinesForTask(form()));
@@ -59,8 +60,8 @@ class QuantMarketServiceTest {
         TickFlowKlineDTO kline = new TickFlowKlineDTO();
         kline.setTradeDate(LocalDate.of(2026, 7, 24));
         when(securityDao.selectById(1L)).thenReturn(security);
-        when(tickFlowClient.getDailyKlines("600000.SH", 60, "forward"))
-                .thenReturn(Collections.singletonList(kline));
+        when(securityDataClient.getDailyKlines("600000.SH", "STOCK", 60, "forward"))
+                .thenReturn(new QuantKlineDataResultDTO(Collections.singletonList(kline), "AKShare新浪A股日K"));
         RecoverableDataAccessException communicationFailure = new RecoverableDataAccessException(
                 "Communications link failure during rollback()",
                 new SQLNonTransientConnectionException("Communications link failure"));
@@ -71,7 +72,7 @@ class QuantMarketServiceTest {
         KlineSyncResultDTO result = marketService.syncDailyKlinesForTask(form());
 
         assertEquals(1, result.getWriteCount());
-        verify(tickFlowClient, times(1)).getDailyKlines("600000.SH", 60, "forward");
+        verify(securityDataClient, times(1)).getDailyKlines("600000.SH", "STOCK", 60, "forward");
         verify(klinePersistenceService, times(2)).persist(any(), any(), any());
         verify(dataQualityService, never()).markSyncFailure(any(), any());
     }
@@ -79,8 +80,8 @@ class QuantMarketServiceTest {
     @Test
     void nonCommunicationFailureShouldNotBeRetried() {
         when(securityDao.selectById(1L)).thenReturn(security());
-        when(tickFlowClient.getDailyKlines("600000.SH", 60, "forward"))
-                .thenReturn(Collections.singletonList(new TickFlowKlineDTO()));
+        when(securityDataClient.getDailyKlines("600000.SH", "STOCK", 60, "forward"))
+                .thenReturn(new QuantKlineDataResultDTO(Collections.singletonList(new TickFlowKlineDTO()), "AKShare新浪A股日K"));
         when(klinePersistenceService.persist(any(), any(), any()))
                 .thenThrow(new IllegalArgumentException("invalid quote"));
 
@@ -116,6 +117,7 @@ class QuantMarketServiceTest {
         security.setSecurityId(1L);
         security.setSymbol("600000.SH");
         security.setSecurityName("浦发银行");
+        security.setSecurityType("STOCK");
         security.setDeletedFlag(false);
         return security;
     }

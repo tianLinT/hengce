@@ -1,0 +1,163 @@
+package net.lab1024.sa.admin.module.business.quant.market.client;
+
+import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONArray;
+import com.alibaba.fastjson.JSONObject;
+import lombok.extern.slf4j.Slf4j;
+import net.lab1024.sa.admin.module.business.quant.market.config.AkshareMarketDataConfig;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDataResultDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowInstrumentDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
+import net.lab1024.sa.base.common.exception.BusinessException;
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpStatusCodeException;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestTemplate;
+import org.springframework.web.util.UriComponentsBuilder;
+
+import javax.annotation.PostConstruct;
+import javax.annotation.Resource;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * 本地AKShare标的清单与历史日K客户端。
+ *
+ * <p>Python服务负责新浪、腾讯和东方财富公开源之间的选择；本客户端只校验协议并转换为
+ * Java后台已有的标的、K线DTO。</p>
+ */
+@Slf4j
+@Service
+public class AkshareSecurityDataClient {
+
+    @Resource
+    private AkshareMarketDataConfig config;
+
+    private RestTemplate restTemplate;
+
+    @PostConstruct
+    public void init() {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(Math.max(1000, config.getConnectTimeoutMillis()));
+        factory.setReadTimeout(Math.max(20000, config.getReadTimeoutMillis()));
+        restTemplate = new RestTemplate(factory);
+    }
+
+    /** 一次读取全部A股和ETF主数据。 */
+    public List<TickFlowInstrumentDTO> getAllInstruments() {
+        JSONObject root = exchange("/api/security/universe", null, null, null, null);
+        JSONArray items = root.getJSONArray("items");
+        if (items == null) {
+            return Collections.emptyList();
+        }
+        List<TickFlowInstrumentDTO> result = new ArrayList<>();
+        for (int i = 0; i < items.size(); i++) {
+            JSONObject item = items.getJSONObject(i);
+            TickFlowInstrumentDTO dto = new TickFlowInstrumentDTO();
+            dto.setSymbol(item.getString("symbol"));
+            dto.setCode(item.getString("code"));
+            dto.setName(item.getString("name"));
+            dto.setType(item.getString("type"));
+            dto.setExchange(item.getString("exchange"));
+            dto.setRegion(item.getString("region"));
+            if (StringUtils.isNotBlank(item.getString("listingDate"))) {
+                dto.setListingDate(LocalDate.parse(item.getString("listingDate")));
+            }
+            result.add(dto);
+        }
+        return result;
+    }
+
+    /** 按证券类型、复权方式和数量读取历史日K。 */
+    public QuantKlineDataResultDTO getDailyKlines(String symbol, String securityType,
+                                                   int count, String adjustType) {
+        JSONObject root = exchange("/api/security/" + symbol + "/daily",
+                securityType, count, adjustType, false);
+        JSONArray items = root.getJSONArray("items");
+        List<TickFlowKlineDTO> result = new ArrayList<>();
+        if (items != null) {
+            for (int i = 0; i < items.size(); i++) {
+                JSONObject item = items.getJSONObject(i);
+                TickFlowKlineDTO dto = new TickFlowKlineDTO();
+                dto.setTradeDate(LocalDate.parse(item.getString("tradeDate")));
+                dto.setOpenPrice(item.getBigDecimal("openPrice"));
+                dto.setHighPrice(item.getBigDecimal("highPrice"));
+                dto.setLowPrice(item.getBigDecimal("lowPrice"));
+                dto.setClosePrice(item.getBigDecimal("closePrice"));
+                dto.setPrevClose(item.getBigDecimal("prevClose"));
+                dto.setVolume(item.getLong("volume"));
+                dto.setAmount(item.getBigDecimal("amount"));
+                dto.setTimestamp(item.getLong("timestamp"));
+                result.add(dto);
+            }
+        }
+        return new QuantKlineDataResultDTO(result,
+                StringUtils.defaultIfBlank(root.getString("source"), "AKShare"));
+    }
+
+    /** 当前环境是否启用并配置本地AKShare服务。 */
+    public boolean isConfigured() {
+        return config.isEnabled() && StringUtils.isNotBlank(config.getBaseUrl());
+    }
+
+    private JSONObject exchange(String path, String securityType, Integer count,
+                                String adjustType, Boolean forceRefresh) {
+        ensureConfigured();
+        String baseUrl = StringUtils.removeEnd(StringUtils.trimToEmpty(config.getBaseUrl()), "/");
+        UriComponentsBuilder builder = UriComponentsBuilder.fromHttpUrl(baseUrl).path(path);
+        if (StringUtils.isNotBlank(securityType)) builder.queryParam("securityType", securityType);
+        if (count != null) builder.queryParam("count", count);
+        if (StringUtils.isNotBlank(adjustType)) builder.queryParam("adjustType", adjustType);
+        if (forceRefresh != null) builder.queryParam("forceRefresh", forceRefresh);
+        String url = builder.build().encode().toUriString();
+        HttpHeaders headers = new HttpHeaders();
+        headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
+        headers.set(HttpHeaders.USER_AGENT, "HengCe-Quant-Java/1.0");
+        try {
+            ResponseEntity<String> response = restTemplate.exchange(
+                    url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+            JSONObject root = JSON.parseObject(response.getBody());
+            if (root == null || !"AKShare".equalsIgnoreCase(root.getString("provider"))) {
+                throw new BusinessException("AKShare标的同步服务返回格式异常");
+            }
+            return root;
+        } catch (HttpStatusCodeException exception) {
+            log.warn("AKShare标的同步服务返回HTTP状态：{}", exception.getRawStatusCode());
+            String detail = parseDetail(exception.getResponseBodyAsString());
+            throw new BusinessException(StringUtils.defaultIfBlank(detail, "AKShare标的同步请求失败"));
+        } catch (RestClientException exception) {
+            log.warn("无法连接AKShare标的同步服务：{}", exception.getClass().getSimpleName());
+            throw new BusinessException("无法连接本地AKShare服务，请确认start.bat已经启动");
+        } catch (BusinessException exception) {
+            throw exception;
+        } catch (RuntimeException exception) {
+            log.warn("AKShare标的同步响应解析失败", exception);
+            throw new BusinessException("AKShare标的同步返回格式无法识别");
+        }
+    }
+
+    private void ensureConfigured() {
+        if (!config.isEnabled()) throw new BusinessException("AKShare标的同步数据源未启用");
+        if (StringUtils.isBlank(config.getBaseUrl())) {
+            throw new BusinessException("请在后端YAML中配置akshare-market.base-url");
+        }
+    }
+
+    private String parseDetail(String body) {
+        try {
+            JSONObject root = JSON.parseObject(body);
+            return root == null ? null : root.getString("detail");
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+}

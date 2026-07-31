@@ -9,8 +9,20 @@ import java.time.LocalDateTime;
 @Data
 public class MinuteKlineVO {
 
-    /** K线时间。 */
+    /** 兼容图表的K线时间，统一等于barEnd。 */
     private LocalDateTime time;
+    /** K线统计区间开始时间（含）。 */
+    private LocalDateTime barStart;
+    /** K线统计区间结束时间，也是完成K可用时点。 */
+    private LocalDateTime barEnd;
+    /** 底层行情对应的市场事件时间。 */
+    private LocalDateTime eventTime;
+    /** 该根K线最早可用于决策的时间。 */
+    private LocalDateTime availableTime;
+    /** Java服务接收该数据的时间。 */
+    private LocalDateTime ingestedAt;
+    /** 完成K确认时间，未完成K为空。 */
+    private LocalDateTime completedAt;
     /** 周期开盘价。 */
     private BigDecimal openPrice;
     /** 周期最高价。 */

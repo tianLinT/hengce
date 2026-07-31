@@ -16,7 +16,7 @@
 
     <div class="minute-toolbar">
       <a-segmented v-model:value="period" block :options="periodOptions" @change="changePeriod" />
-      <a-button :loading="refreshing" @click="refresh">
+      <a-button @click="refresh">
         <template #icon><ReloadOutlined /></template>
         刷新
       </a-button>
@@ -88,6 +88,7 @@ const refreshing = ref(false);
 const chartRef = ref();
 let chart;
 let timer;
+const pendingRequests = new Set();
 
 const latestBar = computed(() => bars.value[bars.value.length - 1]);
 const changeValue = computed(() => {
@@ -121,34 +122,44 @@ function open(item) {
 
 async function loadData(forceRefresh = false) {
   if (!visible.value || !security.value?.securityId) return;
-  loading.value = !bars.value.length;
+  const requestSecurityId = security.value.securityId;
+  const requestPeriod = period.value;
+  const requestKey = `${requestSecurityId}:${requestPeriod}`;
+  if (pendingRequests.has(requestKey)) return false;
+
+  const showInitialLoading = bars.value.length === 0;
+  pendingRequests.add(requestKey);
+  if (showInitialLoading) loading.value = true;
   try {
-    const response = await quantApi.realtimeSnapshot(security.value.securityId, period.value, forceRefresh);
+    const response = await quantApi.realtimeSnapshot(requestSecurityId, requestPeriod, forceRefresh);
+    if (!visible.value || security.value?.securityId !== requestSecurityId || period.value !== requestPeriod) return false;
     const snapshot = response.data || {};
     bars.value = snapshot.minuteBars || [];
     quote.value = snapshot.quote;
     marketStatus.value = snapshot.marketStatus || 'NO_DATA';
-
     fetchedAt.value = snapshot.fetchedAt;
     await nextTick();
     renderChart();
+    return true;
   } finally {
-    loading.value = false;
+    pendingRequests.delete(requestKey);
+    if (security.value?.securityId === requestSecurityId && period.value === requestPeriod) {
+      loading.value = false;
+    }
   }
 }
-
 async function refresh() {
+  if (refreshing.value) return;
   refreshing.value = true;
   try {
-    await loadData(true);
-    if (bars.value.length) message.success('实时分时K已刷新');
+    const updated = await loadData(false);
+    if (updated && bars.value.length) message.success('实时分时K已刷新');
   } finally {
     refreshing.value = false;
   }
 }
 
 async function changePeriod() {
-  bars.value = [];
   await loadData(false);
 }
 
@@ -388,7 +399,7 @@ function startTimer() {
   stopTimer();
   timer = window.setInterval(() => {
     if (visible.value && !document.hidden && isTradingTime()) loadData(false);
-  }, 10000);
+  }, 5000);
 }
 function stopTimer() {
   if (timer) window.clearInterval(timer);

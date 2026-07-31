@@ -1,0 +1,59 @@
+package net.lab1024.sa.admin.module.business.quant.market.client;
+
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDataResultDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.util.Collections;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class QuantSecurityDataClientTest {
+
+    @Mock
+    private AkshareSecurityDataClient akshareClient;
+    @Mock
+    private TickFlowClient tickFlowClient;
+    @InjectMocks
+    private QuantSecurityDataClient securityDataClient;
+
+    @Test
+    void shouldPreferAkshareDailyKline() {
+        QuantKlineDataResultDTO akshareResult = new QuantKlineDataResultDTO(
+                Collections.singletonList(new TickFlowKlineDTO()), "AKShare新浪A股日K");
+        when(akshareClient.isConfigured()).thenReturn(true);
+        when(akshareClient.getDailyKlines("600519.SH", "STOCK", 5, "forward"))
+                .thenReturn(akshareResult);
+
+        QuantKlineDataResultDTO result = securityDataClient.getDailyKlines(
+                "600519.SH", "STOCK", 5, "forward");
+
+        assertEquals("AKShare新浪A股日K", result.getDataSource());
+        assertEquals(1, result.getItems().size());
+        verify(tickFlowClient, never()).getDailyKlines("600519.SH", 5, "forward");
+    }
+
+    @Test
+    void shouldFallbackToTickFlowWhenAkshareFails() {
+        when(akshareClient.isConfigured()).thenReturn(true);
+        when(akshareClient.getDailyKlines("510050.SH", "ETF", 5, "forward"))
+                .thenThrow(new IllegalStateException("AKShare unavailable"));
+        when(tickFlowClient.getDailyKlines("510050.SH", 5, "forward"))
+                .thenReturn(Collections.singletonList(new TickFlowKlineDTO()));
+
+        QuantKlineDataResultDTO result = securityDataClient.getDailyKlines(
+                "510050.SH", "ETF", 5, "forward");
+
+        assertEquals("TickFlow", result.getDataSource());
+        assertEquals(1, result.getItems().size());
+        verify(tickFlowClient).getDailyKlines("510050.SH", 5, "forward");
+    }
+}

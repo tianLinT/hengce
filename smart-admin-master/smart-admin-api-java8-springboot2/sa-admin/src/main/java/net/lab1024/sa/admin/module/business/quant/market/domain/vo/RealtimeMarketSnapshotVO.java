@@ -29,7 +29,7 @@ public class RealtimeMarketSnapshotVO {
     private String securityType;
     /** 分钟周期：1、5、15、30或60。 */
     private String period;
-    /** PRE_OPEN、TRADING、BREAK、CLOSED或NO_DATA。 */
+    /** PRE_OPEN、集合竞价、开盘等待、TRADING_AM、LUNCH_BREAK、TRADING_PM、CLOSED或NO_DATA。 */
     private String marketStatus;
     /** 本次页面请求的数据日期。 */
     private LocalDate dataDate;

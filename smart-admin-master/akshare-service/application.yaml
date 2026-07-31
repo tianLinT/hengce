@@ -5,5 +5,14 @@ server:
 market:
   cache-seconds: 10
   quote-detail-cache-seconds: 60
+  index-quote-cache-seconds: 30
+  index-history-cache-seconds: 3600
+  security-sync-cache-seconds: 300
+  security-universe-cache-seconds: 21600
+  security-sync-delay-millis: 120
   lookback-days: 10
   timezone: Asia/Shanghai
+
+news:
+  cache-seconds: 60
+  max-symbols: 5

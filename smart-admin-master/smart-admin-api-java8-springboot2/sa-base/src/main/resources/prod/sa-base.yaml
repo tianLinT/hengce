@@ -1,13 +1,13 @@
 spring:
   # 数据库连接信息
   datasource:
-    url: jdbc:mysql://127.0.0.1:3306/smart_admin_v3?autoReconnect=true&useServerPreparedStmts=false&rewriteBatchedStatements=true&characterEncoding=UTF-8&useSSL=false&allowMultiQueries=true&serverTimezone=Asia/Shanghai
-    username: root
-    password: root
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://127.0.0.1:3306/smart_admin_v3?autoReconnect=true&useServerPreparedStmts=false&rewriteBatchedStatements=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true&allowMultiQueries=true&serverTimezone=Asia/Shanghai}
+    username: ${SPRING_DATASOURCE_USERNAME:root}
+    password: ${SPRING_DATASOURCE_PASSWORD:root}
     driver-class-name: com.mysql.cj.jdbc.Driver
-    initial-size: 10
-    min-idle: 10
-    max-active: 100
+    initial-size: ${DB_POOL_INITIAL_SIZE:3}
+    min-idle: ${DB_POOL_MIN_IDLE:3}
+    max-active: ${DB_POOL_MAX_ACTIVE:20}
     max-wait: 60000
     time-between-eviction-runs-millis: 60000
     min-evictable-idle-time-millis: 300000
@@ -23,15 +23,15 @@ spring:
   # redis 连接池配置信息
   redis:
     database: 1
-    host: 127.0.0.1
-    port: 6379
-    password:
+    host: ${SPRING_REDIS_HOST:127.0.0.1}
+    port: ${SPRING_REDIS_PORT:6379}
+    password: ${SPRING_REDIS_PASSWORD:}
     timeout: 10000ms
     lettuce:
       pool:
-        max-active: 100
-        min-idle: 10
-        max-idle: 50
+        max-active: 20
+        min-idle: 1
+        max-idle: 8
         max-wait: 30000ms
   # 邮件，置以SSL的方式发送, 这个需要使用这种方式并且端口是465
   mail:

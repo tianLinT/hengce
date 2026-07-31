@@ -12,6 +12,7 @@
           <div><span>{{ decision.securityName }} · {{ decision.quoteDate }}</span><strong>{{ decision.actionLabel }}</strong><small>{{ decision.heldFlag ? '当前已持仓' : '当前未持仓' }} · {{ decision.horizon }}</small></div>
           <div><b>{{ decision.totalScore ?? '--' }}</b><span>/100</span><small>{{ decision.confidence || '--' }}</small></div>
         </section>
+        <IntradayDecisionCard :security-id="selected?.securityId" />
         <a-alert v-if="!decision.dataSufficient" type="warning" show-icon :message="decision.dataNote" />
         <PageSection v-else title="交易参考" :description="decision.positionPlanDescription">
           <div class="two-column-detail">
@@ -45,9 +46,9 @@
     </template>
   </div>
   <SecurityPicker ref="picker" @choose="choose" />
-  <SecurityPicker ref="positionPicker" @choose="choosePosition" />
-  <a-modal v-model:open="positionVisible" :title="positionForm.positionId ? '编辑持仓' : '录入持仓'" @ok="savePosition">
-    <a-form layout="vertical"><a-form-item label="标的"><a-button block @click="positionPicker.open()">{{ positionSecurity?.securityName || '选择标的' }}</a-button></a-form-item><a-form-item label="持仓数量"><a-input-number v-model:value="positionForm.quantity" :min="0.0001" style="width:100%" /></a-form-item><a-form-item label="可用数量"><a-input-number v-model:value="positionForm.availableQuantity" :min="0" style="width:100%" /></a-form-item><a-form-item label="成本价"><a-input-number v-model:value="positionForm.costPrice" :min="0.000001" style="width:100%" /></a-form-item><a-form-item label="首次买入日期"><a-date-picker v-model:value="positionForm.firstBuyDate" style="width:100%" /></a-form-item><a-form-item label="备注"><a-textarea v-model:value="positionForm.remark" /></a-form-item></a-form>
+  <SecurityPicker ref="positionPicker" @choose="choosePosition" @close="finishPositionSecurityPick" />
+  <a-modal v-model:open="positionVisible" :title="positionForm.positionId ? '编辑持仓' : '录入持仓'" :after-close="handlePositionAfterClose" @ok="savePosition">
+    <a-form layout="vertical"><a-form-item label="标的"><a-button block @click="openPositionSecurityPick">{{ positionSecurity?.securityName || '选择标的' }}</a-button></a-form-item><a-form-item label="持仓数量"><a-input-number v-model:value="positionForm.quantity" :min="0.0001" style="width:100%" /></a-form-item><a-form-item label="可用数量"><a-input-number v-model:value="positionForm.availableQuantity" :min="0" style="width:100%" /></a-form-item><a-form-item label="成本价"><a-input-number v-model:value="positionForm.costPrice" :min="0.000001" style="width:100%" /></a-form-item><a-form-item label="首次买入日期"><a-date-picker v-model:value="positionForm.firstBuyDate" style="width:100%" /></a-form-item><a-form-item label="备注"><a-textarea v-model:value="positionForm.remark" /></a-form-item></a-form>
   </a-modal>
 </template>
 
@@ -57,17 +58,21 @@ import dayjs from 'dayjs';
 import { message } from 'ant-design-vue';
 import { PlusOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons-vue';
 import PageSection from '@/components/PageSection.vue'; import MetricGrid from '@/components/MetricGrid.vue'; import SecurityPicker from '@/components/SecurityPicker.vue';
+import IntradayDecisionCard from '@/components/IntradayDecisionCard.vue';
 import { quantApi } from '@/api'; import { gainClass, money, percent, price, signedMoney, signedPercent } from '@/utils/format';
 
 const tabs = [{ key: 'analysis', label: '决策分析' }, { key: 'positions', label: '现有持仓' }, { key: 'paper', label: '模拟盘' }];
 const tab = ref('analysis'); const picker = ref(); const positionPicker = ref(); const selected = ref(); const decision = ref(); const loading = ref(false); const overview = reactive({ positions: [] }); const paper = reactive({ account: null, positions: [] });
-const positions = computed(() => overview.positions || []); const positionVisible = ref(false); const positionSecurity = ref(); const positionForm = reactive({ positionId: undefined, securityId: undefined, quantity: 0, availableQuantity: 0, costPrice: undefined, firstBuyDate: null, remark: '' });
+const positions = computed(() => overview.positions || []); const positionVisible = ref(false); const positionPickerPending = ref(false); const positionSecurity = ref(); const positionForm = reactive({ positionId: undefined, securityId: undefined, quantity: 0, availableQuantity: 0, costPrice: undefined, firstBuyDate: null, remark: '' });
 const paperMetrics = computed(() => [{ label: '账户权益', value: money(paper.account?.totalEquity) }, { label: '可用资金', value: money(paper.account?.availableCash) }, { label: '模拟持仓', value: `${paper.positions?.length || 0}只` }, { label: '账户状态', value: paper.account?.accountStatus || '未开户' }]);
 async function load() { const [a, b] = await Promise.allSettled([quantApi.overview(false), quantApi.paperOverview()]); if (a.status === 'fulfilled') Object.assign(overview, a.value.data || {}); if (b.status === 'fulfilled') Object.assign(paper, b.value.data || {}); }
 function choose(item) { selected.value = item; decision.value = null; }
 async function analyze() { loading.value = true; try { decision.value = (await quantApi.analyze({ securityId: selected.value.securityId, forceRefresh: true })).data; } finally { loading.value = false; } }
 function selectForAnalysis(item) { selected.value = item; tab.value = 'analysis'; analyze(); }
 function openPosition(item) { positionSecurity.value = item ? { securityId: item.securityId, securityName: item.securityName, symbol: item.symbol } : null; Object.assign(positionForm, item ? { ...item, firstBuyDate: item.firstBuyDate ? dayjs(item.firstBuyDate) : null } : { positionId: undefined, securityId: undefined, quantity: 0, availableQuantity: 0, costPrice: undefined, firstBuyDate: null, remark: '' }); positionVisible.value = true; }
+function openPositionSecurityPick() { positionPickerPending.value = true; positionVisible.value = false; }
+function handlePositionAfterClose() { if (positionPickerPending.value) { positionPickerPending.value = false; positionPicker.value?.open(); } }
+function finishPositionSecurityPick() { positionVisible.value = true; }
 function choosePosition(item) { positionSecurity.value = item; positionForm.securityId = item.securityId; }
 async function savePosition() { if (!positionForm.securityId) return message.warning('请选择标的'); await quantApi.savePosition({ ...positionForm, firstBuyDate: positionForm.firstBuyDate?.format('YYYY-MM-DD') }); positionVisible.value = false; message.success('持仓已保存'); await load(); }
 async function deletePosition(id) { await quantApi.deletePosition(id); await load(); }

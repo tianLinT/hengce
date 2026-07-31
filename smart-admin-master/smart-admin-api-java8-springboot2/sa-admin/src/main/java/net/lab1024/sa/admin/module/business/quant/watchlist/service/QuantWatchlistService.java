@@ -12,6 +12,7 @@ import net.lab1024.sa.admin.module.business.quant.watchlist.domain.form.Watchlis
 import net.lab1024.sa.admin.module.business.quant.watchlist.domain.form.WatchlistItemAddForm;
 import net.lab1024.sa.admin.module.business.quant.watchlist.domain.vo.WatchlistGroupVO;
 import net.lab1024.sa.admin.module.business.quant.watchlist.domain.vo.WatchlistQuoteVO;
+import net.lab1024.sa.admin.module.business.quant.watchlist.domain.vo.WatchlistSecurityVO;
 import net.lab1024.sa.admin.util.AdminRequestUtil;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import net.lab1024.sa.base.common.exception.BusinessException;
@@ -23,6 +24,7 @@ import javax.annotation.Resource;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -176,6 +178,58 @@ public class QuantWatchlistService {
         return ResponseDTO.ok(result);
     }
 
+    /**
+     * 查询当前用户全部自选股票，不触发行情请求。
+     *
+     * <p>同一股票存在于多个分组时只返回一次，并保留排序靠前的分组信息。
+     * ETF不属于公司主体，因而不进入个股研究的默认标的列表。</p>
+     */
+    public ResponseDTO<List<WatchlistSecurityVO>> listSecurities() {
+        Long employeeId = currentEmployeeId();
+        List<QuantWatchlistGroupEntity> groups = groupDao.selectList(
+                new LambdaQueryWrapper<QuantWatchlistGroupEntity>()
+                        .eq(QuantWatchlistGroupEntity::getEmployeeId, employeeId)
+                        .eq(QuantWatchlistGroupEntity::getDeletedFlag, false)
+                        .orderByAsc(QuantWatchlistGroupEntity::getSort)
+                        .orderByAsc(QuantWatchlistGroupEntity::getGroupId));
+        if (groups.isEmpty()) {
+            return ResponseDTO.ok(Collections.emptyList());
+        }
+        List<Long> groupIds = groups.stream().map(QuantWatchlistGroupEntity::getGroupId)
+                .collect(Collectors.toList());
+        Map<Long, QuantWatchlistGroupEntity> groupMap = groups.stream().collect(Collectors.toMap(
+                QuantWatchlistGroupEntity::getGroupId, Function.identity()));
+        List<QuantWatchlistItemEntity> items = itemDao.selectList(
+                new LambdaQueryWrapper<QuantWatchlistItemEntity>()
+                        .in(QuantWatchlistItemEntity::getGroupId, groupIds)
+                        .orderByAsc(QuantWatchlistItemEntity::getSort)
+                        .orderByAsc(QuantWatchlistItemEntity::getItemId));
+        if (items.isEmpty()) {
+            return ResponseDTO.ok(Collections.emptyList());
+        }
+        List<Long> securityIds = items.stream().map(QuantWatchlistItemEntity::getSecurityId)
+                .distinct().collect(Collectors.toList());
+        Map<Long, QuantSecurityEntity> securityMap = marketService.getSecurities(securityIds).stream()
+                .collect(Collectors.toMap(QuantSecurityEntity::getSecurityId, Function.identity()));
+        Map<Long, WatchlistSecurityVO> result = new LinkedHashMap<>();
+        for (QuantWatchlistItemEntity item : items) {
+            QuantSecurityEntity security = securityMap.get(item.getSecurityId());
+            if (security == null || !"STOCK".equalsIgnoreCase(security.getSecurityType())
+                    || result.containsKey(item.getSecurityId())) {
+                continue;
+            }
+            QuantWatchlistGroupEntity group = groupMap.get(item.getGroupId());
+            WatchlistSecurityVO vo = new WatchlistSecurityVO();
+            vo.setGroupId(item.getGroupId());
+            vo.setGroupName(group == null ? null : group.getGroupName());
+            vo.setSecurityId(security.getSecurityId());
+            vo.setSymbol(security.getSymbol());
+            vo.setSecurityName(security.getSecurityName());
+            vo.setSecurityType(security.getSecurityType());
+            result.put(security.getSecurityId(), vo);
+        }
+        return ResponseDTO.ok(new ArrayList<>(result.values()));
+    }
     public List<Long> getGroupSecurityIds(Long groupId) {
         getOwnedGroup(groupId);
         return itemDao.selectList(new LambdaQueryWrapper<QuantWatchlistItemEntity>()

@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.market.client.TickFlowClient;
+import net.lab1024.sa.admin.module.business.quant.market.client.QuantSecurityDataClient;
 import net.lab1024.sa.admin.module.business.quant.market.config.TickFlowConfig;
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantDataQualityStatus;
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
@@ -11,6 +12,7 @@ import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDataQualityDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.KlineSyncResultDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDataResultDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowInstrumentDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
@@ -43,18 +45,16 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
  * 标的与行情业务实现。
  *
- * <p>负责TickFlow标的/日K同步、实时行情缓存与降级，以及本地K线均线计算。</p>
+ * <p>负责AKShare优先的标的/日K同步、TickFlow实时行情缓存与降级，以及本地K线均线计算。</p>
  */
 @Slf4j
 @Service
@@ -71,6 +71,8 @@ public class QuantMarketService {
     private QuantDataQualityDao dataQualityDao;
     @Resource
     private TickFlowClient tickFlowClient;
+    @Resource
+    private QuantSecurityDataClient securityDataClient;
     @Resource
     private TickFlowConfig tickFlowConfig;
     @Resource
@@ -128,43 +130,39 @@ public class QuantMarketService {
 
     @Transactional(rollbackFor = Exception.class)
     public ResponseDTO<String> syncSecurities() {
-        Set<String> symbols = new LinkedHashSet<>();
-        symbols.addAll(tickFlowClient.getUniverseSymbols("CN_Equity_A"));
-        symbols.addAll(tickFlowClient.getUniverseSymbols("CN_ETF"));
-        if (symbols.isEmpty()) {
-            return ResponseDTO.userErrorParam("TickFlow未返回A股或ETF标的");
+        List<TickFlowInstrumentDTO> instruments = securityDataClient.getAllInstruments();
+        if (instruments.isEmpty()) {
+            return ResponseDTO.userErrorParam("AKShare和TickFlow均未返回A股或ETF标的");
         }
         Map<String, QuantSecurityEntity> existingMap = securityDao.selectList(null).stream()
                 .collect(Collectors.toMap(QuantSecurityEntity::getSymbol, Function.identity(), (a, b) -> a));
-        List<String> symbolList = new ArrayList<>(symbols);
         int successCount = 0;
-        for (int from = 0; from < symbolList.size(); from += 1000) {
-            List<String> batch = symbolList.subList(from, Math.min(from + 1000, symbolList.size()));
-            for (TickFlowInstrumentDTO dto : tickFlowClient.getInstruments(batch)) {
-                QuantSecurityEntity entity = existingMap.get(dto.getSymbol());
-                boolean insertFlag = entity == null;
-                if (insertFlag) {
-                    entity = new QuantSecurityEntity();
-                    entity.setSymbol(dto.getSymbol());
-                    entity.setDeletedFlag(false);
-                }
-                entity.setCode(dto.getCode());
-                entity.setSecurityName(dto.getName());
-                entity.setSecurityType(normalizeSecurityType(dto.getType()));
-                entity.setMarket(dto.getExchange());
-                entity.setRegion(StringUtils.defaultIfBlank(dto.getRegion(), "CN"));
-                entity.setListingDate(dto.getListingDate());
-                entity.setListedFlag(true);
-                if (insertFlag) {
-                    securityDao.insert(entity);
-                    existingMap.put(entity.getSymbol(), entity);
-                } else {
-                    securityDao.updateById(entity);
-                }
-                successCount++;
+        for (TickFlowInstrumentDTO dto : instruments) {
+            QuantSecurityEntity entity = existingMap.get(dto.getSymbol());
+            boolean insertFlag = entity == null;
+            if (insertFlag) {
+                entity = new QuantSecurityEntity();
+                entity.setSymbol(dto.getSymbol());
+                entity.setDeletedFlag(false);
             }
+            entity.setCode(dto.getCode());
+            entity.setSecurityName(dto.getName());
+            entity.setSecurityType(normalizeSecurityType(dto.getType()));
+            entity.setMarket(dto.getExchange());
+            entity.setRegion(StringUtils.defaultIfBlank(dto.getRegion(), "CN"));
+            if (dto.getListingDate() != null) {
+                entity.setListingDate(dto.getListingDate());
+            }
+            entity.setListedFlag(true);
+            if (insertFlag) {
+                securityDao.insert(entity);
+                existingMap.put(entity.getSymbol(), entity);
+            } else {
+                securityDao.updateById(entity);
+            }
+            successCount++;
         }
-        return ResponseDTO.okMsg("已同步" + successCount + "只A股及ETF标的");
+        return ResponseDTO.okMsg("已通过AKShare优先数据源同步" + successCount + "只A股及ETF标的");
     }
 
     public ResponseDTO<String> syncDailyKlines(KlineQueryForm form) {
@@ -175,6 +173,9 @@ public class QuantMarketService {
     static String buildKlineSyncMessage(String securityName, KlineSyncResultDTO result) {
         StringBuilder message = new StringBuilder("数据源返回")
                 .append(result.getReturnCount()).append("根").append(securityName).append("日K");
+        if (StringUtils.isNotBlank(result.getDataSource())) {
+            message.append("，数据源：").append(result.getDataSource());
+        }
         if (result.getEarliestDate() != null && result.getLatestDate() != null) {
             message.append("，日期范围").append(result.getEarliestDate()).append("至").append(result.getLatestDate());
         }
@@ -191,9 +192,12 @@ public class QuantMarketService {
 
     public KlineSyncResultDTO syncDailyKlinesForTask(KlineQueryForm form) {
         QuantSecurityEntity security = getSecurity(form.getSecurityId());
+        QuantKlineDataResultDTO remoteResult;
         List<TickFlowKlineDTO> klines;
         try {
-            klines = tickFlowClient.getDailyKlines(security.getSymbol(), form.getCount(), form.getAdjustType());
+            remoteResult = securityDataClient.getDailyKlines(
+                    security.getSymbol(), security.getSecurityType(), form.getCount(), form.getAdjustType());
+            klines = remoteResult.getItems();
         } catch (RuntimeException ex) {
             markSyncFailureSafely(security.getSecurityId(), ex);
             throw ex;
@@ -208,7 +212,9 @@ public class QuantMarketService {
         RuntimeException lastException = null;
         for (int attempt = 1; attempt <= QuantKlineSyncConstants.DATABASE_MAX_ATTEMPTS; attempt++) {
             try {
-                return klinePersistenceService.persist(security, form, klines);
+                KlineSyncResultDTO result = klinePersistenceService.persist(security, form, klines);
+                result.setDataSource(remoteResult.getDataSource());
+                return result;
             } catch (RuntimeException ex) {
                 lastException = ex;
                 if (!isCommunicationFailure(ex) || attempt >= QuantKlineSyncConstants.DATABASE_MAX_ATTEMPTS) {

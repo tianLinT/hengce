@@ -55,7 +55,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { CheckCircleFilled, CompassOutlined, DatabaseOutlined, ExperimentOutlined, NotificationOutlined, RightOutlined, SafetyCertificateFilled, SettingOutlined, StarOutlined, StopFilled } from '@ant-design/icons-vue';
+import { CheckCircleFilled, CompassOutlined, DatabaseOutlined, ExperimentOutlined, FireOutlined, NotificationOutlined, RightOutlined, SafetyCertificateFilled, SettingOutlined, StarOutlined, StopFilled } from '@ant-design/icons-vue';
 import PageSection from '@/components/PageSection.vue';
 import MetricGrid from '@/components/MetricGrid.vue';
 import { quantApi } from '@/api';
@@ -81,6 +81,8 @@ const metrics = computed(() => [
   { label: '总仓位', value: percent(portfolio.totalPositionPct), note: `上限 ${percent(portfolio.setting?.maxTotalPositionPct)}` },
 ]);
 const quick = [
+  { title: '市场热度', note: '人气、热搜和活跃度', path: '/market-heat', icon: FireOutlined },
+  { title: '财经快讯', note: '多来源实时资讯', path: '/news-flash', icon: NotificationOutlined },
   { title: '资讯与大事件', note: '行业热点与标的穿透', path: '/news', icon: NotificationOutlined },
   { title: '量化候选池', note: '扫描符合条件标的', path: '/candidates', icon: ExperimentOutlined },
   { title: '模拟盘', note: '计划、撮合与净值', path: '/paper', icon: CompassOutlined },

@@ -7,6 +7,7 @@ import net.lab1024.sa.admin.module.business.quant.watchlist.domain.form.Watchlis
 import net.lab1024.sa.admin.module.business.quant.watchlist.domain.form.WatchlistItemAddForm;
 import net.lab1024.sa.admin.module.business.quant.watchlist.domain.vo.WatchlistGroupVO;
 import net.lab1024.sa.admin.module.business.quant.watchlist.domain.vo.WatchlistQuoteVO;
+import net.lab1024.sa.admin.module.business.quant.watchlist.domain.vo.WatchlistSecurityVO;
 import net.lab1024.sa.admin.module.business.quant.watchlist.service.QuantWatchlistService;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -36,6 +37,12 @@ public class QuantWatchlistController {
         return watchlistService.listGroups();
     }
 
+    @GetMapping("/security/list")
+    @Operation(summary = "查询全部自选股票", description = "返回当前用户去重后的自选股票摘要，不请求实时行情，供个股研究等页面选择标的。")
+    @SaCheckPermission("quant:watchlist:query")
+    public ResponseDTO<List<WatchlistSecurityVO>> listSecurities() {
+        return watchlistService.listSecurities();
+    }
     @PostMapping("/group/save")
     @Operation(summary = "新增或编辑自选分组", description = "创建新分组或修改当前用户已有分组的名称、排序和备注。")
     @SaCheckPermission("quant:watchlist:update")

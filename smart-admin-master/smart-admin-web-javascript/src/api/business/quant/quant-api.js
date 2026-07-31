@@ -22,6 +22,7 @@ export const quantApi = {
   getZhituBatchRefreshStatus: () => getRequest('/quant/security/zhitu/batch/status'),
 
   listWatchlistGroups: () => getRequest('/quant/watchlist/group/list'),
+  listWatchlistSecurities: () => getRequest('/quant/watchlist/security/list'),
   saveWatchlistGroup: (param) => postRequest('/quant/watchlist/group/save', param),
   deleteWatchlistGroup: (groupId) => getRequest(`/quant/watchlist/group/delete/${groupId}`),
   addWatchlistItem: (param) => postRequest('/quant/watchlist/item/add', param),
@@ -36,6 +37,9 @@ export const quantApi = {
 
   querySignals: (param) => postRequest('/quant/signal/query', param),
 
+  getMarketInsight: (view, param) => getRequest(`/quant/insight/market/${view}`, param),
+  getCompanyInsight: (symbol, param) => getRequest(`/quant/insight/company/${symbol}`, param),
+  getInsightNews: (param) => getRequest('/quant/insight/news', param),
   getMarketAnalysis: (param) => postRequest('/quant/analysis/overview', param),
   getIndexQuotes: () => getRequest('/quant/analysis/index/quotes'),
   getIndexTrend: (code, period) => getRequest('/quant/analysis/index/trend', { code, period }),

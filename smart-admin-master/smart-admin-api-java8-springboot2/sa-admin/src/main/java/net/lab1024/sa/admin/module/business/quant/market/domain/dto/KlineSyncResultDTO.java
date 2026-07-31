@@ -12,6 +12,8 @@ public class KlineSyncResultDTO {
     private LocalDate latestDate;
     private String qualityStatus;
     private String qualityProblemReason;
+    /** 本次实际使用的远端数据源。 */
+    private String dataSource;
 
     public KlineSyncResultDTO(Integer returnCount, Integer writeCount) {
         this(returnCount, writeCount, null, null, null, null);

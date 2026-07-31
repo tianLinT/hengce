@@ -79,6 +79,9 @@
             </div>
           </div>
 
+          <IntradayDecisionPanel :security-id="selectedSecurity?.securityId" />
+          <IntradayTools :security-id="selectedSecurity?.securityId" />
+
           <a-alert v-if="!decision.dataSufficient" type="warning" show-icon :message="decision.dataNote" />
           <template v-else>
             <div class="level-grid">
@@ -456,7 +459,7 @@
       </a-tab-pane>
     </a-tabs>
 
-    <a-modal v-model:open="positionVisible" :title="positionForm.positionId ? '编辑持仓' : '录入现有持仓'" width="680px" :confirm-loading="positionSaving" @ok="savePosition">
+    <a-modal v-model:open="positionVisible" :title="positionForm.positionId ? '编辑持仓' : '录入现有持仓'" width="680px" :confirm-loading="positionSaving" :after-close="handlePositionAfterClose" @ok="savePosition">
       <a-form :model="positionForm" :label-col="{ span: 6 }">
         <a-form-item label="股票 / 基金" required>
           <a-button v-if="!positionForm.securityId" block @click="openSecuritySearch('position')"><SearchOutlined />搜索标的</a-button>
@@ -573,7 +576,7 @@
       </a-form>
     </a-modal>
 
-    <a-modal v-model:open="securityVisible" title="选择股票、ETF或基金" :footer="null" width="760px">
+    <a-modal v-model:open="securityVisible" title="选择股票、ETF或基金" :footer="null" width="760px" :z-index="1100" :after-close="handleSecurityAfterClose">
       <a-input-search v-model:value="securityKeyword" placeholder="输入代码或名称" :loading="securityLoading" @search="searchSecurities" />
       <a-table class="security-table" size="small" row-key="securityId" :loading="securityLoading" :columns="securityColumns" :data-source="securityResults" :pagination="false">
         <template #bodyCell="{ column, record }"><template v-if="column.dataIndex === 'action'"><a-button type="primary" size="small" @click="chooseSecurity(record)">选择</a-button></template></template>
@@ -592,6 +595,8 @@
   import { quantApi } from '/@/api/business/quant/quant-api';
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
   import QuantCandidatePool from './components/quant-candidate-pool.vue';
+  import IntradayDecisionPanel from './components/intraday-decision-panel.vue';
+  import IntradayTools from './components/intraday-tools.vue';
 
   const router = useRouter();
   const activeTab = ref('positions');
@@ -605,6 +610,8 @@
   const settingSaving = ref(false);
   const settingForm = reactive({ totalCapital: 100000, maxTotalPositionPct: 70, maxSinglePositionPct: 10, riskBudgetPct: 1, riskProfile: 'BALANCED' });
   const securityVisible = ref(false);
+  const pendingSecurityOpen = ref(false);
+  const reopenPositionAfterSearch = ref(false);
   const securityLoading = ref(false);
   const securityKeyword = ref('');
   const securityResults = ref([]);
@@ -820,7 +827,28 @@
     finally { settingSaving.value = false; }
   }
 
-  function openSecuritySearch(purpose) { securityPurpose.value = purpose; securityKeyword.value = ''; securityResults.value = []; securityVisible.value = true; }
+  function openSecuritySearch(purpose) {
+    securityPurpose.value = purpose;
+    securityKeyword.value = '';
+    securityResults.value = [];
+    if (purpose === 'position' && positionVisible.value) {
+      pendingSecurityOpen.value = true;
+      reopenPositionAfterSearch.value = true;
+      positionVisible.value = false;
+      return;
+    }
+    securityVisible.value = true;
+  }
+  function handlePositionAfterClose() {
+    if (!pendingSecurityOpen.value) return;
+    pendingSecurityOpen.value = false;
+    securityVisible.value = true;
+  }
+  function handleSecurityAfterClose() {
+    if (!reopenPositionAfterSearch.value) return;
+    reopenPositionAfterSearch.value = false;
+    positionVisible.value = true;
+  }
   async function searchSecurities() {
     if (!securityKeyword.value.trim()) return message.warning('请输入股票、ETF或基金代码/名称');
     securityLoading.value = true;

@@ -60,21 +60,21 @@ public class QuantMarketController {
     }
 
     @GetMapping("/sync")
-    @Operation(summary = "从TickFlow同步A股与ETF标的", description = "从配置的股票和ETF证券池拉取标的资料，并按symbol幂等更新本地数据库。")
+    @Operation(summary = "同步A股与ETF标的", description = "AKShare优先、TickFlow降级拉取A股和ETF资料，并按symbol幂等更新本地数据库。")
     @SaCheckPermission("quant:security:sync")
     public ResponseDTO<String> sync() {
         return marketService.syncSecurities();
     }
 
     @PostMapping("/syncKlines")
-    @Operation(summary = "同步指定标的日K", description = "从TickFlow拉取指定标的、复权方式和条数的日K，并按交易日幂等保存。")
+    @Operation(summary = "同步指定标的日K", description = "AKShare优先、TickFlow降级拉取指定标的日K，并按复权方式和交易日幂等保存。")
     @SaCheckPermission("quant:security:sync")
     public ResponseDTO<String> syncKlines(@RequestBody @Valid KlineQueryForm form) {
         return marketService.syncDailyKlines(form);
     }
 
     @GetMapping("/syncKlines/batch/start")
-    @Operation(summary = "启动全部标的日K同步", description = "后台同步全部上市A股和ETF最近5根前复权日K。")
+    @Operation(summary = "启动全部标的日K同步", description = "AKShare优先、TickFlow降级同步全部上市A股和ETF最近5根前复权日K。")
     @SaCheckPermission("quant:security:sync")
     public ResponseDTO<String> startBatchKlineSync() {
         if (!quantDailyKlineSyncJob.startAsync(QuantKlineSyncConstants.INCREMENTAL_COUNT)) {
@@ -84,7 +84,7 @@ public class QuantMarketController {
     }
 
     @GetMapping("/syncKlines/batch/start/full")
-    @Operation(summary = "启动全部标的完整日K同步", description = "后台同步全部上市A股和ETF最近1500根前复权日K，用于多年度历史回测。")
+    @Operation(summary = "启动全部标的完整日K同步", description = "AKShare优先、TickFlow降级同步全部上市A股和ETF最近1500根前复权日K，用于多年度历史回测。")
     @SaCheckPermission("quant:security:sync")
     public ResponseDTO<String> startFullBatchKlineSync() {
         if (!quantDailyKlineSyncJob.startAsync(QuantKlineSyncConstants.FULL_HISTORY_COUNT)) {

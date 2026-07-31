@@ -1,5 +1,6 @@
 package net.lab1024.sa.admin.module.business.quant.analysis.service;
 
+import net.lab1024.sa.admin.module.business.quant.analysis.client.AkshareNewsClient;
 import net.lab1024.sa.admin.module.business.quant.analysis.client.EastmoneyAnalysisClient;
 import net.lab1024.sa.admin.module.business.quant.analysis.domain.form.MarketAnalysisQueryForm;
 import net.lab1024.sa.admin.module.business.quant.analysis.domain.vo.MarketAnalysisVO;
@@ -23,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -33,6 +35,9 @@ class QuantAnalysisServiceTest {
 
     @Mock
     private EastmoneyAnalysisClient analysisClient;
+
+    @Mock
+    private AkshareNewsClient akshareNewsClient;
 
     @InjectMocks
     private QuantAnalysisService analysisService;
@@ -51,7 +56,7 @@ class QuantAnalysisServiceTest {
 
         when(analysisClient.getAllSectors()).thenReturn(Arrays.asList(semiconductor, chip, technology, liquor));
         when(analysisClient.getSectorSecurities(anyString(), anyString(), anyInt())).thenReturn(Collections.singletonList(security));
-        when(analysisClient.searchNews(anyString(), any(LocalDate.class), anyInt())).thenReturn(Collections.emptyList());
+        when(akshareNewsClient.searchNews(anyString(), anyList(), anyList(), any(LocalDate.class), anyInt())).thenReturn(Collections.emptyList());
 
         MarketAnalysisQueryForm form = new MarketAnalysisQueryForm();
         form.setTradeDate(LocalDate.now());
@@ -74,7 +79,7 @@ class QuantAnalysisServiceTest {
         SectorHeatVO autoChip = sector("BK0964", "汽车芯片", "概念", "2.30");
         when(analysisClient.getAllSectors()).thenReturn(Arrays.asList(bank, auto, autoChip));
         when(analysisClient.getSectorSecurities(anyString(), anyString(), anyInt())).thenReturn(Collections.emptyList());
-        when(analysisClient.searchNews(anyString(), any(LocalDate.class), anyInt())).thenReturn(Collections.emptyList());
+        when(akshareNewsClient.searchNews(anyString(), anyList(), anyList(), any(LocalDate.class), anyInt())).thenReturn(Collections.emptyList());
 
         MarketAnalysisQueryForm form = new MarketAnalysisQueryForm();
         form.setTradeDate(LocalDate.now());
@@ -89,11 +94,11 @@ class QuantAnalysisServiceTest {
     }
 
     @Test
-    void shouldUseSelectedIndustryAsPublicNewsKeyword() {
+    void shouldUseSelectedIndustryAsAkshareNewsKeyword() {
         SectorHeatVO auto = sector("BK0481", "汽车整车", "行业", "1.20");
         when(analysisClient.getAllSectors()).thenReturn(Collections.singletonList(auto));
         when(analysisClient.getSectorSecurities(anyString(), anyString(), anyInt())).thenReturn(Collections.emptyList());
-        when(analysisClient.searchNews(anyString(), any(LocalDate.class), anyInt())).thenReturn(Collections.emptyList());
+        when(akshareNewsClient.searchNews(anyString(), anyList(), anyList(), any(LocalDate.class), anyInt())).thenReturn(Collections.emptyList());
 
         MarketAnalysisQueryForm form = new MarketAnalysisQueryForm();
         form.setTradeDate(LocalDate.now());
@@ -102,7 +107,7 @@ class QuantAnalysisServiceTest {
         MarketAnalysisVO result = analysisService.analyze(form).getData();
 
         assertEquals(1, result.getRelatedSectors().size());
-        verify(analysisClient).searchNews(eq("汽车"), eq(LocalDate.now()), eq(20));
+        verify(akshareNewsClient).searchNews(eq("汽车"), anyList(), anyList(), eq(LocalDate.now()), eq(20));
     }
 
     @Test
@@ -113,7 +118,7 @@ class QuantAnalysisServiceTest {
         }
         when(analysisClient.getAllSectors()).thenReturn(industries);
         when(analysisClient.getSectorSecurities(anyString(), anyString(), anyInt())).thenReturn(Collections.emptyList());
-        when(analysisClient.searchNews(anyString(), any(LocalDate.class), anyInt())).thenReturn(Collections.emptyList());
+        when(akshareNewsClient.searchNews(anyString(), anyList(), anyList(), any(LocalDate.class), anyInt())).thenReturn(Collections.emptyList());
 
         MarketAnalysisQueryForm form = new MarketAnalysisQueryForm();
         form.setTradeDate(LocalDate.now().minusDays(1));

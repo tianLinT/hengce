@@ -1,5 +1,5 @@
 <template>
-  <a-drawer v-model:open="visible" title="选择股票或基金" placement="bottom" height="82vh" :destroy-on-close="true">
+  <a-drawer v-model:open="visible" title="选择股票或基金" placement="bottom" height="82vh" :destroy-on-close="true" :z-index="1100" :after-open-change="handleOpenChange">
     <div class="drawer-search">
       <a-input-search v-model:value="keyword" size="large" placeholder="代码或名称" enter-button="搜索" @search="search" />
     </div>
@@ -21,7 +21,7 @@ import { ref } from 'vue';
 import { RightOutlined } from '@ant-design/icons-vue';
 import { quantApi } from '@/api';
 
-const emit = defineEmits(['choose']);
+const emit = defineEmits(['choose', 'close']);
 const visible = ref(false);
 const keyword = ref('');
 const loading = ref(false);
@@ -41,6 +41,7 @@ async function search() {
   } finally { loading.value = false; }
 }
 function choose(item) { emit('choose', item); visible.value = false; }
+function handleOpenChange(open) { if (!open) emit('close'); }
 function typeName(type) { return ({ STOCK: '股票', ETF: 'ETF', FUND: '基金' }[type] || type); }
 defineExpose({ open });
 </script>

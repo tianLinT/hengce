@@ -5,7 +5,12 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from app.market_service import MarketDataService, normalize_symbol, resolve_market_status
+from app.market_service import (
+    MarketDataService,
+    normalize_symbol,
+    quote_is_delayed,
+    resolve_market_status,
+)
 
 
 class MarketDataServiceTest(unittest.TestCase):
@@ -56,6 +61,24 @@ class MarketDataServiceTest(unittest.TestCase):
         self.assertEqual(1800, snapshot["intradayDailyK"]["volume"])
     @patch("app.market_service.ak.stock_zh_a_minute")
     @patch("app.market_service.ak.stock_zh_a_hist_min_em")
+    def test_live_fetch_prefers_sina(self, eastmoney_fetch, sina_fetch):
+        sina_fetch.return_value = pd.DataFrame(
+            [["2026-07-30 09:31:00", "10.0", "10.1", "9.9", "10.05", "10000", "100500"]],
+            columns=["day", "open", "high", "low", "close", "volume", "amount"],
+        )
+
+        frame = MarketDataService()._fetch_minutes(
+            "000001", "STOCK", "1", None
+        )
+
+        self.assertEqual("SINA_PUBLIC", frame.attrs["source"])
+        self.assertEqual(100, frame.iloc[0]["成交量"])
+        sina_fetch.assert_called_once_with(
+            symbol="sz000001", period="1", adjust=""
+        )
+        eastmoney_fetch.assert_not_called()
+    @patch("app.market_service.ak.stock_zh_a_minute")
+    @patch("app.market_service.ak.stock_zh_a_hist_min_em")
     def test_fetch_minutes_falls_back_to_sina_and_normalizes_volume(
         self, eastmoney_fetch, sina_fetch
     ):
@@ -84,20 +107,26 @@ class MarketDataServiceTest(unittest.TestCase):
         response = Mock()
         response.json.return_value = {
             "data": {
+                "f60": 99.5,
                 "f168": 1.25,
                 "f164": 18.76,
                 "f116": 100_000_000_000,
                 "f117": 75_000_000_000,
+                "f51": 109.45,
+                "f52": 89.55,
             }
         }
         request_get.return_value = response
 
         result = MarketDataService()._fetch_stock_quote_details("600519")
 
+        self.assertEqual(99.5, result["prevClose"])
         self.assertEqual(1.25, result["turnoverRate"])
         self.assertEqual(18.76, result["peTtm"])
         self.assertEqual(100_000_000_000, result["totalMarketValue"])
         self.assertEqual(75_000_000_000, result["floatMarketValue"])
+        self.assertEqual(109.45, result["upperLimitPrice"])
+        self.assertEqual(89.55, result["lowerLimitPrice"])
         request_get.assert_called_once()
         self.assertEqual("1.600519", request_get.call_args.kwargs["params"]["secid"])
 
@@ -140,16 +169,107 @@ class MarketDataServiceTest(unittest.TestCase):
         self.assertEqual(1.25, snapshot["quote"]["turnoverRate"])
         self.assertEqual(18.76, snapshot["quote"]["peTtm"])
 
+    def test_quote_details_supply_previous_close_for_live_day(self):
+        today = date.today()
+        frame = pd.DataFrame(
+            [[f"{today} 09:30:00", 10.0, 10.1, 10.2, 9.9, 100, 101000]],
+            columns=["时间", "开盘", "收盘", "最高", "最低", "成交量", "成交额"],
+        )
+        frame["时间"] = pd.to_datetime(frame["时间"])
+
+        snapshot = MarketDataService()._build_snapshot(
+            frame,
+            "000001.SZ",
+            "STOCK",
+            "1",
+            None,
+            {"prevClose": 9.8},
+        )
+
+        self.assertEqual(9.8, snapshot["quote"]["prevClose"])
+        self.assertAlmostEqual(0.3, snapshot["quote"]["changeAmount"])
     def test_market_status(self):
         zone = ZoneInfo("Asia/Shanghai")
-        self.assertEqual(
-            "TRADING",
-            resolve_market_status(date(2026, 7, 29), datetime(2026, 7, 29, 10, 0, tzinfo=zone)),
+        cases = [
+            ((9, 14), "PRE_OPEN"), ((9, 15), "AUCTION_CANCELABLE"),
+            ((9, 20), "AUCTION_LOCKED"), ((9, 25), "PRE_OPEN_WAIT"),
+            ((9, 30), "TRADING_AM"), ((11, 30), "TRADING_AM"),
+            ((11, 31), "LUNCH_BREAK"), ((13, 0), "TRADING_PM"),
+            ((15, 0), "TRADING_PM"), ((15, 1), "CLOSED"),
+        ]
+        for (hour, minute), expected in cases:
+            with self.subTest(hour=hour, minute=minute):
+                self.assertEqual(
+                    expected,
+                    resolve_market_status(date(2026, 7, 29), datetime(2026, 7, 29, hour, minute, tzinfo=zone)),
+                )
+
+    def test_minute_bar_uses_end_time_semantics(self):
+        frame = pd.DataFrame(
+            [["2026-07-29 09:35:00", 10.0, 10.1, 10.2, 9.9, 100, 101000]],
+            columns=["时间", "开盘", "收盘", "最高", "最低", "成交量", "成交额"],
         )
-        self.assertEqual(
-            "CLOSED",
-            resolve_market_status(date(2026, 7, 29), datetime(2026, 7, 29, 16, 0, tzinfo=zone)),
+        frame["时间"] = pd.to_datetime(frame["时间"])
+        snapshot = MarketDataService()._build_snapshot(frame, "000001.SZ", "STOCK", "5", date(2026, 7, 29))
+        bar = snapshot["minuteBars"][0]
+        self.assertEqual("2026-07-29 09:35:00", bar["time"])
+        self.assertEqual("2026-07-29 09:30:00", bar["barStart"])
+        self.assertEqual(bar["time"], bar["barEnd"])
+        self.assertEqual(bar["barEnd"], bar["availableTime"])
+
+    def test_five_minute_quote_allows_period_age_and_network_grace(self):
+        zone = ZoneInfo("Asia/Shanghai")
+        now = datetime(2026, 7, 31, 14, 20, tzinfo=zone)
+        self.assertFalse(
+            quote_is_delayed(datetime(2026, 7, 31, 14, 16, tzinfo=zone), now, "5")
         )
+        self.assertTrue(
+            quote_is_delayed(datetime(2026, 7, 31, 14, 12, tzinfo=zone), now, "5")
+        )
+
+    def test_forming_bar_end_time_is_not_treated_as_stale_quote(self):
+        zone = ZoneInfo("Asia/Shanghai")
+        now = datetime(2026, 7, 31, 14, 18, tzinfo=zone)
+        rows = pd.DataFrame(
+            [["2026-07-31 14:20:00", 10.0, 10.1, 10.2, 9.9, 100, 101000]],
+            columns=["时间", "开盘", "收盘", "最高", "最低", "成交量", "成交额"],
+        )
+        rows["时间"] = pd.to_datetime(rows["时间"])
+
+        quote = MarketDataService()._build_quote(rows, 9.8, now, "5")
+
+        self.assertEqual("2026-07-31 14:18:00", quote["quoteTime"])
+        expected = int(datetime(2026, 7, 31, 14, 20, tzinfo=zone).timestamp() * 1000)
+        self.assertEqual(expected, quote["sourceTimestamp"])
+        self.assertFalse(quote["delayedFlag"])
+
+    def test_implausibly_future_bar_is_rejected(self):
+        zone = ZoneInfo("Asia/Shanghai")
+        now = datetime(2026, 7, 31, 14, 18, tzinfo=zone)
+        self.assertTrue(
+            quote_is_delayed(datetime(2026, 7, 31, 14, 25, tzinfo=zone), now, "5")
+        )
+
+    @patch.object(MarketDataService, "_load_quote_details", return_value=({}, None))
+    @patch.object(MarketDataService, "_fetch_minutes", side_effect=RuntimeError("upstream failed"))
+    def test_refresh_failure_keeps_cached_snapshot_stale(self, _minute_fetch, _detail_fetch):
+        service = MarketDataService()
+        service._put_cache(
+            ("000001.SZ", "STOCK", "5", None),
+            {"stale": False, "warnings": [], "quote": {"lastPrice": 10.0}},
+        )
+
+        snapshot = service.snapshot("000001.SZ", "STOCK", "5", None, True)
+
+        self.assertTrue(snapshot["stale"])
+        self.assertIn("cached data is returned", snapshot["warnings"][-1])
+
+    def test_empty_snapshot_does_not_reference_missing_source(self):
+        zone = ZoneInfo("Asia/Shanghai")
+        result = MarketDataService._empty_snapshot(
+            "000001.SZ", "STOCK", "1", datetime(2026, 7, 29, 10, 0, tzinfo=zone), "NO_DATA"
+        )
+        self.assertEqual("NO_DATA", result["source"])
 
 
 if __name__ == "__main__":

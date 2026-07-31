@@ -1,6 +1,6 @@
-# AKShare market data service
+# AKShare market data and news service
 
-This service provides one-security-at-a-time quotes, minute bars, and the current intraday daily bar to the Java quant backend. It does not scan the full market during trading hours.
+This service provides one-security-at-a-time quotes, minute bars, the current intraday daily bar, and public financial news to the Java quant backend. It does not scan the full market during trading hours.
 
 ## Start on Windows
 
@@ -13,11 +13,15 @@ After startup:
 
 - Health: http://127.0.0.1:18081/health
 - OpenAPI: http://127.0.0.1:18081/docs
-- Example: http://127.0.0.1:18081/api/market/snapshot/000001.SZ?securityType=STOCK&period=1
+- Market example: http://127.0.0.1:18081/api/market/snapshot/000001.SZ?securityType=STOCK&period=1
+- News example: http://127.0.0.1:18081/api/news/search?keyword=A%E8%82%A1&tradeDate=2026-07-30&limit=20
 
 ## Data rules
 
 - Minute bars and the intraday daily bar are not persisted into the official daily K table.
 - AKShare minute volume is converted from lots to shares.
 - Public quotes are not exchange-direct data; clients must display quote time and stale status.
-- The Python cache defaults to 10 seconds and is configurable in application.yaml.
+- Market cache defaults to 10 seconds and is configurable in application.yaml.
+- News combines related-security news, Eastmoney financial flashes, and CLS flashes exposed by AKShare.
+- News is filtered by trade date and topic keywords, deduplicated by headline, and cached for 60 seconds.
+- Public news and market data are research inputs only and are not trading instructions.

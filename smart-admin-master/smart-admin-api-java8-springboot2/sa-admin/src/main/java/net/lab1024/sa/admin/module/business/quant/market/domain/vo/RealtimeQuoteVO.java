@@ -17,6 +17,10 @@ public class RealtimeQuoteVO {
     private BigDecimal openPrice;
     private BigDecimal highPrice;
     private BigDecimal lowPrice;
+    @Schema(description = "交易所当日涨停价；数据源无法可靠提供时为空")
+    private BigDecimal upperLimitPrice;
+    @Schema(description = "交易所当日跌停价；数据源无法可靠提供时为空")
+    private BigDecimal lowerLimitPrice;
     private Long volume;
     private BigDecimal amount;
     @Schema(description = "小数形式，例如0.01表示1%")

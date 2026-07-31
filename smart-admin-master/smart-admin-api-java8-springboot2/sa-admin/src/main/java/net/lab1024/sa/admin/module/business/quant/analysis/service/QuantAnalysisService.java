@@ -1,9 +1,8 @@
 package net.lab1024.sa.admin.module.business.quant.analysis.service;
 
-import net.lab1024.sa.admin.module.business.quant.analysis.client.MavenChoiceNewsClient;
+import net.lab1024.sa.admin.module.business.quant.analysis.client.AkshareNewsClient;
 import net.lab1024.sa.admin.module.business.quant.analysis.client.EastmoneyAnalysisClient;
-import net.lab1024.sa.admin.module.business.quant.analysis.client.EastmoneyIndexClient;
-import net.lab1024.sa.admin.module.business.quant.analysis.client.EastmoneyNewsClient;
+import net.lab1024.sa.admin.module.business.quant.analysis.client.QuantIndexClient;
 import net.lab1024.sa.admin.module.business.quant.analysis.domain.dto.HistoricalSnapshotDTO;
 import net.lab1024.sa.admin.module.business.quant.analysis.domain.form.MarketAnalysisQueryForm;
 import net.lab1024.sa.admin.module.business.quant.analysis.domain.vo.IndexQuoteVO;
@@ -57,13 +56,10 @@ public class QuantAnalysisService {
     private EastmoneyAnalysisClient analysisClient;
 
     @Resource
-    private EastmoneyIndexClient indexClient;
+    private QuantIndexClient indexClient;
 
     @Resource
-    private EastmoneyNewsClient newsClient;
-
-    @Resource
-    private MavenChoiceNewsClient mavenChoiceNewsClient;
+    private AkshareNewsClient akshareNewsClient;
 
     public ResponseDTO<MarketAnalysisVO> analyze(MarketAnalysisQueryForm form) {
         LocalDate today = LocalDate.now(CHINA_ZONE);
@@ -81,7 +77,7 @@ public class QuantAnalysisService {
         vo.setRealtimeFlag(today.equals(tradeDate));
         vo.setDataTime(LocalDateTime.now(CHINA_ZONE));
         vo.setMarketSource("东方财富行业/概念公开行情");
-        vo.setNewsSource("东方财富公开资讯搜索");
+        vo.setNewsSource("AKShare公开资讯（东方财富/财联社）");
         vo.setMatchedKeywords(tokens);
         vo.setDataNote(today.equals(tradeDate)
                 ? "今日数据为最新行情快照，盘中数值会持续变化。"
@@ -119,30 +115,16 @@ public class QuantAnalysisService {
         }
 
         List<MarketEventVO> events = Collections.emptyList();
-        if (mavenChoiceNewsClient != null && mavenChoiceNewsClient.isEnabledAndConfigured() && !vo.getRelatedSecurities().isEmpty()) {
-            try {
-                List<String> codes = vo.getRelatedSecurities().stream()
-                        .map(ThemeSecurityVO::getSymbol)
-                        .filter(StringUtils::isNotBlank)
-                        .collect(Collectors.toList());
-                events = mavenChoiceNewsClient.searchNews(codes, tradeDate, 20);
-                if (!events.isEmpty()) {
-                    vo.setNewsSource("东方财富Choice量化资讯");
-                }
-            } catch (Exception e) {
-                vo.getWarnings().add("Choice资讯暂时不可用，已自动切换公开资讯源");
-            }
-        }
-        if (events.isEmpty()) {
-            try {
-                String newsKeyword = isWholeMarket(keyword) ? "A股" : keyword;
-                events = newsClient == null
-                        ? analysisClient.searchNews(newsKeyword, tradeDate, 20)
-                        : newsClient.searchNews(newsKeyword, tradeDate, 20);
-                vo.setNewsSource("东方财富公开资讯搜索");
-            } catch (Exception e) {
-                vo.getWarnings().add("热点资讯暂时不可用，请稍后重试");
-            }
+        try {
+            String newsKeyword = isWholeMarket(keyword) ? "A股" : keyword;
+            List<String> codes = vo.getRelatedSecurities().stream()
+                    .map(ThemeSecurityVO::getSymbol)
+                    .filter(StringUtils::isNotBlank)
+                    .collect(Collectors.toList());
+            events = akshareNewsClient.searchNews(newsKeyword, tokens, codes, tradeDate, 20);
+            vo.setNewsSource("AKShare公开资讯（东方财富/财联社）");
+        } catch (Exception e) {
+            vo.getWarnings().add("AKShare热点资讯暂时不可用，请确认本地AKShare服务已启动");
         }
         vo.setEvents(events);
         if (events.isEmpty()) {

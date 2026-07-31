@@ -126,6 +126,8 @@ public class QuantRealtimeMarketService {
         quote.setOpenPrice(row.getBigDecimal("openPrice"));
         quote.setHighPrice(row.getBigDecimal("highPrice"));
         quote.setLowPrice(row.getBigDecimal("lowPrice"));
+        quote.setUpperLimitPrice(row.getBigDecimal("upperLimitPrice"));
+        quote.setLowerLimitPrice(row.getBigDecimal("lowerLimitPrice"));
         quote.setVolume(row.getLong("volume"));
         quote.setAmount(row.getBigDecimal("amount"));
         quote.setTurnoverRate(row.getBigDecimal("turnoverRate"));
@@ -167,13 +169,20 @@ public class QuantRealtimeMarketService {
             JSONObject row = rows.getJSONObject(i);
             MinuteKlineVO bar = new MinuteKlineVO();
             bar.setTime(parseDateTime(row.getString("time")));
+            bar.setBarStart(parseDateTime(row.getString("barStart")));
+            bar.setBarEnd(parseDateTime(row.getString("barEnd")));
+            bar.setEventTime(parseDateTime(row.getString("eventTime")));
+            bar.setAvailableTime(parseDateTime(row.getString("availableTime")));
+            bar.setIngestedAt(LocalDateTime.now());
             bar.setOpenPrice(row.getBigDecimal("openPrice"));
             bar.setHighPrice(row.getBigDecimal("highPrice"));
             bar.setLowPrice(row.getBigDecimal("lowPrice"));
             bar.setClosePrice(row.getBigDecimal("closePrice"));
             bar.setVolume(row.getLong("volume"));
             bar.setAmount(row.getBigDecimal("amount"));
-            if (bar.getTime() != null && bar.getOpenPrice() != null && bar.getClosePrice() != null) {
+            if (bar.getBarEnd() == null) bar.setBarEnd(bar.getTime());
+            if (bar.getTime() == null) bar.setTime(bar.getBarEnd());
+            if (bar.getBarEnd() != null && bar.getOpenPrice() != null && bar.getClosePrice() != null) {
                 result.add(bar);
             }
         }

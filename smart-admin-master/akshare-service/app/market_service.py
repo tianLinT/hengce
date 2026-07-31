@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, time as day_time, timedelta
 from typing import Any, Dict, List, Optional, Tuple
@@ -60,10 +61,23 @@ class MarketDataService:
                 return cached
 
         try:
-            frame = self._fetch_minutes(code, normalized_type, period, requested_date)
-            quote_details, quote_detail_warning = self._load_quote_details(
-                code, normalized_type, force_refresh
-            )
+            # The two calls use independent upstreams, so run them concurrently.
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                minute_future = executor.submit(
+                    self._fetch_minutes,
+                    code,
+                    normalized_type,
+                    period,
+                    requested_date,
+                )
+                detail_future = executor.submit(
+                    self._load_quote_details,
+                    code,
+                    normalized_type,
+                    force_refresh,
+                )
+                frame = minute_future.result()
+                quote_details, quote_detail_warning = detail_future.result()
             result = self._build_snapshot(
                 frame,
                 normalized_symbol,
@@ -97,9 +111,25 @@ class MarketDataService:
         requested_date: Optional[date],
     ) -> pd.DataFrame:
         target = requested_date or datetime.now(self._zone).date()
-        start = target - timedelta(days=CONFIG.market.lookback_days)
+        start = (
+            target
+            if requested_date is None
+            else target - timedelta(days=CONFIG.market.lookback_days)
+        )
         start_text = f"{start:%Y-%m-%d} 00:00:00"
         end_text = f"{target:%Y-%m-%d} 23:59:59"
+
+        # The Sina endpoint is much faster for current A-share and ETF minutes.
+        # Keep Eastmoney as the fallback and as the historical/BSE source.
+        if requested_date is None and not code.startswith(("4", "8")):
+            try:
+                frame = self._fetch_sina_minutes(code, period)
+                return self._normalize_minute_frame(frame, "SINA_PUBLIC")
+            except Exception:
+                live_source_warning = "新浪分钟行情连接失败，已自动切换东方财富公开行情"
+        else:
+            live_source_warning = None
+
         try:
             if security_type == "ETF":
                 frame = ak.fund_etf_hist_min_em(
@@ -117,15 +147,28 @@ class MarketDataService:
                     period=period,
                     adjust="",
                 )
-            source = "EASTMONEY_PUBLIC"
-            source_warning = None
-        except Exception as eastmoney_error:
+            return self._normalize_minute_frame(
+                frame, "EASTMONEY_PUBLIC", live_source_warning
+            )
+        except Exception:
             try:
                 frame = self._fetch_sina_minutes(code, period)
-                source = "SINA_PUBLIC"
-                source_warning = "东方财富分钟行情连接失败，已自动切换新浪公开行情"
+                return self._normalize_minute_frame(
+                    frame,
+                    "SINA_PUBLIC",
+                    "东方财富分钟行情连接失败，已自动切换新浪公开行情",
+                )
             except Exception as sina_error:
-                raise MarketDataError("东方财富和新浪分钟行情均暂时无法连接") from sina_error
+                raise MarketDataError(
+                    "新浪和东方财富分钟行情均暂时无法连接"
+                ) from sina_error
+
+    @staticmethod
+    def _normalize_minute_frame(
+        frame: pd.DataFrame,
+        source: str,
+        source_warning: Optional[str] = None,
+    ) -> pd.DataFrame:
         if frame is None or frame.empty:
             return pd.DataFrame()
         required = {"时间", "开盘", "收盘", "最高", "最低", "成交量", "成交额"}
@@ -144,7 +187,6 @@ class MarketDataService:
         return result.dropna(
             subset=["时间", "开盘", "收盘", "最高", "最低"]
         )
-
     @staticmethod
     def _fetch_sina_minutes(code: str, period: str) -> pd.DataFrame:
         if code.startswith(("4", "8")):
@@ -183,6 +225,7 @@ class MarketDataService:
         quote_detail_warning: Optional[str] = None,
     ) -> Dict[str, Any]:
         now = datetime.now(self._zone)
+        quote_details = dict(quote_details or {})
         source = frame.attrs.get("source", "EASTMONEY_PUBLIC")
         source_warning = frame.attrs.get("source_warning")
         frame = filter_trading_session_rows(frame)
@@ -214,20 +257,21 @@ class MarketDataService:
             )
 
         previous_dates = [item for item in available_dates if item < target_date]
-        previous_close = None
+        previous_close = number(quote_details.pop("prevClose", None))
         if previous_dates:
             previous_rows = frame[frame["交易日"] == previous_dates[-1]]
             if not previous_rows.empty:
                 previous_close = number(previous_rows.iloc[-1]["收盘"])
 
-        quote = self._build_quote(quote_rows, previous_close, now)
-        quote.update(quote_details or {})
+        quote = self._build_quote(quote_rows, previous_close, now, period)
+        quote.update(quote_details)
         market_status = resolve_market_status(target_date, now)
+        target_rows.attrs["period"] = period
         minute_bars = self._minute_bars(target_rows)
         daily_bar = self._daily_bar(
             target_rows, target_date, previous_close, market_status
         )
-        if market_status != "TRADING" and latest_available_date == now.date():
+        if market_status not in {"TRADING_AM", "TRADING_PM"} and latest_available_date == now.date():
             quote["delayedFlag"] = False
         if latest_available_date < now.date():
             quote["delayedFlag"] = True
@@ -253,6 +297,7 @@ class MarketDataService:
         rows: pd.DataFrame,
         previous_close: Optional[float],
         now: datetime,
+        period: str,
     ) -> Dict[str, Any]:
         if rows.empty:
             return {}
@@ -261,7 +306,17 @@ class MarketDataService:
         last_price = number(last["收盘"])
         change_amount = subtract(last_price, previous_close)
         change_pct = divide(change_amount, previous_close)
-        quote_time = last["时间"].to_pydatetime().replace(tzinfo=self._zone)
+        source_quote_time = last["时间"].to_pydatetime().replace(tzinfo=self._zone)
+        # Sina labels the currently forming bar with its end time. Use the
+        # fetch time as the quote timestamp while retaining the raw bar time
+        # in sourceTimestamp; otherwise a 5-minute bar looks several minutes
+        # into the future and Java rejects it as invalid.
+        future_tolerance = timedelta(minutes=period_minutes(period), seconds=30)
+        quote_time = (
+            now
+            if now < source_quote_time <= now + future_tolerance
+            else source_quote_time
+        )
         return {
             "lastPrice": last_price,
             "prevClose": previous_close,
@@ -273,17 +328,14 @@ class MarketDataService:
             "changeAmount": change_amount,
             "changePct": change_pct,
             "quoteTime": iso_datetime(quote_time),
-            "sourceTimestamp": int(quote_time.timestamp() * 1000),
-            "delayedFlag": quote_time < now - timedelta(minutes=2),
+            "sourceTimestamp": int(source_quote_time.timestamp() * 1000),
+            "delayedFlag": quote_is_delayed(source_quote_time, now, period),
         }
 
     def _load_quote_details(
         self, code: str, security_type: str, force_refresh: bool
     ) -> Tuple[Dict[str, Any], Optional[str]]:
-        """Load stock-only valuation fields without downloading all A-share quotes."""
-        if security_type != "STOCK":
-            return {}, None
-
+        """Load previous close and optional valuation fields from a single quote."""
         cached = self._get_quote_detail_cache(code)
         if cached is not None and not force_refresh:
             return cached, None
@@ -295,7 +347,7 @@ class MarketDataService:
             stale = self._get_quote_detail_cache(code, allow_expired=True)
             if stale is not None:
                 return stale, "估值行情刷新失败，当前展示最近一次缓存"
-            return {}, "估值行情暂不可用，换手率、市值和市盈率显示为--"
+            return {}, "盘口补充行情暂不可用，昨收、换手率和估值字段可能显示为--"
 
     @classmethod
     def _fetch_stock_quote_details(cls, code: str) -> Dict[str, Any]:
@@ -306,26 +358,29 @@ class MarketDataService:
 
     @staticmethod
     def _fetch_eastmoney_quote_details(code: str) -> Dict[str, Any]:
-        market_code = 1 if code.startswith("6") else 0
+        market_code = 1 if code.startswith(("5", "6", "9")) else 0
         response = requests.get(
             "https://push2.eastmoney.com/api/qt/stock/get",
             params={
                 "fltt": "2",
                 "invt": "2",
-                "fields": "f168,f164,f116,f117",
+                "fields": "f60,f168,f164,f116,f117,f51,f52",
                 "secid": f"{market_code}.{code}",
             },
-            timeout=5,
+            timeout=(1, 2),
         )
         response.raise_for_status()
         data = (response.json() or {}).get("data")
         if not isinstance(data, dict):
             raise MarketDataError("东方财富单股估值行情为空")
         return {
+            "prevClose": number(data.get("f60")),
             "turnoverRate": number(data.get("f168")),
             "peTtm": number(data.get("f164")),
             "totalMarketValue": number(data.get("f116")),
             "floatMarketValue": number(data.get("f117")),
+            "upperLimitPrice": number(data.get("f51")),
+            "lowerLimitPrice": number(data.get("f52")),
         }
 
     @staticmethod
@@ -337,7 +392,7 @@ class MarketDataService:
         else:
             prefix = "sz"
         response = requests.get(
-            "https://qt.gtimg.cn/q=" + prefix + code, timeout=5
+            "https://qt.gtimg.cn/q=" + prefix + code, timeout=(1, 2)
         )
         response.raise_for_status()
         text = response.content.decode("gbk", errors="replace")
@@ -351,6 +406,7 @@ class MarketDataService:
         float_market_value = number(fields[44])
         total_market_value = number(fields[45])
         return {
+            "prevClose": number(fields[4]),
             "turnoverRate": number(fields[38]),
             "peTtm": number(fields[39]),
             "totalMarketValue": (
@@ -367,9 +423,19 @@ class MarketDataService:
     def _minute_bars(rows: pd.DataFrame) -> List[Dict[str, Any]]:
         result: List[Dict[str, Any]] = []
         for _, row in rows.iterrows():
+            bar_end = row["时间"].to_pydatetime()
+            period = int(str(rows.attrs.get("period", "1")))
+            bar_start = bar_end - timedelta(minutes=period)
+            if bar_end.time() >= day_time(13, 0) and bar_start.time() < day_time(13, 0):
+                bar_start = bar_end.replace(hour=13, minute=0, second=0, microsecond=0)
+            end_text = bar_end.strftime("%Y-%m-%d %H:%M:%S")
             result.append(
                 {
-                    "time": row["时间"].strftime("%Y-%m-%d %H:%M:%S"),
+                    "time": end_text,
+                    "barStart": bar_start.strftime("%Y-%m-%d %H:%M:%S"),
+                    "barEnd": end_text,
+                    "eventTime": end_text,
+                    "availableTime": end_text,
                     "openPrice": number(row["开盘"]),
                     "highPrice": number(row["最高"]),
                     "lowPrice": number(row["最低"]),
@@ -413,7 +479,7 @@ class MarketDataService:
     ) -> Dict[str, Any]:
         return {
             "provider": "AKShare",
-            "source": source,
+            "source": "NO_DATA",
             "symbol": symbol,
             "securityType": security_type,
             "period": period,
@@ -513,15 +579,36 @@ def resolve_market_status(trade_date: date, now: datetime) -> str:
     if trade_date != now.date() or now.weekday() >= 5:
         return "CLOSED"
     current = now.time().replace(tzinfo=None)
-    if current < day_time(9, 30):
+    if current < day_time(9, 15):
         return "PRE_OPEN"
-    if day_time(9, 30) <= current <= day_time(11, 30):
-        return "TRADING"
-    if day_time(11, 30) < current < day_time(13, 0):
-        return "BREAK"
-    if day_time(13, 0) <= current <= day_time(15, 0):
-        return "TRADING"
+    if current < day_time(9, 20):
+        return "AUCTION_CANCELABLE"
+    if current < day_time(9, 25):
+        return "AUCTION_LOCKED"
+    if current < day_time(9, 30):
+        return "PRE_OPEN_WAIT"
+    if current <= day_time(11, 30):
+        return "TRADING_AM"
+    if current < day_time(13, 0):
+        return "LUNCH_BREAK"
+    if current <= day_time(15, 0):
+        return "TRADING_PM"
     return "CLOSED"
+
+
+def period_minutes(value: str) -> int:
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return 1
+
+
+def quote_is_delayed(quote_time: datetime, now: datetime, period: str) -> bool:
+    """Judge freshness using bar period plus public-source network grace."""
+    minutes = period_minutes(period)
+    maximum_age = timedelta(minutes=minutes, seconds=120)
+    maximum_future = timedelta(minutes=minutes, seconds=30)
+    return quote_time < now - maximum_age or quote_time > now + maximum_future
 
 
 def number(value: Any) -> Optional[float]:
