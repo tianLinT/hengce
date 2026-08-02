@@ -1,5 +1,57 @@
 # 衡策量化部署与更新手册（腾讯云 + OrcaTerm）
 
+## 域名与 HTTPS（hengce.cloud）
+
+当前生产入口统一为：
+
+- PC：`https://hengce.cloud/`
+- 移动端：`https://hengce.cloud/mobile/`
+- API：`https://hengce.cloud/api/`
+- `http://hengce.cloud`、`http://www.hengce.cloud` 和
+  `https://www.hengce.cloud` 会跳转到主域名。
+
+前端生产配置使用相对地址 `/api`，因此切换域名不需要重新修改或构建前端；
+Java、AKShare、MySQL 和 Redis 也继续使用 Docker 内网地址。
+
+### 首次从 IP 切换到域名
+
+1. 确认 `hengce.cloud` 和 `www.hengce.cloud` 的 A 记录都指向
+   `124.223.103.178`。截图中两条记录已经正常，但仍建议从本地执行
+   `nslookup hengce.cloud` 再确认公网解析结果。
+2. 在腾讯云申请一张同时包含这两个域名的证书。若控制台分别申请证书，
+   应合并使用能覆盖两个名称的证书，否则访问 `https://www.hengce.cloud`
+   会先出现证书名称不匹配，无法依靠跳转修复。
+3. 下载 Nginx 格式证书，通过 OrcaTerm 上传到服务器并重命名为：
+
+```text
+/opt/hengce-quant/deploy/certs/fullchain.pem
+/opt/hengce-quant/deploy/certs/private.key
+```
+
+4. 将本次更新过的 `docker-compose.yml`、`nginx/default.conf`、
+   `scripts/enable-domain.sh` 上传到服务器的对应位置。该操作不需要上传
+   数据库、JAR 或前端产物。
+5. 在腾讯云防火墙/安全组中放行 TCP `443`，然后执行：
+
+```bash
+cd /opt/hengce-quant/deploy
+sudo ufw allow 443/tcp
+bash scripts/enable-domain.sh
+```
+
+6. 验证主站、移动端、API 转发和跳转：
+
+```bash
+curl -I https://hengce.cloud
+curl -I https://hengce.cloud/mobile/
+curl -I http://www.hengce.cloud
+docker compose logs --tail=100 nginx
+```
+
+确认 HTTPS 正常后，可以继续保留 IP 的 80 端口用于健康检查；普通 IP 页面
+访问会被 Nginx 拒绝匹配域名或跳转，不再作为正式入口。证书到期前必须续期，
+替换两个证书文件后执行 `docker compose restart nginx` 即可生效。
+
 本文档适用于当前项目：Java 8/Spring Boot 2 后端、PC Vue 前端、移动端 Vue、AKShare FastAPI、MySQL 8.0、Redis 和 Nginx。服务器为 Ubuntu 24.04，使用腾讯 OrcaTerm 登录及上传文件。
 
 ## 1. 访问与容器结构
