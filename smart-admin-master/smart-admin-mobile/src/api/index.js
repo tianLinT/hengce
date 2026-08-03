@@ -4,6 +4,9 @@ export const authApi = {
   captcha: () => get('/login/getCaptcha'),
   login: (form) => post('/login', form),
   logout: () => get('/login/logout'),
+  registerApply: (form) => post('/auth/register/apply', form),
+  registerStatus: (form) => post('/auth/register/status', form),
+  registerResubmit: (form) => post('/auth/register/resubmit', form),
 };
 
 export const quantApi = {

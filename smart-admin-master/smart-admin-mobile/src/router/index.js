@@ -3,6 +3,7 @@ import { TOKEN_KEY } from '@/lib/http';
 
 const routes = [
   { path: '/login', component: () => import('@/views/LoginView.vue'), meta: { public: true, title: '登录' } },
+  { path: '/register', component: () => import('@/views/RegisterView.vue'), meta: { public: true, title: '申请注册' } },
   {
     path: '/',
     component: () => import('@/layouts/MobileLayout.vue'),

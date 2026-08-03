@@ -1,0 +1,20 @@
+<template>
+  <view class="page stack">
+    <view class="section-intro"><text class="title">A股行情分析</text><text class="note">指数、资金流向与当日热点</text></view>
+    <PageCard title="主要指数" note="实时行情" flush><scroll-view scroll-x class="indices"><view v-for="item in indices" :key="item.code" class="index-item"><text>{{ item.name }}</text><text class="index-price">{{ price(item.lastPrice) }}</text><text :class="gainClass(item.changePct)">{{ signedPercent(item.changePct) }}</text></view></scroll-view></PageCard>
+    <PageCard title="资金流向" note="行业与概念资金排名"><scroll-view scroll-x class="chips"><text v-for="item in flowTypes" :key="item.value" class="chip" :class="{active:flowType===item.value}" @tap="changeFlow(item.value)">{{ item.label }}</text></scroll-view><view v-if="flowRows.length" class="card flow-list"><view v-for="(item,index) in flowRows" :key="item.sectorCode||item.sectorName||index" class="row" @tap="openSector(item)"><view class="rank">{{ index+1 }}</view><view class="row-main"><text class="name">{{ item.sectorName || item.name }}</text><text class="muted">涨跌 {{ signedPercent(item.changePct) }}</text></view><view class="value" :class="gainClass(item.mainNetInflow ?? item.netInflow)">{{ amount(item.mainNetInflow ?? item.netInflow) }}</view></view></view><view v-else class="empty">暂无资金流向数据</view></PageCard>
+    <PageCard title="行情热点" note="按关键词筛选新闻"><view class="toolbar"><input v-model="keyword" class="input" placeholder="科技、芯片、医药等" confirm-type="search" @confirm="loadAnalysis" /><button class="search-btn" :loading="loading" @tap="loadAnalysis">查询</button></view><view v-if="news.length" class="news-list"><view v-for="(item,index) in news.slice(0,20)" :key="item.eventId||item.id||index" class="news-item" @tap="openNews(item)"><text>{{ item.title }}</text><text>{{ item.sourceName || item.source || '财经资讯' }} · {{ dateTime(item.publishTime || item.eventTime) }}</text></view></view><view v-else class="empty">暂无热点资讯</view></PageCard>
+  </view>
+</template>
+
+<script setup>
+import { ref } from 'vue'; import { onShow } from '@dcloudio/uni-app'; import PageCard from '@/components/PageCard.vue'; import { quantApi } from '@/api'; import { requireAuth } from '@/lib/session'; import { go } from '@/lib/navigation'; import { amount, dateTime, gainClass, price, signedPercent } from '@/utils/format';
+const indices=ref([]),flowRows=ref([]),flowType=ref('ALL'),keyword=ref(''),news=ref([]),loading=ref(false);const flowTypes=[{label:'全部',value:'ALL'},{label:'行业',value:'INDUSTRY'},{label:'概念',value:'CONCEPT'}];
+async function loadIndices(){indices.value=(await quantApi.indexQuotes()).data||[];}async function changeFlow(value){flowType.value=value;const d=(await quantApi.fundFlow(value,20)).data||{};flowRows.value=d.sectors||d.items||d.rankings||[];}async function loadAnalysis(){loading.value=true;try{const d=(await quantApi.analysisOverview({keyword:keyword.value,pageNum:1,pageSize:30})).data||{};news.value=d.news||d.events||d.hotNews||[];}finally{loading.value=false;}}
+function openSector(item){go(`/pages/market/news?keyword=${encodeURIComponent(item.sectorName||item.name||'全市场')}&sectorType=${item.sectorType||flowType.value}`);}function openNews(item){const url=item.sourceUrl||item.url;if(url)uni.setClipboardData({data:url});else go(`/pages/market/news?keyword=${encodeURIComponent(keyword.value||'全市场')}`);}
+onShow(()=>{if(requireAuth())Promise.allSettled([loadIndices(),changeFlow(flowType.value),loadAnalysis()]);});
+</script>
+
+<style scoped>
+.indices{white-space:nowrap}.index-item{box-sizing:border-box;width:225rpx;padding:23rpx;border-right:1rpx solid #edf0f2;display:inline-flex;flex-direction:column;color:#727b84;font-size:22rpx}.index-price{margin:8rpx 0;color:#2a3036;font-size:31rpx;font-weight:700}.flow-list{margin-top:20rpx}.rank{width:46rpx;color:#9a6a23;font-weight:700}.search-btn{width:120rpx;height:76rpx;margin:0;background:#b42330;color:#fff;font-size:24rpx;line-height:76rpx}.news-item{padding:20rpx 0;border-bottom:1rpx solid #edf0f2;display:flex;flex-direction:column;line-height:1.5}.news-item text:last-child{margin-top:8rpx;color:#9098a0;font-size:20rpx}
+</style>

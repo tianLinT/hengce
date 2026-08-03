@@ -36,9 +36,9 @@
     <PageSection title="持仓观察" description="按市值从高到低">
       <template #action><a-button type="link" size="small" @click="router.push('/decision')">查看全部</a-button></template>
       <div v-if="positions.length" class="mobile-list">
-        <div v-for="item in positions.slice(0, 5)" :key="item.positionId" class="list-row">
+        <div v-for="item in positions.slice(0, 5)" :key="item.positionId" class="list-row position-row" role="button" tabindex="0" @click="openPositionDecision(item)" @keydown.enter="openPositionDecision(item)">
           <div class="list-row-main"><strong>{{ item.securityName }}</strong><small>{{ item.symbol }} · 仓位 {{ percent(item.positionPct) }}</small></div>
-          <div class="list-row-value"><strong>{{ money(item.marketValue) }}</strong><small :class="gainClass(item.profitPct)">{{ signedPercent(item.profitPct) }}</small></div>
+          <div class="list-row-value"><strong>{{ money(item.marketValue) }}</strong><small :class="gainClass(item.profitPct)">{{ signedPercent(item.profitPct) }}</small></div><RightOutlined class="position-arrow" />
         </div>
       </div>
       <div v-else class="empty-block"><a-empty description="尚未录入持仓" /></div>
@@ -99,6 +99,10 @@ async function load() {
   if (health.status === 'fulfilled') Object.assign(monitor, health.value.data || {});
   loading.value = false;
 }
+function openPositionDecision(item) {
+  localStorage.setItem('hengce_mobile_security', JSON.stringify(item));
+  router.push('/decision');
+}
 function taskName(value) { return ({ SUCCESS: '正常', RUNNING: '同步中', FAILED: '失败', PARTIAL_SUCCESS: '部分成功' }[value] || '暂无记录'); }
 onMounted(load);
 </script>
@@ -106,5 +110,6 @@ onMounted(load);
 <style scoped>
 .home-hero { min-height: 112px; padding: 18px; border-radius: 8px; background: #262c33; color: #fff; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .home-hero span { color: #c3c9cf; font-size: 11px; }.home-hero h1 { margin: 5px 0 3px; font-size: 22px; letter-spacing: 0; }.home-hero p { margin: 0; color: #aeb5bc; font-size: 12px; }.home-hero > svg { font-size: 36px; }.home-hero > svg.safe { color: #40b780; }.home-hero > svg.blocked { color: #e45867; }
+.position-row { cursor: pointer; transition: background-color .16s ease, transform .12s ease; } .position-row:hover { background: #f8f9fa; } .position-row:active { transform: scale(.995); } .position-row:focus-visible { outline: 2px solid rgba(180,35,48,.28); outline-offset: -2px; } .position-arrow { flex: none; color: #a7aeb5; font-size: 13px; }
 .index-scroll { min-height: 92px; overflow-x: auto; display: flex; scrollbar-width: none; }.index-scroll article { min-width: 118px; padding: 14px; border-right: 1px solid #edf0f2; display: flex; flex-direction: column; }.index-scroll article span { color: #737b84; font-size: 11px; }.index-scroll article strong { margin-top: 5px; font-size: 16px; }.index-scroll article small { margin-top: 3px; font-size: 11px; }
 </style>

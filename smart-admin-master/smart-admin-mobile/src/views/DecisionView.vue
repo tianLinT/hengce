@@ -53,7 +53,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import dayjs from 'dayjs';
 import { message } from 'ant-design-vue';
 import { PlusOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons-vue';
@@ -64,15 +64,38 @@ import { quantApi } from '@/api'; import { gainClass, money, percent, price, sig
 const tabs = [{ key: 'analysis', label: '决策分析' }, { key: 'positions', label: '现有持仓' }, { key: 'paper', label: '模拟盘' }];
 const tab = ref('analysis'); const picker = ref(); const positionPicker = ref(); const selected = ref(); const decision = ref(); const loading = ref(false); const overview = reactive({ positions: [] }); const paper = reactive({ account: null, positions: [] });
 const positions = computed(() => overview.positions || []); const positionVisible = ref(false); const positionPickerPending = ref(false); const positionSecurity = ref(); const positionForm = reactive({ positionId: undefined, securityId: undefined, quantity: 0, availableQuantity: 0, costPrice: undefined, firstBuyDate: null, remark: '' });
+let positionPickerFallbackTimer;
+let positionModalReopenTimer;
 const paperMetrics = computed(() => [{ label: '账户权益', value: money(paper.account?.totalEquity) }, { label: '可用资金', value: money(paper.account?.availableCash) }, { label: '模拟持仓', value: `${paper.positions?.length || 0}只` }, { label: '账户状态', value: paper.account?.accountStatus || '未开户' }]);
 async function load() { const [a, b] = await Promise.allSettled([quantApi.overview(false), quantApi.paperOverview()]); if (a.status === 'fulfilled') Object.assign(overview, a.value.data || {}); if (b.status === 'fulfilled') Object.assign(paper, b.value.data || {}); }
 function choose(item) { selected.value = item; decision.value = null; }
 async function analyze() { loading.value = true; try { decision.value = (await quantApi.analyze({ securityId: selected.value.securityId, forceRefresh: true })).data; } finally { loading.value = false; } }
 function selectForAnalysis(item) { selected.value = item; tab.value = 'analysis'; analyze(); }
 function openPosition(item) { positionSecurity.value = item ? { securityId: item.securityId, securityName: item.securityName, symbol: item.symbol } : null; Object.assign(positionForm, item ? { ...item, firstBuyDate: item.firstBuyDate ? dayjs(item.firstBuyDate) : null } : { positionId: undefined, securityId: undefined, quantity: 0, availableQuantity: 0, costPrice: undefined, firstBuyDate: null, remark: '' }); positionVisible.value = true; }
-function openPositionSecurityPick() { positionPickerPending.value = true; positionVisible.value = false; }
-function handlePositionAfterClose() { if (positionPickerPending.value) { positionPickerPending.value = false; positionPicker.value?.open(); } }
-function finishPositionSecurityPick() { positionVisible.value = true; }
+function clearPositionPickerTimers() {
+  window.clearTimeout(positionPickerFallbackTimer);
+  window.clearTimeout(positionModalReopenTimer);
+}
+function showPositionSecurityPicker() {
+  if (!positionPickerPending.value) return;
+  positionPickerPending.value = false;
+  window.clearTimeout(positionPickerFallbackTimer);
+  positionPicker.value?.open();
+}
+function openPositionSecurityPick() {
+  clearPositionPickerTimers();
+  positionPickerPending.value = true;
+  positionVisible.value = false;
+  // Some mobile WebViews do not reliably fire Modal.afterClose.
+  positionPickerFallbackTimer = window.setTimeout(showPositionSecurityPicker, 360);
+}
+function handlePositionAfterClose() { showPositionSecurityPicker(); }
+function finishPositionSecurityPick() {
+  positionPickerPending.value = false;
+  window.clearTimeout(positionPickerFallbackTimer);
+  window.clearTimeout(positionModalReopenTimer);
+  positionModalReopenTimer = window.setTimeout(() => { positionVisible.value = true; }, 320);
+}
 function choosePosition(item) { positionSecurity.value = item; positionForm.securityId = item.securityId; }
 async function savePosition() { if (!positionForm.securityId) return message.warning('请选择标的'); await quantApi.savePosition({ ...positionForm, firstBuyDate: positionForm.firstBuyDate?.format('YYYY-MM-DD') }); positionVisible.value = false; message.success('持仓已保存'); await load(); }
 async function deletePosition(id) { await quantApi.deletePosition(id); await load(); }
@@ -92,6 +115,7 @@ async function restoreSelectedSecurity() {
   }
 }
 onMounted(async () => { await Promise.all([load(), restoreSelectedSecurity()]); });
+onBeforeUnmount(clearPositionPickerTimers);
 </script>
 
 <style scoped>

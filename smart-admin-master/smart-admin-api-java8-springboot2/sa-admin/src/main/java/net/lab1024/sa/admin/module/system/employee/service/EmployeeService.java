@@ -389,4 +389,9 @@ public class EmployeeService {
         return employeeDao.getByLoginName(loginName, null);
     }
 
+    /** 根据手机号查询正式员工，用于注册申请的重复校验。 */
+    public EmployeeEntity getByPhone(String phone) {
+        return employeeDao.getByPhone(phone, null);
+    }
+
 }

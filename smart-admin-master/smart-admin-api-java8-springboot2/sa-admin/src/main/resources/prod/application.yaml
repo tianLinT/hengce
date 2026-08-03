@@ -56,3 +56,13 @@ akshare-market:
   connect-timeout-millis: 3000
   read-timeout-millis: 12000
   cache-seconds: 10
+
+# 微信小程序服务端登录。AppSecret 只能保存在后端，禁止写入任何前端源码或日志。
+weixin-mini-program:
+  enabled: true
+  app-id: wx5c5dba743c35dfaf
+  app-secret: 5a8aeee40d6d3ea2b023862d564eace7
+  session-url: https://api.weixin.qq.com/sns/jscode2session
+  bind-ticket-seconds: 300
+  default-department-id: 9
+  default-role-id: 59
