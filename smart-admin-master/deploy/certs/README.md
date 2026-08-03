@@ -1,8 +1,10 @@
-# HTTPS certificates
+# HTTPS certificate files
 
-The production server expects these files in `/opt/hengce-quant/deploy/certs`:
+Place the production certificate files here on the server only:
 
-- `fullchain.pem`: server certificate followed by intermediate certificates
+- `fullchain.pem`: certificate plus intermediate certificate chain
 - `private.key`: matching private key
 
-Never commit certificate or private-key files to Git.
+The certificate must cover both `hengce.cloud` and `www.hengce.cloud`. These
+files are ignored by Git and must never be included in a release package or
+shared with other people.
