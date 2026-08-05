@@ -42,6 +42,7 @@ public class QuantRollingBacktestService {
     private final QuantRollingStrategyTuningEngine tuningEngine = new QuantRollingStrategyTuningEngine();
 
     public ResponseDTO<RollingBacktestResultVO> run(RollingBacktestForm form) {
+        System.out.println();
         String validation = validate(form);
         if (validation != null) return ResponseDTO.userErrorParam(validation);
         try {
