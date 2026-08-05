@@ -24,6 +24,8 @@ import net.lab1024.sa.base.common.constant.RequestHeaderConst;
 import net.lab1024.sa.base.common.constant.StringConst;
 import net.lab1024.sa.base.common.domain.RequestUser;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
+import net.lab1024.sa.base.common.domain.SystemEnvironment;
+import net.lab1024.sa.base.common.enumeration.SystemEnvironmentEnum;
 import net.lab1024.sa.base.common.domain.UserPermission;
 import net.lab1024.sa.base.common.enumeration.UserTypeEnum;
 import net.lab1024.sa.base.common.util.SmartBeanUtil;
@@ -104,6 +106,9 @@ public class LoginService implements StpInterface {
     private CaptchaService captchaService;
 
     @Resource
+    private SystemEnvironment systemEnvironment;
+
+    @Resource
     private ConfigService configService;
 
     @Resource
@@ -155,10 +160,15 @@ public class LoginService implements StpInterface {
             return ResponseDTO.userErrorParam("登录设备暂不支持！");
         }
 
-        // 校验 图形验证码
-        ResponseDTO<String> checkCaptcha = captchaService.checkCaptcha(loginForm);
-        if (!checkCaptcha.getOk()) {
-            return ResponseDTO.error(UserErrorCode.PARAM_ERROR, checkCaptcha.getMsg());
+        // 本地开发与测试环境的小程序跳过验证码，预发布和生产环境仍保留校验。
+        SystemEnvironmentEnum environment = systemEnvironment.getCurrentEnvironment();
+        boolean localMiniProgramLogin = loginDeviceEnum == LoginDeviceEnum.WEIXIN_MP
+                && (environment == SystemEnvironmentEnum.DEV || environment == SystemEnvironmentEnum.TEST);
+        if (!localMiniProgramLogin) {
+            ResponseDTO<String> checkCaptcha = captchaService.checkCaptcha(loginForm);
+            if (!checkCaptcha.getOk()) {
+                return ResponseDTO.error(UserErrorCode.PARAM_ERROR, checkCaptcha.getMsg());
+            }
         }
 
         // 验证登录名
@@ -219,33 +229,29 @@ public class LoginService implements StpInterface {
             // 移除邮箱验证码
             deleteEmailCode(employeeEntity.getEmployeeId());
         }
-
-        // 获取员工信息
-        RequestEmployee requestEmployee = loadLoginInfo(employeeEntity);
-
-        // 放入缓存
-        loginEmployeeCache.put(employeeEntity.getEmployeeId(), requestEmployee);
-
-        // 移除登录失败
-        securityLoginService.removeLoginFail(employeeEntity.getEmployeeId(), UserTypeEnum.ADMIN_EMPLOYEE);
-
-        // 获取登录结果信息
-        String token = StpUtil.getTokenValue();
-        LoginResultVO loginResultVO = getLoginResult(requestEmployee, token);
-
-        //保存登录记录
-        saveLoginLog(employeeEntity, ip, userAgent, superPasswordFlag ? "万能密码登录" : loginDeviceEnum.getDesc(), LoginLogResultEnum.LOGIN_SUCCESS);
-
-        // 设置 token
-        loginResultVO.setToken(token);
-
-        // 清除权限缓存
-        permissionCache.remove(employeeEntity.getEmployeeId());
-
-        return ResponseDTO.ok(loginResultVO);
+        return ResponseDTO.ok(finishLogin(employeeEntity, ip, userAgent,
+                superPasswordFlag ? "万能密码登录" : loginDeviceEnum.getDesc()));
     }
 
+    /** 为完成身份校验的员工签发现有 Sa-Token 登录结果。 */
+    public LoginResultVO loginEmployee(EmployeeEntity employeeEntity, LoginDeviceEnum loginDevice,
+                                       String ip, String userAgent, String remark) {
+        String loginId = UserTypeEnum.ADMIN_EMPLOYEE.getValue() + StringConst.COLON + employeeEntity.getEmployeeId();
+        StpUtil.login(loginId, String.valueOf(loginDevice.getDesc()));
+        return finishLogin(employeeEntity, ip, userAgent, remark);
+    }
 
+    private LoginResultVO finishLogin(EmployeeEntity employeeEntity, String ip, String userAgent, String remark) {
+        RequestEmployee requestEmployee = loadLoginInfo(employeeEntity);
+        loginEmployeeCache.put(employeeEntity.getEmployeeId(), requestEmployee);
+        securityLoginService.removeLoginFail(employeeEntity.getEmployeeId(), UserTypeEnum.ADMIN_EMPLOYEE);
+        String token = StpUtil.getTokenValue();
+        LoginResultVO result = getLoginResult(requestEmployee, token);
+        saveLoginLog(employeeEntity, ip, userAgent, remark, LoginLogResultEnum.LOGIN_SUCCESS);
+        result.setToken(token);
+        permissionCache.remove(employeeEntity.getEmployeeId());
+        return result;
+    }
     /**
      * 获取登录结果信息
      */

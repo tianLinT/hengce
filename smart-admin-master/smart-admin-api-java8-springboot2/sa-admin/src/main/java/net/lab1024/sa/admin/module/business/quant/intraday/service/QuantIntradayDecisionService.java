@@ -56,14 +56,19 @@ public class QuantIntradayDecisionService {
     @Resource private QuantIntradayDecisionDao quantIntradayDecisionDao;
 
     public ResponseDTO<QuantIntradayDecisionVO> analyze(Long securityId, boolean forceRefresh) {
-        Long employeeId = currentEmployeeId();
+        return analyzeForEmployee(currentEmployeeId(), securityId, forceRefresh);
+    }
+
+    /** 为后台任务生成指定用户的盘中决策，避免依赖HTTP登录上下文。 */
+    public ResponseDTO<QuantIntradayDecisionVO> analyzeForEmployee(Long employeeId, Long securityId, boolean forceRefresh) {
+        if (employeeId == null) throw new BusinessException("用户ID不能为空");
         QuantSecurityEntity security = quantMarketService.getSecurity(securityId);
         QuantIntradayStrategyConfigEntity config = quantIntradayStrategyConfigService.active();
 
         DecisionAnalyzeForm dailyForm = new DecisionAnalyzeForm();
         dailyForm.setSecurityId(securityId);
         dailyForm.setForceRefresh(false);
-        StockDecisionVO daily = quantDecisionService.analyze(dailyForm).getData();
+        StockDecisionVO daily = quantDecisionService.analyzeForEmployee(employeeId, dailyForm).getData();
         if (daily == null) throw new BusinessException("无法生成日线方向，请先检查历史日K和因子配置");
 
         RealtimeMarketSnapshotVO snapshot = quantRealtimeMarketService

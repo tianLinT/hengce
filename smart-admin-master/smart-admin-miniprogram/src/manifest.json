@@ -1,0 +1,23 @@
+{
+  "name": "衡策量化",
+  "appid": "__UNI__HENGCEQUANT",
+  "description": "A股行情与量化研究工具",
+  "versionName": "1.0.0",
+  "versionCode": "100",
+  "transformPx": false,
+  "mp-weixin": {
+    "appid": "wx5c5dba743c35dfaf",
+    "setting": {
+      "urlCheck": true,
+      "es6": true,
+      "minified": true,
+      "postcss": true
+    },
+    "usingComponents": true,
+    "lazyCodeLoading": "requiredComponents",
+    "permission": {}
+  },
+  "uniStatistics": {
+    "enable": false
+  }
+}

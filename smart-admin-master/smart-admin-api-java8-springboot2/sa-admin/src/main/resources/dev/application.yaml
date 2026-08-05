@@ -54,4 +54,47 @@ akshare-market:
   base-url: ${AKSHARE_MARKET_BASE_URL:http://127.0.0.1:18081}
   connect-timeout-millis: 3000
   read-timeout-millis: 12000
-  cache-seconds: 10
+  cache-seconds: 5
+
+# 微信小程序服务端登录。AppSecret 只能保存在后端，禁止写入任何前端源码或日志。
+weixin-mini-program:
+  enabled: true
+  app-id: wx5c5dba743c35dfaf
+  app-secret: 5a8aeee40d6d3ea2b023862d564eace7
+  session-url: https://api.weixin.qq.com/sns/jscode2session
+  bind-ticket-seconds: 300
+  default-department-id: 9
+  default-role-id: 59
+
+# PushPlus持仓提醒：会员Token到期后会自动按免费额度继续使用；free-token可配置独立免费账号兜底。
+quant:
+  notification:
+    pushplus:
+      enabled: true
+      endpoint: https://www.pushplus.plus/send
+      mode: AUTO
+      member-token: 8f3d68c29e404d7cabadd38beca2adf4
+      free-token: ""
+      owner-employee-id: 1
+      channel: wechat
+      template: html
+      free-fallback-enabled: true
+      duplicate-window-minutes: 30
+      max-per-security-per-day: 5
+      max-per-user-per-day: 50
+      member-daily-limit: 2000
+      free-daily-limit: 200
+      max-attempts: 3
+      retry-delay-minutes: 10
+      connect-timeout-millis: 3000
+      read-timeout-millis: 8000
+      # 好友二维码开放接口：配置完成前保持关闭，secret-key和callback-secret不得提供给前端。
+      open-api-enabled: true
+      secret-key: "ogIU75zasoA_9mXE4sGt_vtgYaK4"
+      access-key-endpoint: https://www.pushplus.plus/api/common/openApi/getAccessKey
+      friend-qr-code-endpoint: https://www.pushplus.plus/api/open/friend/getQrCode
+      friend-qr-code-app-id: ""
+      friend-invite-seconds: 1800
+      friend-invite-scan-count: 1
+      access-key-refresh-ahead-seconds: 300
+      callback-secret: "8e9c2f6a4d1b7a53c0f9812e6b4d79a1f3c85e0d2a76b94f1c6e5380ad27f4b9"

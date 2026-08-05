@@ -6,6 +6,7 @@ import math
 import re
 import threading
 import time
+from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -66,6 +67,7 @@ class NewsDataService:
             tuple(normalized_symbols),
             selected_source,
         )
+        stale = self._get_cache(cache_key, allow_expired=True)
         if not force_refresh:
             cached = self._get_cache(cache_key)
             if cached is not None:
@@ -115,6 +117,8 @@ class NewsDataService:
                         warnings.append(label + "暂时不可用")
 
         if successful_sources == 0:
+            if stale is not None:
+                return stale_result(stale, "AKShare资讯源暂时无法连接，当前展示上一次成功结果")
             raise NewsDataError("AKShare资讯上游暂时无法连接，请稍后重试")
 
         items = deduplicate(events)
@@ -140,6 +144,8 @@ class NewsDataService:
         }
         if items:
             self._put_cache(cache_key, result)
+        elif stale is not None:
+            return stale_result(stale, "AKShare本次刷新未取得匹配资讯，当前展示上一次成功结果")
         return result
 
     @staticmethod
@@ -252,11 +258,20 @@ class NewsDataService:
             tokens=tokens,
             filter_tokens=not whole_market,
         )
-    def _get_cache(self, key: Tuple[Any, ...]) -> Optional[Dict[str, Any]]:
+    def _get_cache(
+        self, key: Tuple[Any, ...], allow_expired: bool = False
+    ) -> Optional[Dict[str, Any]]:
         with self._lock:
             entry = self._cache.get(key)
-            if entry is None or entry.expires_at <= time.monotonic():
+            if entry is None:
                 return None
+            now = time.monotonic()
+            if entry.expires_at <= now:
+                stale_seconds = max(300, CONFIG.news.cache_seconds * 10)
+                if not allow_expired or now > entry.expires_at + stale_seconds:
+                    if now > entry.expires_at + stale_seconds:
+                        self._cache.pop(key, None)
+                    return None
             return entry.value
 
     def _put_cache(self, key: Tuple[Any, ...], value: Dict[str, Any]) -> None:
@@ -307,6 +322,15 @@ def map_frame(
                 "publishTime": publish_time.isoformat(timespec="seconds"),
             }
         )
+    return result
+
+
+def stale_result(cached: Dict[str, Any], warning: str) -> Dict[str, Any]:
+    result = deepcopy(cached)
+    warnings = result.setdefault("warnings", [])
+    if warning not in warnings:
+        warnings.append(warning)
+    result["cacheStatus"] = "STALE"
     return result
 
 

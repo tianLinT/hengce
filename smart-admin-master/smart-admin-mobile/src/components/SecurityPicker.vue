@@ -1,5 +1,5 @@
 <template>
-  <a-drawer v-model:open="visible" title="选择股票或基金" placement="bottom" height="82vh" :destroy-on-close="true" :z-index="1100" :after-open-change="handleOpenChange">
+  <a-drawer v-model:open="visible" title="选择股票或基金" placement="bottom" height="82vh" :destroy-on-close="true" :z-index="1100" @close="notifyClose">
     <div class="drawer-search">
       <a-input-search v-model:value="keyword" size="large" placeholder="代码或名称" enter-button="搜索" @search="search" />
     </div>
@@ -26,8 +26,10 @@ const visible = ref(false);
 const keyword = ref('');
 const loading = ref(false);
 const results = ref([]);
+const closeNotified = ref(false);
 
 function open(initial = '') {
+  closeNotified.value = false;
   keyword.value = initial;
   visible.value = true;
   if (initial) search();
@@ -40,8 +42,16 @@ async function search() {
     results.value = response.data?.list || [];
   } finally { loading.value = false; }
 }
-function choose(item) { emit('choose', item); visible.value = false; }
-function handleOpenChange(open) { if (!open) emit('close'); }
+function notifyClose() {
+  if (closeNotified.value) return;
+  closeNotified.value = true;
+  emit('close');
+}
+function choose(item) {
+  emit('choose', item);
+  visible.value = false;
+  notifyClose();
+}
 function typeName(type) { return ({ STOCK: '股票', ETF: 'ETF', FUND: '基金' }[type] || type); }
 defineExpose({ open });
 </script>

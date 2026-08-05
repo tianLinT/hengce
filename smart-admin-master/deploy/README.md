@@ -54,6 +54,25 @@ docker compose logs --tail=100 nginx
 
 本文档适用于当前项目：Java 8/Spring Boot 2 后端、PC Vue 前端、移动端 Vue、AKShare FastAPI、MySQL 8.0、Redis 和 Nginx。服务器为 Ubuntu 24.04，使用腾讯 OrcaTerm 登录及上传文件。
 
+### 香港服务器检查分时行情延迟
+
+Java 后端通过 Docker 内网 `http://akshare:18081` 调用 AKShare，只有 AKShare
+访问新浪或东方财富公开行情时经过公网。上线或网络调整后执行：
+
+```bash
+cd /opt/hengce-quant/deploy
+bash scripts/benchmark-akshare.sh
+```
+
+`cold(ms)` 是跳过缓存、实际访问公开行情源的耗时，`warm(ms)` 是 10 秒缓存
+响应耗时。建议盘中连续执行 3 次：冷请求多数低于 3000ms、缓存请求低于
+100ms 可正常使用；若冷请求持续高于 5000ms，先查看 `source` 是否频繁切换，
+再执行 `docker compose logs --tail=200 akshare` 排查公开源或香港线路波动。
+
+生产默认参数：Java 内网缓存5秒、Python有效缓存10秒、到期前5秒后台刷新；
+若刷新尚未完成，120秒内立即返回最近快照并继续后台刷新。首次查看一个从未缓存的
+标的仍需等待一次公开源请求，普通轮询不会因为4至5秒的冷请求而阻塞或置灰。
+
 ## 1. 访问与容器结构
 
 - PC端：`http://服务器IP/`

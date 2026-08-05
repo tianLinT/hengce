@@ -1,0 +1,23 @@
+{
+  "name": "hengce-quant-miniprogram",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev:mp-weixin": "uni -p mp-weixin",
+    "build:mp-weixin": "uni build -p mp-weixin",
+    "build:mp-weixin:experience": "uni build -p mp-weixin --mode experience"
+  },
+  "dependencies": {
+    "@dcloudio/uni-app": "3.0.0-alpha-5020320260731001",
+    "@dcloudio/uni-components": "3.0.0-alpha-5020320260731001",
+    "@dcloudio/uni-mp-weixin": "3.0.0-alpha-5020320260731001",
+    "crypto-js": "4.1.1",
+    "sm-crypto": "0.3.13",
+    "vue": "3.4.21"
+  },
+  "devDependencies": {
+    "@dcloudio/types": "^3.4.15",
+    "@dcloudio/vite-plugin-uni": "3.0.0-alpha-5020320260731001",
+    "vite": "5.2.8"
+  }
+}

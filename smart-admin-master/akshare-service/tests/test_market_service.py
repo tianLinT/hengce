@@ -1,10 +1,14 @@
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import Mock, patch
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from app.config import CONFIG
 from app.market_service import (
     MarketDataService,
     normalize_symbol,
@@ -263,6 +267,91 @@ class MarketDataServiceTest(unittest.TestCase):
 
         self.assertTrue(snapshot["stale"])
         self.assertIn("cached data is returned", snapshot["warnings"][-1])
+
+    def test_concurrent_cache_misses_share_one_upstream_refresh(self):
+        service = MarketDataService()
+        upstream_started = Event()
+        release_upstream = Event()
+
+        def fetch_minutes(*_args):
+            upstream_started.set()
+            release_upstream.wait(timeout=2)
+            return pd.DataFrame()
+
+        with patch.object(service, "_fetch_minutes", side_effect=fetch_minutes) as minute_fetch, \
+                patch.object(service, "_load_quote_details", return_value=({}, None)), \
+                patch.object(service, "_build_snapshot", return_value={"minuteBars": []}):
+            with ThreadPoolExecutor(max_workers=5) as executor:
+                futures = [
+                    executor.submit(
+                        service.snapshot, "000001.SZ", "STOCK", "1", None, False
+                    )
+                    for _ in range(5)
+                ]
+                self.assertTrue(upstream_started.wait(timeout=1))
+                release_upstream.set()
+                results = [future.result(timeout=2) for future in futures]
+
+        self.assertEqual(1, minute_fetch.call_count)
+        self.assertTrue(all(result == {"minuteBars": []} for result in results))
+
+    def test_refresh_ahead_returns_current_cache_and_updates_in_background(self):
+        service = MarketDataService()
+        key = ("000001.SZ", "STOCK", "1", None)
+        current = {"stale": False, "warnings": [], "minuteBars": ["old"]}
+        updated = {"stale": False, "warnings": [], "minuteBars": ["new"]}
+        service._put_cache(key, current)
+        with service._lock:
+            service._cache[key].expires_at = (
+                time.monotonic() + max(0.1, CONFIG.market.refresh_ahead_seconds / 2)
+            )
+        refresh_done = Event()
+
+        def build_snapshot(*_args):
+            refresh_done.set()
+            return updated
+
+        with patch.object(service, "_fetch_minutes", return_value=pd.DataFrame()) as minute_fetch, \
+                patch.object(service, "_load_quote_details", return_value=({}, None)), \
+                patch.object(service, "_build_snapshot", side_effect=build_snapshot):
+            result = service.snapshot("000001.SZ", "STOCK", "1", None, False)
+            self.assertIs(current, result)
+            self.assertTrue(refresh_done.wait(timeout=2))
+            deadline = time.monotonic() + 2
+            while service._get_cache(key, allow_expired=True) is not updated and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+        self.assertEqual(1, minute_fetch.call_count)
+        self.assertIs(updated, service._get_cache(key, allow_expired=True))
+
+    def test_recently_expired_cache_returns_immediately_while_refreshing(self):
+        service = MarketDataService()
+        key = ("000001.SZ", "STOCK", "1", None)
+        current = {"stale": False, "warnings": [], "minuteBars": ["old"]}
+        service._put_cache(key, current)
+        with service._lock:
+            service._cache[key].expires_at = time.monotonic() - 1
+        release_upstream = Event()
+
+        def fetch_minutes(*_args):
+            release_upstream.wait(timeout=2)
+            return pd.DataFrame()
+
+        with patch.object(service, "_fetch_minutes", side_effect=fetch_minutes), \
+                patch.object(service, "_load_quote_details", return_value=({}, None)), \
+                patch.object(service, "_build_snapshot", return_value={"minuteBars": ["new"]}):
+            started = time.perf_counter()
+            result = service.snapshot("000001.SZ", "STOCK", "1", None, False)
+            elapsed = time.perf_counter() - started
+            self.assertLess(elapsed, 0.5)
+            self.assertTrue(result["stale"])
+            self.assertIn("后台刷新", result["warnings"][-1])
+            release_upstream.set()
+            deadline = time.monotonic() + 2
+            while key in service._background_refreshing and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+        self.assertNotIn(key, service._background_refreshing)
 
     def test_empty_snapshot_does_not_reference_missing_source(self):
         zone = ZoneInfo("Asia/Shanghai")

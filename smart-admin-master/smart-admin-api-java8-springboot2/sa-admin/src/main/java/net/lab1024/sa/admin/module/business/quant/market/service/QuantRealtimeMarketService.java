@@ -71,8 +71,11 @@ public class QuantRealtimeMarketService {
             JSONObject root = client.getSnapshot(
                     security.getSymbol(), security.getSecurityType(), safePeriod, forceRefresh);
             RealtimeMarketSnapshotVO snapshot = parseSnapshot(root, security, safePeriod);
+            int cacheSeconds = snapshot.isStale()
+                    ? 1
+                    : Math.max(1, config.getCacheSeconds());
             cache.put(cacheKey, new CacheEntry(snapshot,
-                    LocalDateTime.now().plusSeconds(Math.max(1, config.getCacheSeconds()))));
+                    LocalDateTime.now().plusSeconds(cacheSeconds)));
             return ResponseDTO.ok(snapshot);
         } catch (RuntimeException exception) {
             if (current == null) {

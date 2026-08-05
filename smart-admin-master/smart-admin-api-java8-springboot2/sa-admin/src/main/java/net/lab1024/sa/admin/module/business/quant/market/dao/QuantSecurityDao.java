@@ -26,11 +26,10 @@ public interface QuantSecurityDao extends BaseMapper<QuantSecurityEntity> {
     int upsertZhituBatch(@Param("items") List<QuantSecurityEntity> items);
 
     @Select("SELECT s.* FROM t_quant_security s " +
-            "INNER JOIN t_quant_daily_quote q ON q.security_id = s.security_id AND q.adjust_type = 'forward' " +
-            "INNER JOIN t_quant_data_quality dq ON dq.security_id = s.security_id AND dq.adjust_type = 'forward' AND dq.quality_status = 'COMPLETE' " +
+            "INNER JOIN t_quant_data_quality dq ON dq.security_id = s.security_id " +
+            "AND dq.adjust_type = 'forward' AND dq.quality_status = 'COMPLETE' AND dq.actual_count >= 61 " +
             "WHERE s.deleted_flag = 0 AND s.listed_flag = 1 " +
             "AND (#{securityType} = 'ALL' OR s.security_type = #{securityType}) " +
-            "GROUP BY s.security_id HAVING COUNT(q.daily_quote_id) >= 61 " +
             "ORDER BY s.security_id LIMIT #{limit}")
     List<QuantSecurityEntity> selectBacktestSecurities(@Param("securityType") String securityType,
                                                        @Param("limit") Integer limit);
@@ -39,10 +38,8 @@ public interface QuantSecurityDao extends BaseMapper<QuantSecurityEntity> {
      * 查询全部满足批量回测基础要求的标的，具体数量限制由业务层执行分层抽样。
      */
     @Select("SELECT s.* FROM t_quant_security s " +
-            "INNER JOIN (SELECT security_id FROM t_quant_daily_quote WHERE adjust_type = 'forward' " +
-            "GROUP BY security_id HAVING COUNT(daily_quote_id) >= 61) q ON q.security_id = s.security_id " +
             "INNER JOIN t_quant_data_quality dq ON dq.security_id = s.security_id " +
-            "AND dq.adjust_type = 'forward' AND dq.quality_status = 'COMPLETE' " +
+            "AND dq.adjust_type = 'forward' AND dq.quality_status = 'COMPLETE' AND dq.actual_count >= 61 " +
             "WHERE s.deleted_flag = 0 AND s.listed_flag = 1 " +
             "AND (#{securityType} = 'ALL' OR s.security_type = #{securityType}) " +
             "ORDER BY s.security_type, s.market, s.symbol")
@@ -63,11 +60,10 @@ public interface QuantSecurityDao extends BaseMapper<QuantSecurityEntity> {
 
     @Select({"<script>",
             "SELECT s.* FROM t_quant_security s",
-            "INNER JOIN t_quant_daily_quote q ON q.security_id = s.security_id AND q.adjust_type = 'forward'",
-            "INNER JOIN t_quant_data_quality dq ON dq.security_id = s.security_id AND dq.adjust_type = 'forward' AND dq.quality_status = 'COMPLETE'",
+            "INNER JOIN t_quant_data_quality dq ON dq.security_id = s.security_id AND dq.adjust_type = 'forward'",
+            "AND dq.quality_status = 'COMPLETE' AND dq.actual_count &gt;= 61",
             "WHERE s.deleted_flag = 0 AND s.listed_flag = 1",
             "AND s.security_id IN <foreach collection='securityIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
-            "GROUP BY s.security_id HAVING COUNT(q.daily_quote_id) &gt;= 61",
             "ORDER BY s.security_id LIMIT #{limit}",
             "</script>"})
     List<QuantSecurityEntity> selectBacktestSecuritiesByIds(@Param("securityIds") List<Long> securityIds,

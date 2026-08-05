@@ -58,6 +58,26 @@ class InsightDataServiceTest(unittest.TestCase):
         self.assertEqual(1, len(section["rows"]))
         self.assertEqual(["序号", "行业", "行业-涨跌幅", "净额"], section["columns"])
 
+    @patch("app.insight_service.ak.stock_changes_em")
+    def test_stock_changes_hides_undocumented_related_info(self, changes):
+        changes.return_value = pd.DataFrame(
+            [["14:55:40", "301520", "万邦医药", "大笔买入", "36916.49,0,0.062894,1808884"]],
+            columns=["时间", "代码", "名称", "板块", "相关信息"],
+        )
+
+        result = InsightDataService().market(
+            view="changes",
+            scope="stock",
+            trade_date="2026-08-05",
+            change_type="大笔买入",
+            limit=100,
+            force_refresh=False,
+        )
+
+        section = result["sections"][0]
+        self.assertNotIn("相关信息", section["columns"])
+        self.assertNotIn("相关信息", section["rows"][0])
+
     @patch("app.insight_service.ak.stock_financial_abstract")
     def test_financial_keeps_latest_eight_periods(self, financial):
         columns = ["选项", "指标"] + [
@@ -80,6 +100,54 @@ class InsightDataServiceTest(unittest.TestCase):
         self.assertEqual(10, len(section["columns"]))
         self.assertNotIn("20240331", section["columns"])
         self.assertEqual("000001.SZ", result["symbol"])
+
+
+    @patch("app.insight_service.ak.stock_fund_flow_industry")
+    def test_empty_market_result_is_not_cached(self, flow):
+        flow.return_value = pd.DataFrame()
+        service = InsightDataService()
+
+        for _ in range(2):
+            result = service.market(
+                view="flow",
+                scope="industry",
+                trade_date="2026-07-30",
+                change_type="",
+                limit=100,
+                force_refresh=False,
+            )
+            self.assertEqual([], result["sections"][0]["rows"])
+
+        self.assertEqual(2, flow.call_count)
+
+    @patch("app.insight_service.ak.stock_fund_flow_industry")
+    def test_empty_refresh_returns_recent_successful_result(self, flow):
+        flow.return_value = pd.DataFrame(
+            [[1, "半导体", 3.2]], columns=["序号", "行业", "涨跌幅"]
+        )
+        service = InsightDataService()
+        first = service.market(
+            view="flow",
+            scope="industry",
+            trade_date="2026-07-30",
+            change_type="",
+            limit=100,
+            force_refresh=False,
+        )
+        flow.return_value = pd.DataFrame()
+
+        result = service.market(
+            view="flow",
+            scope="industry",
+            trade_date="2026-07-30",
+            change_type="",
+            limit=100,
+            force_refresh=True,
+        )
+
+        self.assertEqual(first["sections"], result["sections"])
+        self.assertEqual("STALE", result["cacheStatus"])
+        self.assertIn("上一次成功结果", result["warnings"][-1])
 
 
 if __name__ == "__main__":

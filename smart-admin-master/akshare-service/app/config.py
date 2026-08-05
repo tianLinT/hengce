@@ -13,6 +13,8 @@ class ServerConfig:
 @dataclass(frozen=True)
 class MarketConfig:
     cache_seconds: int = 10
+    refresh_ahead_seconds: int = 5
+    stale_while_refresh_seconds: int = 120
     quote_detail_cache_seconds: int = 60
     index_quote_cache_seconds: int = 30
     index_history_cache_seconds: int = 3600
@@ -42,13 +44,26 @@ def load_config() -> AppConfig:
     server = raw.get("server") or {}
     market = raw.get("market") or {}
     news = raw.get("news") or {}
+    market_cache_seconds = max(1, int(market.get("cache-seconds", 10)))
+    refresh_ahead_seconds = max(
+        0,
+        min(
+            max(0, market_cache_seconds - 1),
+            int(market.get("refresh-ahead-seconds", 5)),
+        ),
+    )
     return AppConfig(
         server=ServerConfig(
             host=str(server.get("host", "127.0.0.1")),
             port=int(server.get("port", 18081)),
         ),
         market=MarketConfig(
-            cache_seconds=max(1, int(market.get("cache-seconds", 10))),
+            cache_seconds=market_cache_seconds,
+            refresh_ahead_seconds=refresh_ahead_seconds,
+            stale_while_refresh_seconds=max(
+                market_cache_seconds,
+                int(market.get("stale-while-refresh-seconds", 120)),
+            ),
             quote_detail_cache_seconds=max(
                 10, int(market.get("quote-detail-cache-seconds", 60))
             ),

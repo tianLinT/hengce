@@ -1,0 +1,184 @@
+{
+  "pages": [
+    {
+      "path": "pages/login/index",
+      "style": {
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/register/index",
+      "style": {
+        "navigationBarTitleText": "申请注册"
+      }
+    },
+    {
+      "path": "pages/home/index",
+      "style": {
+        "navigationBarTitleText": "工作台"
+      }
+    },
+    {
+      "path": "pages/watchlist/index",
+      "style": {
+        "navigationBarTitleText": "我的自选"
+      }
+    },
+    {
+      "path": "pages/decision/index",
+      "style": {
+        "navigationBarTitleText": "个股决策",
+        "navigationBarBackgroundColor": "#b42330",
+        "navigationBarTextStyle": "white"
+      }
+    },
+    {
+      "path": "pages/analysis/index",
+      "style": {
+        "navigationBarTitleText": "行情分析",
+        "navigationBarBackgroundColor": "#b42330",
+        "navigationBarTextStyle": "white"
+      }
+    },
+    {
+      "path": "pages/more/index",
+      "style": {
+        "navigationBarTitleText": "更多功能"
+      }
+    }
+  ],
+  "subPackages": [
+    {
+      "root": "pages/market",
+      "pages": [
+        {
+          "path": "insight",
+          "style": {
+            "navigationBarTitleText": "市场洞察"
+          }
+        },
+        {
+          "path": "news",
+          "style": {
+            "navigationBarTitleText": "资讯与大事件"
+          }
+        },
+        {
+          "path": "news-flash",
+          "style": {
+            "navigationBarTitleText": "财经快讯"
+          }
+        },
+        {
+          "path": "company-research",
+          "style": {
+            "navigationBarTitleText": "个股研究"
+          }
+        }
+      ]
+    },
+    {
+      "root": "pages/quant",
+      "pages": [
+        {
+          "path": "securities",
+          "style": {
+            "navigationBarTitleText": "标的中心"
+          }
+        },
+        {
+          "path": "candidates",
+          "style": {
+            "navigationBarTitleText": "量化候选池"
+          }
+        },
+        {
+          "path": "strategies",
+          "style": {
+            "navigationBarTitleText": "策略与因子"
+          }
+        },
+        {
+          "path": "signals",
+          "style": {
+            "navigationBarTitleText": "信号中心"
+          }
+        }
+      ]
+    },
+    {
+      "root": "pages/operation",
+      "pages": [
+        {
+          "path": "paper",
+          "style": {
+            "navigationBarTitleText": "模拟盘"
+          }
+        },
+        {
+          "path": "monitor",
+          "style": {
+            "navigationBarTitleText": "运行监控"
+          }
+        },
+        {
+          "path": "validation",
+          "style": {
+            "navigationBarTitleText": "小资金验证"
+          }
+        },
+        {
+          "path": "notification",
+          "style": {
+            "navigationBarTitleText": "持仓提醒"
+          }
+        }
+      ]
+    }
+  ],
+  "tabBar": {
+    "color": "#727a83",
+    "selectedColor": "#b42330",
+    "backgroundColor": "#ffffff",
+    "borderStyle": "black",
+    "list": [
+      {
+        "pagePath": "pages/home/index",
+        "text": "首页",
+        "iconPath": "static/tabbar/home.png",
+        "selectedIconPath": "static/tabbar/home-active.png"
+      },
+      {
+        "pagePath": "pages/watchlist/index",
+        "text": "自选",
+        "iconPath": "static/tabbar/watchlist.png",
+        "selectedIconPath": "static/tabbar/watchlist-active.png"
+      },
+      {
+        "pagePath": "pages/decision/index",
+        "text": "决策",
+        "iconPath": "static/tabbar/decision.png",
+        "selectedIconPath": "static/tabbar/decision-active.png"
+      },
+      {
+        "pagePath": "pages/analysis/index",
+        "text": "行情",
+        "iconPath": "static/tabbar/analysis.png",
+        "selectedIconPath": "static/tabbar/analysis-active.png"
+      },
+      {
+        "pagePath": "pages/more/index",
+        "text": "更多",
+        "iconPath": "static/tabbar/more.png",
+        "selectedIconPath": "static/tabbar/more-active.png"
+      }
+    ]
+  },
+  "globalStyle": {
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "衡策量化",
+    "navigationBarBackgroundColor": "#ffffff",
+    "backgroundColor": "#f3f5f7",
+    "enablePullDownRefresh": false
+  }
+}

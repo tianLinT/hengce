@@ -7,12 +7,10 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantRollingBacktestRunDao;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantRollingBacktestSensitivityDao;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantRollingBacktestWindowDao;
-import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantStrategyVersionDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRollingBacktestRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRollingBacktestSensitivityEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRollingBacktestWindowEntity;
-import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantStrategyVersionEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PortfolioBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.RollingBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestResultVO;
@@ -25,12 +23,10 @@ import net.lab1024.sa.base.common.domain.ResponseDTO;
 import net.lab1024.sa.base.common.exception.BusinessException;
 import net.lab1024.sa.base.common.util.SmartBeanUtil;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import javax.annotation.Resource;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -41,12 +37,11 @@ public class QuantRollingBacktestService {
     @Resource private QuantRollingBacktestRunDao runDao;
     @Resource private QuantRollingBacktestWindowDao windowDao;
     @Resource private QuantRollingBacktestSensitivityDao sensitivityDao;
-    @Resource private QuantStrategyVersionDao strategyVersionDao;
+    @Resource private QuantRollingBacktestPersistenceService persistenceService;
 
     private final QuantRollingBacktestEngine rollingEngine = new QuantRollingBacktestEngine();
     private final QuantRollingStrategyTuningEngine tuningEngine = new QuantRollingStrategyTuningEngine();
 
-    @Transactional(rollbackFor = Exception.class)
     public ResponseDTO<RollingBacktestResultVO> run(RollingBacktestForm form) {
         String validation = validate(form);
         if (validation != null) return ResponseDTO.userErrorParam(validation);
@@ -73,6 +68,7 @@ public class QuantRollingBacktestService {
             result.setSensitivityRisk(sensitivityRisk);
             for (RollingBacktestSensitivityVO item : result.getSensitivities()) item.setSensitiveFlag(sensitivityRisk);
             rollingEngine.summarize(result);
+            persistenceService.persist(prepared.getEmployeeId(), form, prepared.getConfig(), result);
             addAdjustmentSuggestions(result, prepared, form, ranges, baseConfig);
             persist(prepared.getEmployeeId(), form, prepared.getConfig(), result);
             return ResponseDTO.ok(result);

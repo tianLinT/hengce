@@ -39,7 +39,7 @@ import { amount, gainClass, price, quotePercent } from '@/utils/format';
 const groups = ref([]); const activeId = ref(); const quotes = ref([]); const loading = ref(false); const picker = ref(); const kline = ref(); const groupVisible = ref(false); const groupName = ref('');
 let timer;
 async function loadGroups() { const response = await quantApi.groups(); groups.value = response.data || []; if (!groups.value.some((item) => item.groupId === activeId.value)) activeId.value = groups.value[0]?.groupId; }
-async function loadQuotes(force = false) { if (!activeId.value) return; loading.value = true; try { quotes.value = (await quantApi.watchQuotes(activeId.value, force)).data || []; } finally { loading.value = false; schedule(); } }
+async function loadQuotes(force = false) { if (!activeId.value) return; loading.value = true; try { const nextQuotes = (await quantApi.watchQuotes(activeId.value, force)).data || []; if (nextQuotes.length || !quotes.value.length) quotes.value = nextQuotes; } finally { loading.value = false; schedule(); } }
 async function selectGroup(id) { activeId.value = id; quotes.value = []; await loadQuotes(); }
 async function add(item) { if (!activeId.value) return message.warning('请先新建自选分组'); await quantApi.addWatch({ groupId: activeId.value, securityId: item.securityId }); message.success(`${item.securityName}已加入自选`); await loadGroups(); await loadQuotes(true); }
 async function remove(item) { await quantApi.deleteWatch(item.itemId); await loadGroups(); await loadQuotes(); }

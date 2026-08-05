@@ -3,6 +3,7 @@ import { TOKEN_KEY } from '@/lib/http';
 
 const routes = [
   { path: '/login', component: () => import('@/views/LoginView.vue'), meta: { public: true, title: '登录' } },
+  { path: '/register', component: () => import('@/views/RegisterView.vue'), meta: { public: true, title: '申请注册' } },
   {
     path: '/',
     component: () => import('@/layouts/MobileLayout.vue'),
@@ -27,6 +28,7 @@ const routes = [
       { path: 'signals', component: () => import('@/views/SignalsView.vue'), meta: { title: '信号中心' } },
       { path: 'monitor', component: () => import('@/views/MonitorView.vue'), meta: { title: '运行监控' } },
       { path: 'validation', component: () => import('@/views/ValidationView.vue'), meta: { title: '小资金验证' } },
+      { path: 'notifications', component: () => import('@/views/NotificationView.vue'), meta: { title: '持仓提醒' } },
     ],
   },
   { path: '/:pathMatch(.*)*', redirect: '/home' },

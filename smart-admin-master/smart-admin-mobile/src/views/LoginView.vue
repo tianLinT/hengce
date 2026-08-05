@@ -13,6 +13,7 @@
           <div class="captcha-row"><a-input v-model:value.trim="form.captchaCode" size="large" inputmode="text" placeholder="验证码" /><button type="button" @click="loadCaptcha"><img v-if="captchaImage" :src="captchaImage" alt="点击刷新验证码" /><ReloadOutlined v-else /></button></div>
         </a-form-item>
         <a-button type="primary" html-type="submit" size="large" block :loading="loading">登录移动工作台</a-button>
+        <div class="register-entry"><span>还没有系统账号？</span><a-button type="link" @click="router.push('/register')">申请注册</a-button></div>
       </a-form>
     </section>
     <p class="login-foot">仅用于个人研究与策略验证，不构成投资建议</p>
@@ -75,5 +76,7 @@ onMounted(loadCaptcha);
 .captcha-row { display: grid; grid-template-columns: minmax(0, 1fr) 118px; gap: 8px; }
 .captcha-row button { height: 40px; padding: 0; overflow: hidden; border: 1px solid #d9d9d9; border-radius: 6px; background: #f7f8f9; display: grid; place-items: center; }
 .captcha-row img { width: 100%; height: 100%; object-fit: cover; }
+.register-entry { margin-top: 12px; display: flex; justify-content: center; align-items: center; color: #7b838c; font-size: 13px; }
+.register-entry .ant-btn { padding: 0 5px; }
 .login-foot { margin: 22px auto 0; color: #8b929b; font-size: 11px; text-align: center; }
 </style>
