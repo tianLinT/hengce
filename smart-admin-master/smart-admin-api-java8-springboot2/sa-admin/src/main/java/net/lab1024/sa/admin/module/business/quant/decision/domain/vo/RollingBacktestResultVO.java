@@ -34,4 +34,5 @@ public class RollingBacktestResultVO {
     private String survivorBiasNote;
     private List<RollingBacktestWindowVO> windows = new ArrayList<>();
     private List<RollingBacktestSensitivityVO> sensitivities = new ArrayList<>();
+    private List<StrategyAdjustmentSuggestionVO> adjustmentSuggestions = new ArrayList<>();
 }

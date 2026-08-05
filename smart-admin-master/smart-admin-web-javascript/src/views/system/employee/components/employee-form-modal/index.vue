@@ -16,8 +16,14 @@
     @close="onClose"
     destroyOnClose
   >
-    <a-alert message="超管需要直接在数据库表 t_employee修改哦" type="error" closable />
-    <br />
+    <template v-if="form.administratorFlag">
+      <a-alert
+        message="当前账号是超级管理员，自动拥有全部菜单和接口权限，无需分配角色；基础资料可直接保存。"
+        type="info"
+        show-icon
+      />
+      <br />
+    </template>
     <a-form ref="formRef" :model="form" :rules="rules" layout="vertical">
       <a-form-item label="姓名" name="actualName">
         <a-input v-model:value.trim="form.actualName" placeholder="请输入姓名" />
@@ -49,9 +55,16 @@
       </a-form-item>
 
       <a-form-item label="角色" name="roleIdList">
-        <a-select mode="multiple" v-model:value="form.roleIdList" optionFilterProp="title" placeholder="请选择角色">
+        <a-select
+          mode="multiple"
+          v-model:value="form.roleIdList"
+          optionFilterProp="title"
+          :disabled="form.administratorFlag"
+          :placeholder="form.administratorFlag ? '超级管理员无需分配角色' : '请选择角色'"
+        >
           <a-select-option v-for="item in roleList" :key="item.roleId" :title="item.roleName">{{ item.roleName }}</a-select-option>
         </a-select>
+        <p v-if="form.administratorFlag" class="hint">超级管理员权限由系统标识控制，不依赖角色配置。</p>
       </a-form-item>
     </a-form>
     <div class="footer">

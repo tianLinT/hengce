@@ -1,6 +1,7 @@
 package net.lab1024.sa.admin.module.business.quant.decision.service;
 
 import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONObject;
 import com.alibaba.fastjson.TypeReference;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantRollingBacktestRunDao;
@@ -18,6 +19,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBa
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RollingBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RollingBacktestSensitivityVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RollingBacktestWindowVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.StrategyAdjustmentSuggestionVO;
 import net.lab1024.sa.admin.util.AdminRequestUtil;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import net.lab1024.sa.base.common.exception.BusinessException;
@@ -42,6 +44,7 @@ public class QuantRollingBacktestService {
     @Resource private QuantStrategyVersionDao strategyVersionDao;
 
     private final QuantRollingBacktestEngine rollingEngine = new QuantRollingBacktestEngine();
+    private final QuantRollingStrategyTuningEngine tuningEngine = new QuantRollingStrategyTuningEngine();
 
     @Transactional(rollbackFor = Exception.class)
     public ResponseDTO<RollingBacktestResultVO> run(RollingBacktestForm form) {
@@ -70,6 +73,7 @@ public class QuantRollingBacktestService {
             result.setSensitivityRisk(sensitivityRisk);
             for (RollingBacktestSensitivityVO item : result.getSensitivities()) item.setSensitiveFlag(sensitivityRisk);
             rollingEngine.summarize(result);
+            addAdjustmentSuggestions(result, prepared, form, ranges, baseConfig);
             persist(prepared.getEmployeeId(), form, prepared.getConfig(), result);
             return ResponseDTO.ok(result);
         } catch (IllegalArgumentException | BusinessException ex) {
@@ -103,6 +107,7 @@ public class QuantRollingBacktestService {
                 .eq(QuantRollingBacktestSensitivityEntity::getRunId, runId).orderByAsc(QuantRollingBacktestSensitivityEntity::getSensitivityId))) {
             result.getSensitivities().add(SmartBeanUtil.copy(entity, RollingBacktestSensitivityVO.class));
         }
+        restoreAdjustmentSuggestions(run.getParametersJson(), result);
         return ResponseDTO.ok(result);
     }
 
@@ -167,6 +172,45 @@ public class QuantRollingBacktestService {
         return result;
     }
 
+    private void addAdjustmentSuggestions(RollingBacktestResultVO result,
+                                          QuantPortfolioBacktestService.PreparedBacktest prepared,
+                                          RollingBacktestForm form,
+                                          List<QuantRollingBacktestEngine.WindowRange> ranges,
+                                          QuantFactorConfigEntity baseConfig) {
+        if ("READY_FOR_PAPER".equals(result.getConclusion())) return;
+        for (QuantRollingStrategyTuningEngine.Candidate candidate : tuningEngine.generateCandidates(result, baseConfig)) {
+            StrategyAdjustmentSuggestionVO suggestion = new StrategyAdjustmentSuggestionVO();
+            suggestion.setIssue(candidate.getIssue()); suggestion.setReason(candidate.getReason());
+            suggestion.setExpectedEffect(candidate.getExpectedEffect()); suggestion.setAdjustments(candidate.getAdjustments());
+            suggestion.setProposedConfig(candidate.getProposedConfig());
+            if (candidate.getProposedConfig() == null) {
+                suggestion.setApplicable(false); suggestion.setValidated(false);
+                suggestion.setValidationScoreImprovement(BigDecimal.ZERO);
+                suggestion.setValidationSummary("未执行参数复算：应先解决窗口或基准数据不足，避免用调参掩盖数据问题");
+            } else {
+                List<RollingBacktestWindowVO> proposedWindows = evaluateCandidate(prepared, form, ranges, candidate.getProposedConfig());
+                QuantRollingStrategyTuningEngine.Assessment assessment = tuningEngine.assess(candidate, result.getWindows(), proposedWindows);
+                suggestion.setApplicable(assessment.isAccepted()); suggestion.setValidated(true);
+                suggestion.setValidationScoreImprovement(assessment.getScoreImprovement());
+                suggestion.setValidationSummary(assessment.getSummary());
+            }
+            result.getAdjustmentSuggestions().add(suggestion);
+        }
+    }
+
+    private List<RollingBacktestWindowVO> evaluateCandidate(QuantPortfolioBacktestService.PreparedBacktest prepared,
+                                                            RollingBacktestForm form,
+                                                            List<QuantRollingBacktestEngine.WindowRange> ranges,
+                                                            QuantFactorConfigEntity config) {
+        List<RollingBacktestWindowVO> windows = new ArrayList<>();
+        for (QuantRollingBacktestEngine.WindowRange range : ranges) {
+            PortfolioBacktestResultVO validation = execute(prepared, form, config,
+                    range.getValidationStart(), range.getValidationEnd());
+            windows.add(rollingEngine.evaluateWindow(range, validation, validation));
+        }
+        return windows;
+    }
+
     private PortfolioBacktestForm copyForm(RollingBacktestForm source, java.time.LocalDate start, java.time.LocalDate end) {
         PortfolioBacktestForm target = new PortfolioBacktestForm();
         target.setStartDate(start); target.setEndDate(end); target.setInitialCapital(source.getInitialCapital());
@@ -186,7 +230,9 @@ public class QuantRollingBacktestService {
     private void persist(Long employeeId, RollingBacktestForm form, QuantFactorConfigEntity config, RollingBacktestResultVO result) {
         QuantRollingBacktestRunEntity run = SmartBeanUtil.copy(result, QuantRollingBacktestRunEntity.class);
         run.setEmployeeId(employeeId); run.setStrategyConfigJson(JSON.toJSONString(config));
-        run.setParametersJson(JSON.toJSONString(form)); run.setCreateTime(LocalDateTime.now()); runDao.insert(run); result.setRunId(run.getRunId());
+        JSONObject parameters = (JSONObject) JSON.toJSON(form);
+        parameters.put("adjustmentSuggestions", result.getAdjustmentSuggestions());
+        run.setParametersJson(parameters.toJSONString()); run.setCreateTime(LocalDateTime.now()); runDao.insert(run); result.setRunId(run.getRunId());
         for (RollingBacktestWindowVO item : result.getWindows()) {
             QuantRollingBacktestWindowEntity entity = SmartBeanUtil.copy(item, QuantRollingBacktestWindowEntity.class);
             entity.setRunId(run.getRunId()); entity.setQualificationNotesJson(JSON.toJSONString(item.getQualificationNotes())); windowDao.insert(entity);
@@ -196,6 +242,20 @@ public class QuantRollingBacktestService {
             entity.setRunId(run.getRunId()); sensitivityDao.insert(entity);
         }
         updateStrategyValidation(form.getStrategyVersionId(), run.getRunId(), result);
+    }
+
+    private void restoreAdjustmentSuggestions(String parametersJson, RollingBacktestResultVO result) {
+        if (parametersJson == null || parametersJson.trim().isEmpty()) return;
+        try {
+            JSONObject parameters = JSON.parseObject(parametersJson);
+            String suggestions = parameters.getString("adjustmentSuggestions");
+            if (suggestions != null) {
+                result.setAdjustmentSuggestions(JSON.parseObject(suggestions,
+                        new TypeReference<List<StrategyAdjustmentSuggestionVO>>() {}));
+            }
+        } catch (Exception ignored) {
+            // Older records contain only the rolling form snapshot and intentionally have no suggestions.
+        }
     }
 
     /** 滚动验证是策略版本进入模拟盘的证据，结论自动回写，禁止依赖人工口头判断。 */

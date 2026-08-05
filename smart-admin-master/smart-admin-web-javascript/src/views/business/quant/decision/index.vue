@@ -135,7 +135,7 @@
       </a-tab-pane>
 
       <a-tab-pane key="backtest" tab="历史回测">
-        <a-segmented v-model:value="backtestMode" class="backtest-mode" :options="[{ label: '单股回测', value: 'single' }, { label: '批量回测', value: 'batch' }, { label: '分段验证', value: 'segmented' }, { label: '组合回测', value: 'portfolio' }, { label: '滚动验证', value: 'rolling' }]" />
+        <a-segmented v-model:value="backtestMode" class="backtest-mode" :options="[{ label: '单股回测', value: 'single' }, { label: '批量回测', value: 'batch' }, { label: '分段验证', value: 'segmented' }, { label: '组合回测', value: 'portfolio' }, { label: '滚动验证', value: 'rolling' }]" @change="handleBacktestModeChange" />
         <div class="backtest-toolbar">
           <a-button v-if="backtestMode === 'single'" @click="openSecuritySearch('analysis')"><SearchOutlined />{{ selectedSecurity ? `${selectedSecurity.securityName} ${selectedSecurity.symbol}` : '选择回测标的' }}</a-button>
           <a-select v-else-if="!isPortfolioMode || portfolioBacktestForm.poolType === 'MARKET'" v-model:value="batchBacktestForm.securityType" style="width: 130px" :options="batchTypeOptions" @change="changeBacktestSecurityType" />
@@ -307,6 +307,42 @@
           </section>
           <div class="portfolio-meta">{{ rollingBacktestResult.poolDescription }} · {{ rollingBacktestResult.securityCount }}只 · {{ rollingBacktestResult.strategyVersionName }} · 运行编号 {{ rollingBacktestResult.runId }}</div>
           <a-alert class="qualification-alert" type="warning" show-icon :message="rollingBacktestResult.survivorBiasNote" />
+          <section v-if="rollingBacktestResult.adjustmentSuggestions?.length" class="adjustment-section rolling-adjustment-section">
+            <div class="adjustment-head">
+              <div><h3>滚动失败调整方案</h3><span>候选参数已按相同股票池、成本和验证窗口复算；不会覆盖或自动启用当前版本</span></div>
+              <a-button class="adjustment-create-button" :type="selectedAdjustmentSuggestion ? 'primary' : 'default'"
+                :disabled="!selectedAdjustmentSuggestion" @click="openSuggestionVersionModal">
+                <CopyOutlined />{{ selectedAdjustmentSuggestion ? (selectedAdjustmentSuggestion.applicable ? '创建调整版本' : '创建观察版本') : (hasApplicableAdjustment ? '请选择改善方案' : (preferredAdjustmentSuggestion ? '请选择观察方案' : '暂无可调整参数')) }}
+              </a-button>
+            </div>
+            <a-alert class="adjustment-decision" :type="hasApplicableAdjustment ? 'success' : 'info'" show-icon :message="adjustmentDecisionTitle">
+              <template #description>
+                <div class="adjustment-decision-body">
+                  <span>{{ adjustmentDecisionDescription }}</span>
+                  <a-button v-if="preferredAdjustmentSuggestion" size="small" @click="selectPreferredAdjustment">
+                    {{ hasApplicableAdjustment ? '选择同窗口改善最多方案' : '选择最接近改善方案' }}
+                  </a-button>
+                </div>
+              </template>
+            </a-alert>
+            <div class="adjustment-list">
+              <article v-for="suggestion in adjustmentSuggestionList" :key="suggestion.issue"
+                :class="{ selected: selectedAdjustmentSuggestion === suggestion, observation: !suggestion.applicable, preferred: isPreferredAdjustment(suggestion), unavailable: !suggestion.proposedConfig }"
+                @click="selectAdjustmentSuggestion(suggestion)">
+                <div class="adjustment-title">
+                  <h4>{{ suggestion.issue }}</h4>
+                  <a-tag :color="adjustmentTagColor(suggestion)">{{ adjustmentTagText(suggestion) }}</a-tag>
+                  <CheckCircleOutlined v-if="selectedAdjustmentSuggestion === suggestion" />
+                  <span v-else-if="suggestion.proposedConfig" class="selection-dot"></span>
+                </div>
+                <p>{{ suggestion.reason }}</p>
+                <div class="change-tags"><a-tag v-for="change in suggestion.adjustments" :key="change" color="blue">{{ change }}</a-tag></div>
+                <small>候选目标：{{ suggestion.expectedEffect }}</small>
+                <small class="validation-summary">{{ suggestion.validationSummary }}</small>
+                <small v-if="suggestion.proposedConfig" class="observation-note">同窗口改善只用于筛选候选，不是独立样本外证明；创建后必须重新执行批量、组合和滚动验证。</small>
+              </article>
+            </div>
+          </section>
           <h3 class="trade-title">滚动窗口</h3>
           <a-table size="small" row-key="sequenceNo" :columns="rollingWindowColumns" :data-source="rollingBacktestResult.windows" :pagination="{ pageSize: 10 }" :scroll="{ x: 1580 }">
             <template #bodyCell="{ column, record }">
@@ -511,9 +547,9 @@
       </template>
     </a-modal>
 
-    <a-modal v-model:open="suggestionVersionVisible" :title="selectedAdjustmentSuggestion?.applicable ? '按通过建议创建调整版本' : '按未通过候选创建观察版本'" :confirm-loading="suggestionVersionSaving" ok-text="确认创建" @ok="createSuggestionVersion">
+    <a-modal v-model:open="suggestionVersionVisible" :title="selectedAdjustmentSuggestion?.applicable ? '按改善建议创建调整版本' : '按未通过候选创建观察版本'" :confirm-loading="suggestionVersionSaving" ok-text="确认创建" @ok="createSuggestionVersion">
       <a-alert :type="selectedAdjustmentSuggestion?.applicable ? 'info' : 'warning'" show-icon
-        :message="selectedAdjustmentSuggestion?.applicable ? '新版本只用于后续回测，不会自动启用，也不会覆盖当前策略。' : '该候选没有通过时间后段验证。观察版本只用于追加批量和滚动回测，验证通过前不要启用。'" />
+        :message="selectedAdjustmentSuggestion?.applicable ? '候选只在既有验证区间复算中改善。新版本不会自动启用或覆盖当前策略，仍需重新完成独立验证。' : '该候选没有同时改善收益与风险条件。观察版本只用于追加回测，验证通过前不要启用。'" />
       <div v-if="selectedAdjustmentSuggestion" class="suggestion-confirm">
         <div><span>调整目标</span><strong>{{ selectedAdjustmentSuggestion.issue }}</strong></div>
         <p>{{ selectedAdjustmentSuggestion.reason }}</p>
@@ -640,27 +676,39 @@
   const tuningRange = ref([]);
   const validationRange = ref([]);
   const selectedAdjustmentSuggestion = ref(null);
-  const applicableAdjustmentSuggestions = computed(() => (batchBacktestResult.value?.adjustmentSuggestions || [])
+  const adjustmentSuggestionList = computed(() => (backtestMode.value === 'rolling'
+    ? rollingBacktestResult.value?.adjustmentSuggestions
+    : batchBacktestResult.value?.adjustmentSuggestions) || []);
+  const applicableAdjustmentSuggestions = computed(() => adjustmentSuggestionList.value
     .filter((item) => item.applicable && item.proposedConfig));
   const preferredAdjustmentSuggestion = computed(() => {
-    const all = batchBacktestResult.value?.adjustmentSuggestions || [];
+    const all = adjustmentSuggestionList.value;
     const pool = applicableAdjustmentSuggestions.value.length
       ? applicableAdjustmentSuggestions.value
       : all.filter((item) => item.proposedConfig);
     return [...pool].sort((left, right) => Number(right.validationScoreImprovement || 0) - Number(left.validationScoreImprovement || 0))[0] || null;
   });
   const hasApplicableAdjustment = computed(() => applicableAdjustmentSuggestions.value.length > 0);
-  const adjustmentDecisionTitle = computed(() => hasApplicableAdjustment.value
-    ? `系统结论：有 ${applicableAdjustmentSuggestions.value.length} 条方案通过后段验证`
-    : '系统结论：当前策略未通过，暂停新增买入并保留为基线');
+  const adjustmentDecisionTitle = computed(() => {
+    if (hasApplicableAdjustment.value) {
+      return backtestMode.value === 'rolling'
+        ? `系统结论：有 ${applicableAdjustmentSuggestions.value.length} 条方案在相同窗口复算中改善`
+        : `系统结论：有 ${applicableAdjustmentSuggestions.value.length} 条方案通过后段验证`;
+    }
+    return backtestMode.value === 'rolling'
+      ? '系统结论：当前策略和候选方案均未满足改善条件'
+      : '系统结论：当前策略未通过，暂停新增买入并保留为基线';
+  });
   const adjustmentDecisionDescription = computed(() => {
     if (hasApplicableAdjustment.value) {
-      return '优先选择综合得分改善最大且已通过收益、回撤保护条件的方案；创建后仍需继续滚动验证，不能直接用于实盘。';
+      return backtestMode.value === 'rolling'
+        ? '优先选择综合得分改善最大且通过回撤保护的方案；这只是使用相同历史窗口筛选候选，创建后必须重新执行完整验证，不能直接用于模拟盘或实盘。'
+        : '优先选择综合得分改善最大且已通过收益、回撤保护条件的方案；创建后仍需继续滚动验证，不能直接用于实盘。';
     }
     const preferred = preferredAdjustmentSuggestion.value;
     if (!preferred) return '当前策略没有足够证据支持新增买入。先扩大回测区间和标的数量，再执行组合回测与滚动验证。';
     const score = Number(preferred.validationScoreImprovement || 0).toFixed(2);
-    return `当前策略未通过且所有候选都未改善收益与风险条件，因此暂停新增买入，原配置只保留为研究基线。可选“${preferred.issue}”创建观察版本；它的综合得分变化为 ${score}，仍不代表建议采纳。`;
+    return `当前策略未通过且所有候选都未同时改善收益与风险条件，因此原配置只保留为研究基线。可选“${preferred.issue}”创建观察版本；它的综合得分变化为 ${score}，仍不代表建议采纳。`;
   });
   const suggestionVersionVisible = ref(false);
   const suggestionVersionSaving = ref(false);
@@ -884,6 +932,7 @@
         if (!dates.startDate || !dates.endDate) return message.warning('请完整设置滚动验证总体区间');
         if (Number(rollingBacktestForm.stepMonths) < Number(rollingBacktestForm.validationMonths)) return message.warning('滚动步长不能小于验证月数');
         rollingBacktestResult.value = (await quantDecisionApi.rollingBacktest({ ...backtestForm, ...batchBacktestForm, ...portfolioBacktestForm, ...rollingBacktestForm, ...dates })).data;
+        selectedAdjustmentSuggestion.value = null;
         message.success(`滚动验证完成，共生成 ${rollingBacktestResult.value.windowCount} 个窗口`);
       } else if (backtestMode.value === 'batch') {
         batchBacktestResult.value = (await quantDecisionApi.batchBacktest({ ...backtestForm, ...batchBacktestForm, ...dates })).data;
@@ -942,14 +991,18 @@
     backtestLoading.value = true;
     try {
       rollingBacktestResult.value = (await quantDecisionApi.rollingBacktestDetail(record.runId)).data;
+      selectedAdjustmentSuggestion.value = null;
       rollingHistoryVisible.value = false;
     } finally { backtestLoading.value = false; }
   }
 
   function isPreferredAdjustment(suggestion) { return preferredAdjustmentSuggestion.value === suggestion; }
   function adjustmentTagText(suggestion) {
-    if (suggestion.applicable) return isPreferredAdjustment(suggestion) ? '首选 · 后段验证通过' : '后段验证通过';
-    if (isPreferredAdjustment(suggestion) && suggestion.proposedConfig) return '最接近通过 · 仅观察';
+    if (suggestion.applicable) {
+      if (backtestMode.value === 'rolling') return isPreferredAdjustment(suggestion) ? '首选 · 同窗口改善' : '同窗口改善';
+      return isPreferredAdjustment(suggestion) ? '首选 · 后段验证通过' : '后段验证通过';
+    }
+    if (isPreferredAdjustment(suggestion) && suggestion.proposedConfig) return '最接近改善 · 仅观察';
     return '暂不建议采用';
   }
   function adjustmentTagColor(suggestion) {
@@ -967,7 +1020,7 @@
     if (!suggestion.proposedConfig) return message.info(suggestion.validationSummary || '当前没有可供继续验证的候选参数');
     selectedAdjustmentSuggestion.value = selectedAdjustmentSuggestion.value === suggestion ? null : suggestion;
     if (selectedAdjustmentSuggestion.value && !suggestion.applicable) {
-      message.warning('该候选未通过后段验证，只能创建观察版本继续回测，不能视为建议采纳');
+      message.warning('该候选未同时改善收益与风险条件，只能创建观察版本继续回测，不能视为建议采纳');
     }
   }
 
@@ -985,7 +1038,9 @@
     const config = {};
     strategyConfigKeys.forEach((key) => { config[key] = suggestion.proposedConfig[key]; });
     const sourceName = strategyVersions.value.find((item) => item.versionId === batchBacktestForm.strategyVersionId)?.versionName || '当前配置';
-    const versionType = suggestion.applicable ? '已通过后段验证的批量回测建议' : '未通过后段验证的观察候选';
+    const versionType = backtestMode.value === 'rolling'
+      ? (suggestion.applicable ? '同窗口复算改善的滚动验证建议' : '滚动验证未通过的观察候选')
+      : (suggestion.applicable ? '已通过后段验证的批量回测建议' : '未通过后段验证的观察候选');
     const remark = `基于${sourceName}的${versionType}：${suggestion.reason}；预期：${suggestion.expectedEffect}`.slice(0, 255);
     suggestionVersionSaving.value = true;
     try {
@@ -996,7 +1051,7 @@
       if (suggestion.applicable) {
         Modal.success({
           title: '调整版本已创建',
-          content: '新版本已自动选为下一次回测版本，但尚未启用。建议重新执行批量回测和分段验证，确认稳定后再启用。',
+          content: '新版本已自动选为下一次回测版本，但尚未启用。请重新执行批量、组合和滚动验证；同窗口改善不能替代独立验证。',
           okText: '前往因子配置',
           onOk: () => router.push('/quant/factor-config'),
         });
@@ -1079,6 +1134,10 @@
 
   function handleTabChange(key) {
     if (key === 'paper') loadPaperOverview();
+  }
+
+  function handleBacktestModeChange() {
+    selectedAdjustmentSuggestion.value = null;
   }
 
   async function handlePaperDetailTabChange(key) {
