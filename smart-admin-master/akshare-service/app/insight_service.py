@@ -4,6 +4,7 @@ import math
 import re
 import threading
 import time
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -70,6 +71,7 @@ class InsightDataService:
             change_type,
             row_limit,
         )
+        stale = self._get_cache(key, allow_expired=True)
         if not force_refresh:
             cached = self._get_cache(key)
             if cached is not None:
@@ -98,7 +100,10 @@ class InsightDataService:
             sections=sections,
             warnings=warnings,
         )
-        self._put_cache(key, result)
+        if has_data(result):
+            self._put_cache(key, result)
+        elif stale is not None:
+            return stale_result(stale, "AKShare本次刷新未取得有效数据，当前展示上一次成功结果")
         return result
 
     def company(
@@ -112,6 +117,7 @@ class InsightDataService:
         normalized_view = (view or "profile").strip().lower()
         row_limit = max(1, min(200, int(limit)))
         key = ("company", code, normalized_view, row_limit)
+        stale = self._get_cache(key, allow_expired=True)
         if not force_refresh:
             cached = self._get_cache(key)
             if cached is not None:
@@ -179,7 +185,10 @@ class InsightDataService:
             warnings=warnings,
         )
         result["symbol"] = normalized_symbol
-        self._put_cache(key, result)
+        if has_data(result):
+            self._put_cache(key, result)
+        elif stale is not None:
+            return stale_result(stale, "AKShare本次刷新未取得有效资料，当前展示上一次成功结果")
         return result
 
     def _load_heat(
@@ -260,6 +269,7 @@ class InsightDataService:
             event_type,
             lambda: ak.stock_changes_em(symbol=event_type),
             row_limit,
+            exclude_columns=["相关信息"],
         )
 
     def _load_limit(
@@ -364,11 +374,20 @@ class InsightDataService:
         except Exception:
             warnings.append(title + "暂时不可用")
 
-    def _get_cache(self, key: Tuple[Any, ...]) -> Optional[Dict[str, Any]]:
+    def _get_cache(
+        self, key: Tuple[Any, ...], allow_expired: bool = False
+    ) -> Optional[Dict[str, Any]]:
         with self._lock:
             entry = self._cache.get(key)
-            if entry is None or entry.expires_at <= time.monotonic():
+            if entry is None:
                 return None
+            now = time.monotonic()
+            if entry.expires_at <= now:
+                stale_seconds = max(300, CONFIG.news.cache_seconds * 10)
+                if not allow_expired or now > entry.expires_at + stale_seconds:
+                    if now > entry.expires_at + stale_seconds:
+                        self._cache.pop(key, None)
+                    return None
             return entry.value
 
     def _put_cache(self, key: Tuple[Any, ...], value: Dict[str, Any]) -> None:
@@ -394,6 +413,20 @@ def response(
         "warnings": warnings,
         "dataNote": "AKShare聚合第三方公开数据，盘中内容会变化且可能延迟。",
     }
+
+
+def has_data(result: Dict[str, Any]) -> bool:
+    return any(section.get("rows") for section in result.get("sections") or [])
+
+
+def stale_result(cached: Dict[str, Any], warning: str) -> Dict[str, Any]:
+    result = deepcopy(cached)
+    warnings = result.setdefault("warnings", [])
+    if warning not in warnings:
+        warnings.append(warning)
+    result["cacheStatus"] = "STALE"
+    result["dataNote"] = "AKShare上游暂时无有效响应，已保留最近一次成功数据。"
+    return result
 
 
 def frame_section(

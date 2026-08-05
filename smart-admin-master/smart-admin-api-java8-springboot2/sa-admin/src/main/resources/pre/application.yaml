@@ -26,4 +26,26 @@ akshare-market:
   base-url: ${AKSHARE_MARKET_BASE_URL:http://127.0.0.1:18081}
   connect-timeout-millis: 3000
   read-timeout-millis: 12000
-  cache-seconds: 10
+  cache-seconds: 5
+
+# PushPlus在预发/测试环境默认关闭，避免测试数据发送到真实微信。
+quant:
+  notification:
+    pushplus:
+      enabled: false
+      endpoint: https://www.pushplus.plus/send
+      mode: AUTO
+      member-token: ""
+      free-token: ""
+      owner-employee-id: 1
+      channel: wechat
+      template: html
+      open-api-enabled: false
+      secret-key: ""
+      access-key-endpoint: https://www.pushplus.plus/api/common/openApi/getAccessKey
+      friend-qr-code-endpoint: https://www.pushplus.plus/api/open/friend/getQrCode
+      friend-qr-code-app-id: ""
+      friend-invite-seconds: 1800
+      friend-invite-scan-count: 1
+      access-key-refresh-ahead-seconds: 300
+      callback-secret: ""

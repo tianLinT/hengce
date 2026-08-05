@@ -4,7 +4,7 @@
       <span class="row-index">{{ index + 1 }}</span>
       <span class="row-main">
         <strong>{{ headline(row) }}</strong>
-        <small v-for="column in previewColumns(row)" :key="column">{{ column }}：{{ displayValue(column, row[column]) }}</small>
+        <small v-for="column in previewColumns(row)" :key="column">{{ columnLabel(column) }}：{{ displayValue(column, row[column]) }}</small>
       </span>
       <RightOutlined />
     </button>
@@ -12,8 +12,8 @@
 
     <a-drawer v-model:open="visible" placement="bottom" height="78vh" :title="section.title">
       <div v-if="selected" class="row-detail">
-        <div v-for="column in section.columns || []" :key="column">
-          <span>{{ column }}</span>
+        <div v-for="column in visibleColumns" :key="column">
+          <span>{{ columnLabel(column) }}</span>
           <a v-if="isLink(column, selected[column])" :href="selected[column]" target="_blank" rel="noopener noreferrer">打开原文 <ExportOutlined /></a>
           <strong v-else :class="valueClass(column, selected[column])">{{ displayValue(column, selected[column]) }}</strong>
         </div>
@@ -30,8 +30,17 @@ const props = defineProps({ section: { type: Object, required: true } });
 const visible = ref(false);
 const selected = ref(null);
 const rows = computed(() => props.section.rows || []);
+const visibleColumns = computed(() => (props.section.columns || []).filter((column) => !hiddenColumn(column)));
 const headlineCandidates = ['名称', '股票简称', '板块名称', '行业', '报告名称', '新闻标题', '标题', '指标', 'item', '代码', '股票代码'];
 
+function hiddenColumn(column) {
+  return column === '相关信息' || String(column).startsWith('_');
+}
+function columnLabel(column) {
+  if (column === 'item') return '指标';
+  if (column === 'value') return '数值';
+  return column;
+}
 function headline(row) {
   const key = headlineCandidates.find((item) => row[item] != null && row[item] !== '');
   return key ? String(row[key]) : '查看数据详情';
@@ -39,7 +48,7 @@ function headline(row) {
 function previewColumns(row) {
   const headlineKey = headlineCandidates.find((item) => row[item] != null && row[item] !== '');
   return (props.section.columns || [])
-    .filter((item) => item !== headlineKey && !/链接|PDF/.test(item) && row[item] != null && row[item] !== '')
+    .filter((item) => item !== headlineKey && !hiddenColumn(item) && !/链接|PDF/.test(item) && row[item] != null && row[item] !== '')
     .slice(0, 3);
 }
 function openRow(row) { selected.value = row; visible.value = true; }

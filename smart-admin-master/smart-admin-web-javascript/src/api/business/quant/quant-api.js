@@ -1,5 +1,30 @@
 import { getRequest, postRequest } from '/@/lib/axios';
 
+const insightDelay = (millis) => new Promise((resolve) => setTimeout(resolve, millis));
+const hasSections = (data) => (data?.sections || []).some((section) => (section?.rows || []).length > 0);
+const hasNews = (data) => (data?.items || []).length > 0;
+const hasList = (data) => Array.isArray(data) && data.length > 0;
+const hasRealtime = (data) => (data?.minuteBars || []).length > 0 || data?.quote?.lastPrice != null;
+const hasAnalysis = (data) => ['hotSectors', 'relatedSectors', 'relatedSecurities', 'events']
+  .some((key) => (data?.[key] || []).length > 0);
+
+async function requestInsightWithRetry(request, hasContent) {
+  let response;
+  let lastError;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      response = await request(attempt);
+      if (hasContent(response?.data) || attempt === 1) return response;
+    } catch (error) {
+      lastError = error;
+      if (attempt === 1) throw error;
+    }
+    await insightDelay(800);
+  }
+  if (lastError) throw lastError;
+  return response;
+}
+
 export const quantApi = {
   querySecurities: (param) => postRequest('/quant/security/query', param),
   syncSecurities: () => getRequest('/quant/security/sync'),
@@ -12,8 +37,11 @@ export const quantApi = {
   getKlineSyncTaskDetails: (taskId) => getRequest(`/quant/security/syncKlines/tasks/${taskId}/details`),
   checkKlineDataQuality: () => getRequest('/quant/security/quality/check'),
   getKlines: (param) => postRequest('/quant/security/klines', param),
-  getRealtimeSnapshot: (securityId, period = '1', forceRefresh = false) =>
-    getRequest('/quant/security/realtime/' + securityId, { period, forceRefresh }),
+  getRealtimeSnapshot: (securityId, period = '1', forceRefresh = false) => requestInsightWithRetry(
+    (attempt) => getRequest('/quant/security/realtime/' + securityId, {
+      period, forceRefresh: forceRefresh || attempt > 0,
+    }), hasRealtime,
+  ),
   getZhituStockData: (securityId) => getRequest(`/quant/security/zhitu/${securityId}`),
   refreshZhituStockData: (securityId) => postRequest(`/quant/security/zhitu/${securityId}/refresh`),
   refreshZhituIntradayDailyK: (securityId) => postRequest(`/quant/security/zhitu/${securityId}/intradayDailyK/refresh`),
@@ -27,8 +55,11 @@ export const quantApi = {
   deleteWatchlistGroup: (groupId) => getRequest(`/quant/watchlist/group/delete/${groupId}`),
   addWatchlistItem: (param) => postRequest('/quant/watchlist/item/add', param),
   deleteWatchlistItem: (itemId) => getRequest(`/quant/watchlist/item/delete/${itemId}`),
-  getWatchlistQuotes: (groupId, forceRefresh = false) =>
-    getRequest(`/quant/watchlist/quotes/${groupId}`, { forceRefresh }),
+  getWatchlistQuotes: (groupId, forceRefresh = false) => requestInsightWithRetry(
+    (attempt) => getRequest(`/quant/watchlist/quotes/${groupId}`, {
+      forceRefresh: forceRefresh || attempt > 0,
+    }), hasList,
+  ),
 
   queryStrategies: (param) => postRequest('/quant/strategy/query', param),
   saveStrategy: (param) => postRequest('/quant/strategy/save', param),
@@ -37,10 +68,20 @@ export const quantApi = {
 
   querySignals: (param) => postRequest('/quant/signal/query', param),
 
-  getMarketInsight: (view, param) => getRequest(`/quant/insight/market/${view}`, param),
-  getCompanyInsight: (symbol, param) => getRequest(`/quant/insight/company/${symbol}`, param),
-  getInsightNews: (param) => getRequest('/quant/insight/news', param),
-  getMarketAnalysis: (param) => postRequest('/quant/analysis/overview', param),
-  getIndexQuotes: () => getRequest('/quant/analysis/index/quotes'),
+  getMarketInsight: (view, param) => requestInsightWithRetry(
+    () => getRequest(`/quant/insight/market/${view}`, param), hasSections,
+  ),
+  getCompanyInsight: (symbol, param) => requestInsightWithRetry(
+    () => getRequest(`/quant/insight/company/${symbol}`, param), hasSections,
+  ),
+  getInsightNews: (param) => requestInsightWithRetry(
+    () => getRequest('/quant/insight/news', param), hasNews,
+  ),
+  getMarketAnalysis: (param) => requestInsightWithRetry(
+    () => postRequest('/quant/analysis/overview', param), hasAnalysis,
+  ),
+  getIndexQuotes: () => requestInsightWithRetry(
+    () => getRequest('/quant/analysis/index/quotes'), hasList,
+  ),
   getIndexTrend: (code, period) => getRequest('/quant/analysis/index/trend', { code, period }),
 };

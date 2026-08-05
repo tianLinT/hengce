@@ -157,7 +157,8 @@
     quoteError.value = '';
     try {
       const result = await quantApi.getWatchlistQuotes(activeGroupId.value, forceRefresh);
-      quotes.value = result.data;
+      const nextQuotes = result.data || [];
+      if (nextQuotes.length || !quotes.value.length) quotes.value = nextQuotes;
       scheduleRefresh();
     } catch (error) {
       quoteError.value = '行情刷新失败，请检查 TickFlow API Key、套餐权限或调用额度';

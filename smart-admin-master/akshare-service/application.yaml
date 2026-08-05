@@ -4,6 +4,10 @@ server:
 
 market:
   cache-seconds: 10
+  # Return the current snapshot immediately while refreshing near expiry.
+  refresh-ahead-seconds: 5
+  # Never silently serve an old intraday snapshot indefinitely.
+  stale-while-refresh-seconds: 120
   quote-detail-cache-seconds: 60
   index-quote-cache-seconds: 30
   index-history-cache-seconds: 3600

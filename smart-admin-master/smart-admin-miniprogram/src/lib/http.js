@@ -3,9 +3,22 @@ import { clearSession, token } from './session';
 
 const API_BASE_URL = String(import.meta.env.VITE_API_BASE_URL || 'https://hengce.cloud/api').replace(/\/$/, '');
 const LOGIN_EXPIRED_CODES = [30007, 30008, 30012];
+let loginRedirecting = false;
 
 function fail(message) {
   uni.showToast({ title: message || '请求失败', icon: 'none', duration: 2500 });
+}
+
+function redirectToLogin() {
+  if (loginRedirecting) return;
+  loginRedirecting = true;
+  clearSession();
+  uni.reLaunch({
+    url: '/pages/login/index',
+    complete() {
+      setTimeout(() => { loginRedirecting = false; }, 500);
+    },
+  });
 }
 
 export function request(method, url, data) {
@@ -20,6 +33,11 @@ export function request(method, url, data) {
         ...(token() ? { 'x-access-token': token() } : {}),
       },
       success(response) {
+        if (response.statusCode === 401) {
+          redirectToLogin();
+          reject(response);
+          return;
+        }
         if (response.statusCode < 200 || response.statusCode >= 300) {
           fail(`网络请求失败（${response.statusCode}）`);
           reject(response);
@@ -35,8 +53,9 @@ export function request(method, url, data) {
         }
         if (result.code && result.code !== 1) {
           if (LOGIN_EXPIRED_CODES.includes(result.code)) {
-            clearSession();
-            uni.reLaunch({ url: '/pages/login/index' });
+            redirectToLogin();
+            reject(result);
+            return;
           }
           fail(result.msg || '请求失败');
           reject(result);
@@ -45,7 +64,9 @@ export function request(method, url, data) {
         resolve(result);
       },
       fail(error) {
-        fail(error.errMsg?.includes('timeout') ? '请求超时，请稍后重试' : '网络连接失败');
+        console.error('[API request failed]', API_BASE_URL + url, error?.errMsg || error);
+        const message = error?.errMsg || '';
+        fail(message.includes('timeout') ? '请求超时，请稍后重试' : message.includes('domain list') ? '当前接口未通过微信域名校验' : '网络连接失败');
         reject(error);
       },
     });

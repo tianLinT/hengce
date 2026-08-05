@@ -11,7 +11,7 @@
 <script setup>
 import { useRouter } from 'vue-router';
 import {
-  BarChartOutlined, DatabaseOutlined, ExperimentOutlined, FileSearchOutlined,
+  BarChartOutlined, BellOutlined, DatabaseOutlined, ExperimentOutlined, FileSearchOutlined,
   FireOutlined, FundOutlined, LineChartOutlined, LogoutOutlined, MonitorOutlined,
   NotificationOutlined, ReadOutlined, RightOutlined, RiseOutlined,
   SafetyCertificateOutlined, SettingOutlined, ThunderboltOutlined,
@@ -55,6 +55,7 @@ const groups = [
       { title: '模拟盘', note: '次日计划与撮合', path: '/paper', icon: FundOutlined },
       { title: '小资金验证', note: '实盘对照台账', path: '/validation', icon: SafetyCertificateOutlined },
       { title: '运行监控', note: '风险门禁与告警', path: '/monitor', icon: MonitorOutlined },
+      { title: '持仓提醒', note: '微信接收交易与风险信号', path: '/notifications', icon: BellOutlined },
     ],
   },
 ];

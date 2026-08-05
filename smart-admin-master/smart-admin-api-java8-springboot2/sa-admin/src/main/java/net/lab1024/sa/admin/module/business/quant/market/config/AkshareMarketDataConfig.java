@@ -27,5 +27,5 @@ public class AkshareMarketDataConfig {
     private int readTimeoutMillis = 12000;
 
     /** Java端单标的快照缓存秒数。 */
-    private int cacheSeconds = 10;
+    private int cacheSeconds = 5;
 }

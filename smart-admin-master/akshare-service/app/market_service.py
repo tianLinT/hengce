@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import math
 import threading
 import time
@@ -18,6 +19,7 @@ from app.config import CONFIG
 
 SUPPORTED_PERIODS = {"1", "5", "15", "30", "60"}
 SUPPORTED_TYPES = {"STOCK", "ETF"}
+LOGGER = logging.getLogger(__name__)
 
 
 class MarketDataError(RuntimeError):
@@ -37,6 +39,10 @@ class MarketDataService:
         self._cache: Dict[Tuple[str, str, str, Optional[str]], CacheEntry] = {}
         self._quote_detail_cache: Dict[str, CacheEntry] = {}
         self._lock = threading.Lock()
+        # Collapse concurrent cache misses for the same snapshot into one
+        # upstream request. Striped locks avoid an ever-growing lock map.
+        self._refresh_locks = [threading.Lock() for _ in range(64)]
+        self._background_refreshing = set()
         self._zone = ZoneInfo(CONFIG.market.timezone)
 
     def snapshot(
@@ -55,52 +61,132 @@ class MarketDataService:
             raise MarketDataError("period only supports 1, 5, 15, 30 or 60 minutes")
         requested_date = parse_trade_date(trade_date)
         cache_key = (normalized_symbol, normalized_type, period, trade_date)
-        if not force_refresh:
-            cached = self._get_cache(cache_key)
-            if cached is not None:
-                return cached
+        cache_entry_before = self._get_cache_entry(cache_key, allow_expired=True)
+        now = time.monotonic()
+        if not force_refresh and cache_entry_before is not None:
+            remaining = cache_entry_before.expires_at - now
+            if remaining > 0:
+                if remaining <= CONFIG.market.refresh_ahead_seconds:
+                    self._start_background_refresh(
+                        cache_key, normalized_symbol, normalized_type, period, trade_date
+                    )
+                return cache_entry_before.value
+            if -remaining <= CONFIG.market.stale_while_refresh_seconds:
+                self._start_background_refresh(
+                    cache_key, normalized_symbol, normalized_type, period, trade_date
+                )
+                return self._as_refreshing_snapshot(cache_entry_before.value)
 
-        try:
-            # The two calls use independent upstreams, so run them concurrently.
-            with ThreadPoolExecutor(max_workers=2) as executor:
-                minute_future = executor.submit(
-                    self._fetch_minutes,
-                    code,
+        refresh_lock = self._refresh_locks[hash(cache_key) % len(self._refresh_locks)]
+        with refresh_lock:
+            cache_entry_after = self._get_cache_entry(cache_key, allow_expired=True)
+            # Another request refreshed this key while this request waited.
+            # Reuse it even for simultaneous forceRefresh requests.
+            if cache_entry_after is not None and cache_entry_after is not cache_entry_before:
+                return cache_entry_after.value
+            if (
+                not force_refresh
+                and cache_entry_after is not None
+                and cache_entry_after.expires_at > time.monotonic()
+            ):
+                return cache_entry_after.value
+
+            try:
+                # The two calls use independent upstreams, so run them concurrently.
+                with ThreadPoolExecutor(max_workers=2) as executor:
+                    minute_future = executor.submit(
+                        self._fetch_minutes,
+                        code,
+                        normalized_type,
+                        period,
+                        requested_date,
+                    )
+                    detail_future = executor.submit(
+                        self._load_quote_details,
+                        code,
+                        normalized_type,
+                        force_refresh,
+                    )
+                    frame = minute_future.result()
+                    quote_details, quote_detail_warning = detail_future.result()
+                result = self._build_snapshot(
+                    frame,
+                    normalized_symbol,
                     normalized_type,
                     period,
                     requested_date,
+                    quote_details,
+                    quote_detail_warning,
                 )
-                detail_future = executor.submit(
-                    self._load_quote_details,
-                    code,
-                    normalized_type,
-                    force_refresh,
-                )
-                frame = minute_future.result()
-                quote_details, quote_detail_warning = detail_future.result()
-            result = self._build_snapshot(
-                frame,
-                normalized_symbol,
-                normalized_type,
-                period,
-                requested_date,
-                quote_details,
-                quote_detail_warning,
-            )
-        except MarketDataError:
-            raise
-        except Exception as exc:
-            stale = self._get_cache(cache_key, allow_expired=True)
-            if stale is not None:
-                stale = dict(stale)
-                stale["stale"] = True
-                stale["warnings"] = list(stale.get("warnings") or []) + [
-                    "AKShare upstream refresh failed; cached data is returned"
-                ]
-                return stale
-            raise MarketDataError("分钟行情数据源暂时无法连接，请稍后重试") from exc
+            except MarketDataError:
+                raise
+            except Exception as exc:
+                stale = self._get_cache(cache_key, allow_expired=True)
+                if stale is not None:
+                    stale = dict(stale)
+                    stale["stale"] = True
+                    stale["warnings"] = list(stale.get("warnings") or []) + [
+                        "AKShare upstream refresh failed; cached data is returned"
+                    ]
+                    return stale
+                raise MarketDataError("分钟行情数据源暂时无法连接，请稍后重试") from exc
 
-        self._put_cache(cache_key, result)
+            self._put_cache(cache_key, result)
+            return result
+
+    def _start_background_refresh(
+        self,
+        cache_key: Tuple[str, str, str, Optional[str]],
+        symbol: str,
+        security_type: str,
+        period: str,
+        trade_date: Optional[str],
+    ) -> None:
+        with self._lock:
+            if cache_key in self._background_refreshing:
+                return
+            self._background_refreshing.add(cache_key)
+        worker = threading.Thread(
+            target=self._run_background_refresh,
+            args=(cache_key, symbol, security_type, period, trade_date),
+            name=f"market-refresh-{symbol}-{period}",
+            daemon=True,
+        )
+        try:
+            worker.start()
+        except RuntimeError:
+            with self._lock:
+                self._background_refreshing.discard(cache_key)
+            raise
+
+    def _run_background_refresh(
+        self,
+        cache_key: Tuple[str, str, str, Optional[str]],
+        symbol: str,
+        security_type: str,
+        period: str,
+        trade_date: Optional[str],
+    ) -> None:
+        try:
+            self.snapshot(symbol, security_type, period, trade_date, True)
+        except Exception as exc:
+            LOGGER.warning(
+                "Background minute refresh failed for %s period %s: %s",
+                symbol,
+                period,
+                exc,
+            )
+        finally:
+            with self._lock:
+                self._background_refreshing.discard(cache_key)
+
+    @staticmethod
+    def _as_refreshing_snapshot(value: Dict[str, Any]) -> Dict[str, Any]:
+        result = dict(value)
+        result["stale"] = True
+        result["warnings"] = list(result.get("warnings") or []) + [
+            "行情正在后台刷新，当前展示最近一次缓存"
+        ]
         return result
 
     def _fetch_minutes(
@@ -498,13 +584,21 @@ class MarketDataService:
         key: Tuple[str, str, str, Optional[str]],
         allow_expired: bool = False,
     ) -> Optional[Dict[str, Any]]:
+        entry = self._get_cache_entry(key, allow_expired)
+        return None if entry is None else entry.value
+
+    def _get_cache_entry(
+        self,
+        key: Tuple[str, str, str, Optional[str]],
+        allow_expired: bool = False,
+    ) -> Optional[CacheEntry]:
         with self._lock:
             entry = self._cache.get(key)
             if entry is None:
                 return None
             if not allow_expired and entry.expires_at <= time.monotonic():
                 return None
-            return entry.value
+            return entry
 
     def _put_cache(
         self,

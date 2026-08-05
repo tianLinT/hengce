@@ -217,7 +217,12 @@ public class QuantDecisionService {
     }
 
     public ResponseDTO<StockDecisionVO> analyze(DecisionAnalyzeForm form) {
-        Long employeeId = currentEmployeeId();
+        return analyzeForEmployee(currentEmployeeId(), form);
+    }
+
+    /** 为后台任务生成指定用户的日线决策，避免依赖HTTP登录上下文。 */
+    public ResponseDTO<StockDecisionVO> analyzeForEmployee(Long employeeId, DecisionAnalyzeForm form) {
+        if (employeeId == null) throw new BusinessException("用户ID不能为空");
         QuantSecurityEntity security = marketService.getSecurity(form.getSecurityId());
         List<QuantDailyQuoteEntity> quotes = loadDailyQuotes(form.getSecurityId());
         StockDecisionVO result = baseDecision(security);
@@ -242,15 +247,15 @@ public class QuantDecisionService {
         QuantPortfolioSettingEntity setting = getOrCreateSetting(employeeId);
         BigDecimal currentPrice = resolveCurrentPrice(security, quotes, Boolean.TRUE.equals(form.getForceRefresh()));
         populateDecision(result, security, quotes.get(quotes.size() - 1).getTradeDate(), metrics, position, setting, currentPrice);
-        applyBuyGate(result);
+        applyBuyGate(employeeId, result);
         return ResponseDTO.ok(result);
     }
 
-    private void applyBuyGate(StockDecisionVO result) {
+    private void applyBuyGate(Long employeeId, StockDecisionVO result) {
         if (riskGateService == null || !("BUY".equals(result.getAction()) || "ADD".equals(result.getAction()))) return;
         Long activeVersionId = quantStrategyVersionService.list().stream()
                 .filter(item -> Boolean.TRUE.equals(item.getActiveFlag())).map(item -> item.getVersionId()).findFirst().orElse(null);
-        QuantRiskGateService.EvaluationSnapshot snapshot = riskGateService.evaluateCurrent("FACTOR_VERSION", activeVersionId);
+        QuantRiskGateService.EvaluationSnapshot snapshot = riskGateService.evaluate(employeeId, "FACTOR_VERSION", activeVersionId, true);
         if (snapshot.getResult().isBuyAllowed()) return;
         String reason = "统一买入门禁已关闭：" + snapshot.getResult().reasonText();
         result.setAction(Boolean.TRUE.equals(result.getHeldFlag()) ? "HOLD" : "WAIT");

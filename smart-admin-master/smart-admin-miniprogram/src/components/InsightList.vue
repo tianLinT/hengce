@@ -5,7 +5,7 @@
       <view class="row-main insight-main">
         <text class="name">{{ headline(row) }}</text>
         <view v-for="column in previewColumns(row)" :key="column" class="preview-line">
-          <text class="preview-label">{{ column }}</text>
+          <text class="preview-label">{{ columnLabel(column) }}</text>
           <text class="preview-value" :class="valueClass(column, row[column])">{{ display(row[column], column) }}</text>
         </view>
       </view>
@@ -21,8 +21,8 @@
         <text class="close-action" @tap="selected = null">关闭</text>
       </view>
       <view class="card detail-card">
-        <view v-for="column in section.columns || []" :key="column" class="detail-row">
-          <text class="detail-label">{{ column }}</text>
+        <view v-for="column in visibleColumns" :key="column" class="detail-row">
+          <text class="detail-label">{{ columnLabel(column) }}</text>
           <text class="detail-value" :class="valueClass(column, selected[column])" @tap="copyLink(column, selected[column])">{{ display(selected[column], column) }}</text>
         </view>
       </view>
@@ -36,7 +36,18 @@ import { computed, ref } from 'vue';
 const props = defineProps({ section: { type: Object, required: true } });
 const selected = ref(null);
 const rows = computed(() => props.section.rows || []);
+const visibleColumns = computed(() => (props.section.columns || []).filter((column) => !hiddenColumn(column)));
 const candidates = ['名称', '股票简称', '板块名称', '行业', '报告名称', '新闻标题', '标题', '指标', 'item', '代码', '股票代码'];
+
+function hiddenColumn(column) {
+  return column === '相关信息' || String(column).startsWith('_');
+}
+
+function columnLabel(column) {
+  if (column === 'item') return '指标';
+  if (column === 'value') return '数值';
+  return column;
+}
 
 function headline(row) {
   const key = candidates.find((item) => row[item] != null && row[item] !== '');
@@ -46,7 +57,7 @@ function headline(row) {
 function previewColumns(row) {
   const headlineKey = candidates.find((item) => row[item] != null && row[item] !== '');
   return (props.section.columns || [])
-    .filter((item) => item !== headlineKey && !/链接|PDF/.test(item) && row[item] != null && row[item] !== '')
+    .filter((item) => item !== headlineKey && !hiddenColumn(item) && !/链接|PDF/.test(item) && row[item] != null && row[item] !== '')
     .slice(0, 3);
 }
 

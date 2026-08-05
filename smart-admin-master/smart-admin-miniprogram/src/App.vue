@@ -1,13 +1,5 @@
 <script>
-import { TOKEN_KEY } from '@/lib/session';
-
-export default {
-  onLaunch() {
-    if (uni.getStorageSync(TOKEN_KEY)) {
-      setTimeout(() => uni.switchTab({ url: '/pages/home/index' }), 0);
-    }
-  },
-};
+export default {};
 </script>
 
 <style>

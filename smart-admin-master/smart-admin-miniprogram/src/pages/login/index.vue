@@ -30,7 +30,7 @@ import { encryptData } from '@/lib/crypto';
 import { setLogin, token } from '@/lib/session';
 
 const loading = ref(false); const quickLoading = ref(false); const bootstrapping = ref(true); const bindTicket = ref('');
-const captchaEnabled = String(import.meta.env.VITE_LOGIN_CAPTCHA_ENABLED || 'true').toLowerCase() !== 'false';
+const captchaEnabled = String(import.meta.env.VITE_LOGIN_CAPTCHA_ENABLED || 'false').toLowerCase() !== 'false';
 const captchaImage = ref('');
 const form = reactive({ loginName: '', password: '', captchaCode: captchaEnabled ? '' : 'LOCAL_DEV', captchaUuid: captchaEnabled ? '' : 'LOCAL_DEV', loginDevice: 5 });
 

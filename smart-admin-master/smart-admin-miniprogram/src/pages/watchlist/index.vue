@@ -17,7 +17,7 @@ import { ref } from 'vue'; import { onHide, onShow } from '@dcloudio/uni-app';
 import SecurityPicker from '@/components/SecurityPicker.vue'; import KlinePanel from '@/components/KlinePanel.vue'; import { quantApi } from '@/api'; import { requireAuth } from '@/lib/session'; import { amount, gainClass, price, signedPercent } from '@/utils/format';
 const groups=ref([]),activeId=ref(),quotes=ref([]),loading=ref(false),picker=ref(),kline=ref(),groupVisible=ref(false),groupName=ref('');let timer;
 async function loadGroups(){const r=await quantApi.groups();groups.value=r.data||[];if(!groups.value.some(i=>i.groupId===activeId.value))activeId.value=groups.value[0]?.groupId;}
-async function loadQuotes(force=false){if(!activeId.value)return;loading.value=true;try{quotes.value=(await quantApi.watchQuotes(activeId.value,force)).data||[];}finally{loading.value=false;schedule();}}
+async function loadQuotes(force=false){if(!activeId.value)return;loading.value=true;try{const nextQuotes=(await quantApi.watchQuotes(activeId.value,force)).data||[];if(nextQuotes.length||!quotes.value.length)quotes.value=nextQuotes;}finally{loading.value=false;schedule();}}
 async function selectGroup(id){activeId.value=id;quotes.value=[];await loadQuotes();}
 async function add(item){if(!activeId.value)return uni.showToast({title:'请先新建自选分组',icon:'none'});await quantApi.addWatch({groupId:activeId.value,securityId:item.securityId});uni.showToast({title:'已加入自选',icon:'success'});await loadGroups();await loadQuotes(true);}
 function remove(item){uni.showModal({title:'移出自选',content:`确认移出${item.securityName}？`,success:async(r)=>{if(r.confirm){await quantApi.deleteWatch(item.itemId);await loadGroups();await loadQuotes();}}});}

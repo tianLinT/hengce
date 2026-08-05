@@ -126,6 +126,12 @@
           "style": {
             "navigationBarTitleText": "小资金验证"
           }
+        },
+        {
+          "path": "notification",
+          "style": {
+            "navigationBarTitleText": "持仓提醒"
+          }
         }
       ]
     }

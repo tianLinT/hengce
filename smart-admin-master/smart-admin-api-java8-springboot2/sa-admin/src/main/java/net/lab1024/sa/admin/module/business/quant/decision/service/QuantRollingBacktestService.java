@@ -6,12 +6,10 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantRollingBacktestRunDao;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantRollingBacktestSensitivityDao;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantRollingBacktestWindowDao;
-import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantStrategyVersionDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRollingBacktestRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRollingBacktestSensitivityEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRollingBacktestWindowEntity;
-import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantStrategyVersionEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PortfolioBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.RollingBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestResultVO;
@@ -23,12 +21,10 @@ import net.lab1024.sa.base.common.domain.ResponseDTO;
 import net.lab1024.sa.base.common.exception.BusinessException;
 import net.lab1024.sa.base.common.util.SmartBeanUtil;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import javax.annotation.Resource;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -39,11 +35,10 @@ public class QuantRollingBacktestService {
     @Resource private QuantRollingBacktestRunDao runDao;
     @Resource private QuantRollingBacktestWindowDao windowDao;
     @Resource private QuantRollingBacktestSensitivityDao sensitivityDao;
-    @Resource private QuantStrategyVersionDao strategyVersionDao;
+    @Resource private QuantRollingBacktestPersistenceService persistenceService;
 
     private final QuantRollingBacktestEngine rollingEngine = new QuantRollingBacktestEngine();
 
-    @Transactional(rollbackFor = Exception.class)
     public ResponseDTO<RollingBacktestResultVO> run(RollingBacktestForm form) {
         String validation = validate(form);
         if (validation != null) return ResponseDTO.userErrorParam(validation);
@@ -70,7 +65,7 @@ public class QuantRollingBacktestService {
             result.setSensitivityRisk(sensitivityRisk);
             for (RollingBacktestSensitivityVO item : result.getSensitivities()) item.setSensitiveFlag(sensitivityRisk);
             rollingEngine.summarize(result);
-            persist(prepared.getEmployeeId(), form, prepared.getConfig(), result);
+            persistenceService.persist(prepared.getEmployeeId(), form, prepared.getConfig(), result);
             return ResponseDTO.ok(result);
         } catch (IllegalArgumentException | BusinessException ex) {
             return ResponseDTO.userErrorParam(ex.getMessage());
@@ -181,36 +176,6 @@ public class QuantRollingBacktestService {
 
     private QuantFactorConfigEntity copyConfig(QuantFactorConfigEntity source) {
         return SmartBeanUtil.copy(source, QuantFactorConfigEntity.class);
-    }
-
-    private void persist(Long employeeId, RollingBacktestForm form, QuantFactorConfigEntity config, RollingBacktestResultVO result) {
-        QuantRollingBacktestRunEntity run = SmartBeanUtil.copy(result, QuantRollingBacktestRunEntity.class);
-        run.setEmployeeId(employeeId); run.setStrategyConfigJson(JSON.toJSONString(config));
-        run.setParametersJson(JSON.toJSONString(form)); run.setCreateTime(LocalDateTime.now()); runDao.insert(run); result.setRunId(run.getRunId());
-        for (RollingBacktestWindowVO item : result.getWindows()) {
-            QuantRollingBacktestWindowEntity entity = SmartBeanUtil.copy(item, QuantRollingBacktestWindowEntity.class);
-            entity.setRunId(run.getRunId()); entity.setQualificationNotesJson(JSON.toJSONString(item.getQualificationNotes())); windowDao.insert(entity);
-        }
-        for (RollingBacktestSensitivityVO item : result.getSensitivities()) {
-            QuantRollingBacktestSensitivityEntity entity = SmartBeanUtil.copy(item, QuantRollingBacktestSensitivityEntity.class);
-            entity.setRunId(run.getRunId()); sensitivityDao.insert(entity);
-        }
-        updateStrategyValidation(form.getStrategyVersionId(), run.getRunId(), result);
-    }
-
-    /** 滚动验证是策略版本进入模拟盘的证据，结论自动回写，禁止依赖人工口头判断。 */
-    private void updateStrategyValidation(Long strategyVersionId, Long runId, RollingBacktestResultVO result) {
-        if (strategyVersionId == null) return;
-        QuantStrategyVersionEntity version = strategyVersionDao.selectById(strategyVersionId);
-        if (version == null) return;
-        boolean ready = "READY_FOR_PAPER".equals(result.getConclusion());
-        version.setValidationStatus(ready ? QuantStrategyVersionService.VALIDATION_READY_FOR_PAPER
-                : QuantStrategyVersionService.VALIDATION_FAILED);
-        version.setValidationRunId(runId);
-        version.setValidationTime(LocalDateTime.now());
-        version.setValidationNote(result.getConclusionLabel() + "：" + result.getDescription());
-        version.setUpdateTime(LocalDateTime.now());
-        strategyVersionDao.updateById(version);
     }
 
     private BigDecimal average(BigDecimal total, int count) {
