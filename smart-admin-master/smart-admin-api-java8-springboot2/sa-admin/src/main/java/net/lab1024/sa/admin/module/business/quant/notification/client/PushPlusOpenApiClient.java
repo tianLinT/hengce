@@ -67,8 +67,8 @@ public class PushPlusOpenApiClient {
             JSONObject root = JSON.parseObject(response.getBody());
             Integer code = root == null ? null : root.getInteger("code");
             String message = root == null ? "PushPlus返回空响应" : StringUtils.defaultIfBlank(root.getString("msg"), "PushPlus未返回说明");
-            JSONObject data = root == null ? null : root.getJSONObject("data");
-            String url = data == null ? null : data.getString("qrCodeImgUrl");
+            Object data = root == null ? null : root.get("data");
+            String url = responseText(data, "qrCodeImgUrl", "qrCodeUrl", "qrCode", "qrcode", "url", "imgUrl", "imageUrl");
             if (code != null && code == 200 && StringUtils.isNotBlank(url)) {
                 return QrCodeResult.success(url);
             }
@@ -100,9 +100,9 @@ public class PushPlusOpenApiClient {
                     new HttpEntity<>(body, headers), String.class);
             JSONObject root = JSON.parseObject(response.getBody());
             Integer code = root == null ? null : root.getInteger("code");
-            JSONObject data = root == null ? null : root.getJSONObject("data");
-            String newKey = data == null ? null : data.getString("accessKey");
-            Integer expiresIn = data == null ? null : data.getInteger("expiresIn");
+            Object data = root == null ? null : root.get("data");
+            String newKey = responseText(data, "accessKey", "access_key", "key");
+            Integer expiresIn = responseInteger(data, "expiresIn", "expires", "expireSeconds");
             if (code == null || code != 200 || StringUtils.isBlank(newKey)) {
                 String message = root == null ? "PushPlus返回空响应" : StringUtils.defaultIfBlank(root.getString("msg"), "获取AccessKey失败");
                 throw new OpenApiException(code == null ? "UNKNOWN" : String.valueOf(code), message);
@@ -113,6 +113,31 @@ public class PushPlusOpenApiClient {
         } catch (RestClientException exception) {
             throw new OpenApiException("TRANSPORT_ERROR", "获取PushPlus AccessKey失败");
         }
+    }
+
+    private static String responseText(Object data, String... names) {
+        if (data == null) return null;
+        if (data instanceof String) return StringUtils.trimToNull((String) data);
+        Object json = JSON.toJSON(data);
+        if (!(json instanceof JSONObject)) return null;
+        JSONObject object = (JSONObject) json;
+        for (String name : names) {
+            String value = StringUtils.trimToNull(object.getString(name));
+            if (value != null) return value;
+        }
+        return null;
+    }
+
+    private static Integer responseInteger(Object data, String... names) {
+        if (data == null || data instanceof String) return null;
+        Object json = JSON.toJSON(data);
+        if (!(json instanceof JSONObject)) return null;
+        JSONObject object = (JSONObject) json;
+        for (String name : names) {
+            Integer value = object.getInteger(name);
+            if (value != null) return value;
+        }
+        return null;
     }
 
     private HttpHeaders openApiHeaders(String key) {

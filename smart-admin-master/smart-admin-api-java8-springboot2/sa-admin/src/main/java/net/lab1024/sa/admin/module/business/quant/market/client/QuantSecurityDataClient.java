@@ -49,10 +49,16 @@ public class QuantSecurityDataClient {
     /** 查询单个标的日K，并返回本次实际数据源。 */
     public QuantKlineDataResultDTO getDailyKlines(String symbol, String securityType,
                                                    int count, String adjustType) {
+        return getDailyKlines(symbol, securityType, count, adjustType, false);
+    }
+
+    /** 查询单个标的日K；forceRefresh用于人工同步时绕过AKShare缓存。 */
+    public QuantKlineDataResultDTO getDailyKlines(String symbol, String securityType,
+                                                   int count, String adjustType, boolean forceRefresh) {
         if (akshareClient.isConfigured()) {
             try {
                 QuantKlineDataResultDTO result = akshareClient.getDailyKlines(
-                        symbol, securityType, count, adjustType);
+                        symbol, securityType, count, adjustType, forceRefresh);
                 if (result != null && CollectionUtils.isNotEmpty(result.getItems())) return result;
                 log.warn("AKShare日K为空，切换TickFlow：{}", symbol);
             } catch (RuntimeException exception) {

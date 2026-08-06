@@ -80,8 +80,14 @@ public class AkshareSecurityDataClient {
     /** 按证券类型、复权方式和数量读取历史日K。 */
     public QuantKlineDataResultDTO getDailyKlines(String symbol, String securityType,
                                                    int count, String adjustType) {
+        return getDailyKlines(symbol, securityType, count, adjustType, false);
+    }
+
+    /** 按需绕过Python服务缓存，人工单标的同步必须强制刷新。 */
+    public QuantKlineDataResultDTO getDailyKlines(String symbol, String securityType,
+                                                   int count, String adjustType, boolean forceRefresh) {
         JSONObject root = exchange("/api/security/" + symbol + "/daily",
-                securityType, count, adjustType, false);
+                securityType, count, adjustType, forceRefresh);
         JSONArray items = root.getJSONArray("items");
         List<TickFlowKlineDTO> result = new ArrayList<>();
         if (items != null) {

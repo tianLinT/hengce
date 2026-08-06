@@ -4,10 +4,12 @@ import cn.dev33.satoken.annotation.SaCheckPermission;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.KlineQueryForm;
+import net.lab1024.sa.admin.module.business.quant.market.domain.form.QuantPatternAnalysisForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.SecurityQueryForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncDetailEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncTaskEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternAnalysisVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeMarketSnapshotVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineBatchSyncStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityVO;
@@ -15,6 +17,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituBatchRef
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituStockDataVO;
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantPatternAnalysisService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantRealtimeMarketService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituBatchRefreshService;
@@ -41,6 +44,8 @@ public class QuantMarketController {
 
     @Resource
     private QuantMarketService marketService;
+    @Resource
+    private QuantPatternAnalysisService patternAnalysisService;
     @Resource
     private QuantRealtimeMarketService quantRealtimeMarketService;
     @Resource
@@ -136,6 +141,13 @@ public class QuantMarketController {
     @SaCheckPermission("quant:security:query")
     public ResponseDTO<List<KlineVO>> klines(@RequestBody @Valid KlineQueryForm form) {
         return marketService.getKlines(form);
+    }
+
+    @PostMapping("/pattern/analyze")
+    @Operation(summary = "智能K线形态研判", description = "识别头肩顶底、双顶底和趋势状态，返回确认、失效、目标区间及条件化情景路径。")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantPatternAnalysisVO> analyzePattern(@RequestBody @Valid QuantPatternAnalysisForm form) {
+        return patternAnalysisService.analyze(form);
     }
 
     @GetMapping("/realtime/{securityId}")

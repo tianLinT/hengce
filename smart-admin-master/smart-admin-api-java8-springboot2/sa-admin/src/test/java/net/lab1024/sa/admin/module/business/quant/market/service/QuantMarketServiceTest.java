@@ -55,6 +55,23 @@ class QuantMarketServiceTest {
     }
 
     @Test
+    void manualSingleSecuritySyncShouldForceRefresh() {
+        QuantSecurityEntity security = security();
+        TickFlowKlineDTO kline = new TickFlowKlineDTO();
+        kline.setTradeDate(LocalDate.of(2026, 8, 6));
+        when(securityDao.selectById(1L)).thenReturn(security);
+        when(securityDataClient.getDailyKlines("600000.SH", "STOCK", 60, "forward", true))
+                .thenReturn(new QuantKlineDataResultDTO(Collections.singletonList(kline), "AKShare新浪A股日K+收盘分钟聚合"));
+        when(klinePersistenceService.persist(any(), any(), any()))
+                .thenReturn(new KlineSyncResultDTO(1, 1, LocalDate.of(2026, 8, 6),
+                        LocalDate.of(2026, 8, 6), "COMPLETE", "已覆盖最新交易日"));
+
+        marketService.syncDailyKlines(form());
+
+        verify(securityDataClient).getDailyKlines("600000.SH", "STOCK", 60, "forward", true);
+    }
+
+    @Test
     void communicationFailureShouldRetryPersistenceWithoutFetchingAgain() {
         QuantSecurityEntity security = security();
         TickFlowKlineDTO kline = new TickFlowKlineDTO();

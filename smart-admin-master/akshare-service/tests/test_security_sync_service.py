@@ -1,4 +1,5 @@
 import unittest
+from datetime import date, timedelta
 from unittest.mock import patch
 
 import pandas as pd
@@ -40,8 +41,9 @@ class SecuritySyncDataServiceTest(unittest.TestCase):
             columns=["date", "open", "high", "low", "close", "volume", "amount"],
         )
         service = SecuritySyncDataService()
-        with patch.object(service, "_throttle"):
-            result = service._load_daily("600519.SH", "STOCK", 2, "forward")
+        with patch.object(service, "_should_seek_latest_bar", return_value=False):
+            with patch.object(service, "_throttle"):
+                result = service._load_daily("600519.SH", "STOCK", 2, "forward")
 
         self.assertEqual("AKShare新浪A股日K", result["source"])
         self.assertEqual(2, len(result["items"]))
@@ -56,12 +58,105 @@ class SecuritySyncDataServiceTest(unittest.TestCase):
             columns=["date", "open", "close", "high", "low", "volume", "turnover", "amount"],
         )
         service = SecuritySyncDataService()
-        with patch.object(service, "_throttle"):
-            result = service._load_daily("510050.SH", "ETF", 5, "forward")
+        with patch.object(service, "_should_seek_latest_bar", return_value=False):
+            with patch.object(service, "_throttle"):
+                result = service._load_daily("510050.SH", "ETF", 5, "forward")
 
         self.assertEqual("AKShare腾讯日K", result["source"])
         self.assertEqual(3.1, result["items"][0]["closePrice"])
         self.assertEqual("qfq", tencent_daily.call_args.kwargs["adjust"])
+
+    @patch("app.security_sync_service.ak.stock_zh_a_hist_tx")
+    @patch("app.security_sync_service.ak.stock_zh_a_daily")
+    def test_stock_daily_selects_fresher_tencent_after_close(
+        self, sina_daily, tencent_daily
+    ):
+        today = date.today()
+        yesterday = today - timedelta(days=1)
+        sina_daily.return_value = pd.DataFrame(
+            [[str(yesterday), 10, 11, 9, 10.5, 100, 1000]],
+            columns=["date", "open", "high", "low", "close", "volume", "amount"],
+        )
+        tencent_daily.return_value = pd.DataFrame(
+            [[str(today), 10.5, 10.8, 11, 10.2, 200, 0.1, 2100]],
+            columns=["date", "open", "close", "high", "low", "volume", "turnover", "amount"],
+        )
+        service = SecuritySyncDataService()
+        with patch.object(service, "_should_seek_latest_bar", return_value=True):
+            with patch.object(service, "_throttle"):
+                result = service._load_daily("600519.SH", "STOCK", 5, "forward", True)
+
+        self.assertEqual("AKShare腾讯日K", result["source"])
+        self.assertEqual(str(today), result["items"][-1]["tradeDate"])
+
+    @patch("app.security_sync_service.MARKET_DATA_SERVICE.snapshot")
+    def test_stock_daily_completes_closed_day_from_minutes(self, snapshot):
+        today = date.today()
+        yesterday = today - timedelta(days=1)
+        snapshot.return_value = {
+            "marketStatus": "CLOSED",
+            "stale": False,
+            "intradayDailyK": {
+                "tradeDate": str(today),
+                "openPrice": 10.4,
+                "highPrice": 10.9,
+                "lowPrice": 10.2,
+                "closePrice": 10.8,
+                "prevClose": 10.5,
+                "volume": 123456,
+                "amount": 1333333,
+                "closed": True,
+            },
+        }
+        result = {
+            "source": "AKShare新浪A股日K",
+            "items": [{
+                "tradeDate": str(yesterday),
+                "closePrice": 10.5,
+            }],
+            "warnings": [],
+        }
+        service = SecuritySyncDataService()
+        with patch.object(service, "_should_seek_latest_bar", return_value=True):
+            completed = service._append_closed_intraday_bar(
+                result, "600519.SH", "STOCK", "forward", today, 5, True
+            )
+
+        self.assertEqual(str(today), completed["items"][-1]["tradeDate"])
+        self.assertEqual(10.8, completed["items"][-1]["closePrice"])
+        self.assertIn("收盘分钟聚合", completed["source"])
+
+    @patch("app.security_sync_service.MARKET_DATA_SERVICE.snapshot")
+    def test_stock_daily_rejects_discontinuous_adjusted_prices(self, snapshot):
+        today = date.today()
+        snapshot.return_value = {
+            "marketStatus": "CLOSED",
+            "stale": False,
+            "intradayDailyK": {
+                "tradeDate": str(today),
+                "openPrice": 8.0,
+                "highPrice": 8.3,
+                "lowPrice": 7.9,
+                "closePrice": 8.2,
+                "prevClose": 8.0,
+                "volume": 123456,
+                "amount": 1000000,
+                "closed": True,
+            },
+        }
+        result = {
+            "source": "AKShare新浪A股日K",
+            "items": [{"tradeDate": str(today - timedelta(days=1)), "closePrice": 10.5}],
+            "warnings": [],
+        }
+        service = SecuritySyncDataService()
+        with patch.object(service, "_should_seek_latest_bar", return_value=True):
+            completed = service._append_closed_intraday_bar(
+                result, "600519.SH", "STOCK", "forward", today, 5, True
+            )
+
+        self.assertEqual(1, len(completed["items"]))
+        self.assertTrue(any("疑似除权日" in item for item in completed["warnings"]))
 
     @patch("app.security_sync_service.ak.stock_zh_a_hist_tx")
     @patch("app.security_sync_service.ak.stock_zh_a_daily")
@@ -74,8 +169,9 @@ class SecuritySyncDataServiceTest(unittest.TestCase):
             columns=["date", "open", "close", "high", "low", "volume", "turnover", "amount"],
         )
         service = SecuritySyncDataService()
-        with patch.object(service, "_throttle"):
-            result = service._load_daily("600519.SH", "STOCK", 5, "forward")
+        with patch.object(service, "_should_seek_latest_bar", return_value=False):
+            with patch.object(service, "_throttle"):
+                result = service._load_daily("600519.SH", "STOCK", 5, "forward")
 
         self.assertEqual("AKShare腾讯日K", result["source"])
 

@@ -37,6 +37,7 @@ export const quantApi = {
   getKlineSyncTaskDetails: (taskId) => getRequest(`/quant/security/syncKlines/tasks/${taskId}/details`),
   checkKlineDataQuality: () => getRequest('/quant/security/quality/check'),
   getKlines: (param) => postRequest('/quant/security/klines', param),
+  analyzeKlinePattern: (param) => postRequest('/quant/security/pattern/analyze', param),
   getRealtimeSnapshot: (securityId, period = '1', forceRefresh = false) => requestInsightWithRetry(
     (attempt) => getRequest('/quant/security/realtime/' + securityId, {
       period, forceRefresh: forceRefresh || attempt > 0,

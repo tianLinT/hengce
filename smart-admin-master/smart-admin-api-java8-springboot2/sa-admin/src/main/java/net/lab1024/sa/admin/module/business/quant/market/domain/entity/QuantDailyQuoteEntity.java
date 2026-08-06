@@ -36,7 +36,7 @@ public class QuantDailyQuoteEntity {
     private BigDecimal closePrice;
     /** 前收盘价，用于计算当日涨跌幅。 */
     private BigDecimal prevClose;
-    /** 成交量，单位沿用上游数据源口径。 */
+    /** 成交量，统一使用股，落库前会将上游的手转换为股。 */
     private Long volume;
     /** 成交额，单位沿用上游数据源口径。 */
     private BigDecimal amount;

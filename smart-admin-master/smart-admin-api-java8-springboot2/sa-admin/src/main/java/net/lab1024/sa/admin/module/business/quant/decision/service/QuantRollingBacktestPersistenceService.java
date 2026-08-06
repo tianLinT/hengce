@@ -1,6 +1,7 @@
 package net.lab1024.sa.admin.module.business.quant.decision.service;
 
 import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONObject;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantRollingBacktestRunDao;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantRollingBacktestSensitivityDao;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantRollingBacktestWindowDao;
@@ -41,9 +42,13 @@ public class QuantRollingBacktestPersistenceService {
     public void persist(Long employeeId, RollingBacktestForm form, QuantFactorConfigEntity config,
                         RollingBacktestResultVO result) {
         QuantRollingBacktestRunEntity run = SmartBeanUtil.copy(result, QuantRollingBacktestRunEntity.class);
+        // Results can carry an ID when reused; inserts must always use the database auto-increment value.
+        run.setRunId(null);
         run.setEmployeeId(employeeId);
         run.setStrategyConfigJson(JSON.toJSONString(config));
-        run.setParametersJson(JSON.toJSONString(form));
+        JSONObject parameters = (JSONObject) JSON.toJSON(form);
+        parameters.put("adjustmentSuggestions", result.getAdjustmentSuggestions());
+        run.setParametersJson(parameters.toJSONString());
         run.setCreateTime(LocalDateTime.now());
         runDao.insert(run);
         result.setRunId(run.getRunId());

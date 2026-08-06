@@ -30,7 +30,7 @@ class QuantSecurityDataClientTest {
         QuantKlineDataResultDTO akshareResult = new QuantKlineDataResultDTO(
                 Collections.singletonList(new TickFlowKlineDTO()), "AKShare新浪A股日K");
         when(akshareClient.isConfigured()).thenReturn(true);
-        when(akshareClient.getDailyKlines("600519.SH", "STOCK", 5, "forward"))
+        when(akshareClient.getDailyKlines("600519.SH", "STOCK", 5, "forward", false))
                 .thenReturn(akshareResult);
 
         QuantKlineDataResultDTO result = securityDataClient.getDailyKlines(
@@ -42,9 +42,24 @@ class QuantSecurityDataClientTest {
     }
 
     @Test
+    void shouldForwardForceRefreshToAkshare() {
+        QuantKlineDataResultDTO akshareResult = new QuantKlineDataResultDTO(
+                Collections.singletonList(new TickFlowKlineDTO()), "AKShare腾讯日K");
+        when(akshareClient.isConfigured()).thenReturn(true);
+        when(akshareClient.getDailyKlines("600519.SH", "STOCK", 5, "forward", true))
+                .thenReturn(akshareResult);
+
+        QuantKlineDataResultDTO result = securityDataClient.getDailyKlines(
+                "600519.SH", "STOCK", 5, "forward", true);
+
+        assertEquals("AKShare腾讯日K", result.getDataSource());
+        verify(akshareClient).getDailyKlines("600519.SH", "STOCK", 5, "forward", true);
+    }
+
+    @Test
     void shouldFallbackToTickFlowWhenAkshareFails() {
         when(akshareClient.isConfigured()).thenReturn(true);
-        when(akshareClient.getDailyKlines("510050.SH", "ETF", 5, "forward"))
+        when(akshareClient.getDailyKlines("510050.SH", "ETF", 5, "forward", false))
                 .thenThrow(new IllegalStateException("AKShare unavailable"));
         when(tickFlowClient.getDailyKlines("510050.SH", 5, "forward"))
                 .thenReturn(Collections.singletonList(new TickFlowKlineDTO()));

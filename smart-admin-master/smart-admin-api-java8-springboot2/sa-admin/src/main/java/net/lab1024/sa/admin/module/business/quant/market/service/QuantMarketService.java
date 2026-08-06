@@ -166,7 +166,7 @@ public class QuantMarketService {
     }
 
     public ResponseDTO<String> syncDailyKlines(KlineQueryForm form) {
-        KlineSyncResultDTO result = syncDailyKlinesForTask(form);
+        KlineSyncResultDTO result = syncDailyKlinesInternal(form, true);
         return ResponseDTO.okMsg(buildKlineSyncMessage(getSecurity(form.getSecurityId()).getSecurityName(), result));
     }
 
@@ -191,12 +191,19 @@ public class QuantMarketService {
     }
 
     public KlineSyncResultDTO syncDailyKlinesForTask(KlineQueryForm form) {
+        return syncDailyKlinesInternal(form, false);
+    }
+
+    private KlineSyncResultDTO syncDailyKlinesInternal(KlineQueryForm form, boolean forceRefresh) {
         QuantSecurityEntity security = getSecurity(form.getSecurityId());
         QuantKlineDataResultDTO remoteResult;
         List<TickFlowKlineDTO> klines;
         try {
-            remoteResult = securityDataClient.getDailyKlines(
-                    security.getSymbol(), security.getSecurityType(), form.getCount(), form.getAdjustType());
+            remoteResult = forceRefresh
+                    ? securityDataClient.getDailyKlines(security.getSymbol(), security.getSecurityType(),
+                    form.getCount(), form.getAdjustType(), true)
+                    : securityDataClient.getDailyKlines(security.getSymbol(), security.getSecurityType(),
+                    form.getCount(), form.getAdjustType());
             klines = remoteResult.getItems();
         } catch (RuntimeException ex) {
             markSyncFailureSafely(security.getSecurityId(), ex);

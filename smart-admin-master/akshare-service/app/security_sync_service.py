@@ -13,7 +13,12 @@ import akshare as ak
 import pandas as pd
 
 from app.config import CONFIG
-from app.market_service import iso_datetime, normalize_symbol, number
+from app.market_service import (
+    MARKET_DATA_SERVICE,
+    iso_datetime,
+    normalize_symbol,
+    number,
+)
 
 
 SUPPORTED_TYPES = {"STOCK", "ETF"}
@@ -79,6 +84,7 @@ class SecuritySyncDataService:
                 normalized_type,
                 safe_count,
                 normalized_adjust,
+                force_refresh,
             ),
         )
 
@@ -109,6 +115,7 @@ class SecuritySyncDataService:
         security_type: str,
         count: int,
         adjust_type: str,
+        force_refresh: bool = False,
     ) -> Dict[str, Any]:
         code, _ = normalize_symbol(symbol)
         market = symbol.split(".", 1)[1].lower()
@@ -175,6 +182,9 @@ class SecuritySyncDataService:
             )
 
         failures = []
+        best_result: Optional[Dict[str, Any]] = None
+        best_latest: Optional[date] = None
+        seek_latest = self._should_seek_latest_bar(end)
         for source, loader, volume_multiplier in loaders:
             try:
                 self._throttle()
@@ -184,7 +194,8 @@ class SecuritySyncDataService:
                 )
                 if normalized.empty:
                     raise SecuritySyncDataError(source + "返回空数据")
-                return self._daily_result(
+                latest = normalized["交易日期"].max().date()
+                current_result = self._daily_result(
                     symbol=symbol,
                     security_type=security_type,
                     adjust_type=adjust_type,
@@ -192,11 +203,118 @@ class SecuritySyncDataService:
                     frame=normalized,
                     count=count,
                 )
+                if best_latest is None or latest > best_latest:
+                    best_latest = latest
+                    best_result = current_result
+                if not seek_latest or latest >= end:
+                    return current_result
             except Exception as exc:
                 failures.append(f"{source}:{type(exc).__name__}")
+        if best_result is not None:
+            return self._append_closed_intraday_bar(
+                best_result,
+                symbol,
+                security_type,
+                adjust_type,
+                end,
+                count,
+                force_refresh,
+            )
         raise SecuritySyncDataError(
             "全部AKShare日K来源均不可用（" + "，".join(failures) + "）"
         )
+
+    def _should_seek_latest_bar(self, target_date: date) -> bool:
+        now = datetime.now(self._zone)
+        return (
+            target_date == now.date()
+            and target_date.weekday() < 5
+            and now.time() >= day_time(15, 30)
+        )
+
+    def _append_closed_intraday_bar(
+        self,
+        result: Dict[str, Any],
+        symbol: str,
+        security_type: str,
+        adjust_type: str,
+        target_date: date,
+        count: int,
+        force_refresh: bool,
+    ) -> Dict[str, Any]:
+        if adjust_type != "forward" or not self._should_seek_latest_bar(target_date):
+            return result
+        items = list(result.get("items") or [])
+        if items and items[-1].get("tradeDate") == str(target_date):
+            return result
+        try:
+            snapshot = MARKET_DATA_SERVICE.snapshot(
+                symbol=symbol,
+                security_type=security_type,
+                period="1",
+                trade_date=None,
+                force_refresh=force_refresh,
+            )
+        except Exception:
+            return result
+        bar = snapshot.get("intradayDailyK") or {}
+        if (
+            snapshot.get("marketStatus") != "CLOSED"
+            or bool(snapshot.get("stale"))
+            or not bool(bar.get("closed"))
+            or bar.get("tradeDate") != str(target_date)
+            or not self._valid_daily_bar(bar)
+        ):
+            return result
+
+        previous_close = number(bar.get("prevClose"))
+        historical_close = number(items[-1].get("closePrice")) if items else None
+        if (
+            previous_close is None
+            or historical_close is None
+            or abs(previous_close - historical_close)
+            / max(0.01, abs(historical_close)) > 0.015
+        ):
+            warnings = list(result.get("warnings") or [])
+            warnings.append("收盘分钟K与前复权历史价格不连续，疑似除权日，未自动拼接当天日K")
+            result["warnings"] = warnings
+            return result
+
+        timestamp = int(
+            datetime.combine(
+                target_date, day_time.min, tzinfo=self._zone
+            ).timestamp()
+            * 1000
+        )
+        completed = {
+            "tradeDate": str(target_date),
+            "openPrice": number(bar.get("openPrice")),
+            "highPrice": number(bar.get("highPrice")),
+            "lowPrice": number(bar.get("lowPrice")),
+            "closePrice": number(bar.get("closePrice")),
+            "prevClose": previous_close,
+            "volume": int(bar["volume"]) if bar.get("volume") is not None else None,
+            "amount": number(bar.get("amount")),
+            "timestamp": timestamp,
+        }
+        items = [item for item in items if item.get("tradeDate") != str(target_date)]
+        items.append(completed)
+        result["items"] = items[-count:]
+        result["source"] = str(result.get("source") or "AKShare") + "+收盘分钟聚合"
+        warnings = list(result.get("warnings") or [])
+        warnings.append("官方历史日K尚未更新，已使用当日完整分钟行情聚合收盘日K")
+        result["warnings"] = warnings
+        return result
+
+    @staticmethod
+    def _valid_daily_bar(bar: Dict[str, Any]) -> bool:
+        open_price = number(bar.get("openPrice"))
+        high_price = number(bar.get("highPrice"))
+        low_price = number(bar.get("lowPrice"))
+        close_price = number(bar.get("closePrice"))
+        if any(value is None or value <= 0 for value in [open_price, high_price, low_price, close_price]):
+            return False
+        return high_price >= max(open_price, close_price) and low_price <= min(open_price, close_price)
 
     @staticmethod
     def _normalize_stock_universe(frame: pd.DataFrame) -> List[Dict[str, Any]]:

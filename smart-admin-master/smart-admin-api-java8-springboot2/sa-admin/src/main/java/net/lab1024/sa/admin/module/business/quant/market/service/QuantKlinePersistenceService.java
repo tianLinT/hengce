@@ -14,6 +14,8 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import javax.annotation.Resource;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -78,11 +80,34 @@ public class QuantKlinePersistenceService {
             entity.setLowPrice(dto.getLowPrice());
             entity.setClosePrice(dto.getClosePrice());
             entity.setPrevClose(dto.getPrevClose());
-            entity.setVolume(dto.getVolume());
+            entity.setVolume(normalizeVolumeToShares(dto));
             entity.setAmount(dto.getAmount());
             entity.setSourceTimestamp(dto.getTimestamp());
             entities.add(entity);
         }
         return entities;
+    }
+
+    /**
+     * 日K成交量统一保存为“股”。部分行情源返回“手”，可通过成交额/(成交量*收盘价)
+     * 接近100识别；已经是“股”的数据该比值接近1，因此重复执行不会再次放大。
+     */
+    static Long normalizeVolumeToShares(TickFlowKlineDTO dto) {
+        Long volume = dto == null ? null : dto.getVolume();
+        BigDecimal amount = dto == null ? null : dto.getAmount();
+        BigDecimal closePrice = dto == null ? null : dto.getClosePrice();
+        if (volume == null || volume <= 0 || amount == null || amount.signum() <= 0
+                || closePrice == null || closePrice.signum() <= 0) {
+            return volume;
+        }
+        BigDecimal unitRatio = amount
+                .divide(BigDecimal.valueOf(volume), 8, RoundingMode.HALF_UP)
+                .divide(closePrice, 8, RoundingMode.HALF_UP);
+        if (unitRatio.compareTo(BigDecimal.valueOf(50)) >= 0
+                && unitRatio.compareTo(BigDecimal.valueOf(150)) <= 0
+                && volume <= Long.MAX_VALUE / 100L) {
+            return volume * 100L;
+        }
+        return volume;
     }
 }
