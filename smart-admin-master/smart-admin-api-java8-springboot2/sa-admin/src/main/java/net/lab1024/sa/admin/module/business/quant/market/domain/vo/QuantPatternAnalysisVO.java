@@ -23,7 +23,7 @@ public class QuantPatternAnalysisVO {
     private String patternName;
     /** BULLISH、BEARISH、NEUTRAL。 */
     private String direction;
-    /** FORMING、BREAKOUT_PENDING、CONFIRMED、FALSE_BREAKOUT、INVALIDATED、WATCH。 */
+    /** FORMING、BREAKOUT_PENDING、CONFIRMED、TARGET_REACHED、TARGET_OVERSHOT、EXHAUSTED、STALE、FALSE_BREAKOUT、INVALIDATED、WATCH。 */
     private String phase;
     /** 与phase一致的明确状态机字段，供新版前端与回测使用。 */
     private String signalState;
@@ -50,6 +50,10 @@ public class QuantPatternAnalysisVO {
     private Integer requiredConfirmationBars;
     /** 当前已满足的连续收盘根数。 */
     private Integer confirmedBars;
+    /** 从有效确认到最新K线已经经过的周期数。 */
+    private Integer barsSinceConfirmation;
+    /** 从首次到达目标区到最新K线已经经过的周期数。 */
+    private Integer barsSinceTargetReached;
     private BigDecimal invalidationPrice;
     /** 跌回/站回确认区域后的观察降级边界。 */
     private BigDecimal softInvalidationPrice;
@@ -57,6 +61,32 @@ public class QuantPatternAnalysisVO {
     private BigDecimal hardInvalidationPrice;
     private BigDecimal targetPriceLow;
     private BigDecimal targetPriceHigh;
+    /** 按形态高度和ATR计算、未经历史关键位修正的理论目标下沿。 */
+    private BigDecimal theoreticalTargetPriceLow;
+    /** 按形态高度和ATR计算、未经历史关键位修正的理论目标上沿。 */
+    private BigDecimal theoreticalTargetPriceHigh;
+    /** 考虑历史支撑/压力后的保守第一目标位。 */
+    private BigDecimal firstTargetPrice;
+    /** 第一目标位的计算依据。 */
+    private String targetAdjustmentReason;
+    /** UPTREND、DOWNTREND、RANGE、DISABLED。 */
+    private String marketRegime;
+    /** 市场环境对形态强度的净调整分。 */
+    private Integer marketRegimeAdjustment;
+    /** 是否属于高波动环境。 */
+    private Boolean highVolatilityFlag;
+    /** 是否属于低流动性环境；null表示成交额数据不足。 */
+    private Boolean lowLiquidityFlag;
+    /** 用于共振校验的大周期，日线对应周线、周线对应月线。 */
+    private String higherPeriod;
+    /** UPTREND、DOWNTREND、RANGE。 */
+    private String higherPeriodTrend;
+    /** ALIGNED、CONFLICT、NEUTRAL、INSUFFICIENT、DISABLED、NOT_APPLICABLE。 */
+    private String higherPeriodStatus;
+    /** 大周期共振对形态强度的净调整分。 */
+    private Integer higherPeriodAdjustment;
+    /** 大周期校验实际使用的最后一根已完成K线日期。 */
+    private LocalDate higherPeriodLatestTradeDate;
     private BigDecimal riskRewardRatio;
     private BigDecimal atrPercent;
     private Integer sampleSize;

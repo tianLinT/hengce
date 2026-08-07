@@ -76,6 +76,12 @@
           <a-tooltip :title="patternToolTip">
             <a-button size="small" type="text" :loading="patternLoading" :disabled="!patternSupported" :class="['tool-icon', { active: patternPanelOpen }]" @click="togglePatternAnalysis"><RadarChartOutlined /></a-button>
           </a-tooltip>
+          <a-tooltip title="形态历史验证">
+            <a-button size="small" type="text" :disabled="!patternSupported" class="tool-icon" @click="openPatternBacktest"><ExperimentOutlined /></a-button>
+          </a-tooltip>
+          <a-tooltip title="形态参数版本">
+            <a-button v-privilege="'quant:factor:update'" size="small" type="text" class="tool-icon" @click="openPatternConfig"><SettingOutlined /></a-button>
+          </a-tooltip>
           <a-tooltip :title="viewMode === 'minute' ? '刷新实时行情' : '重新加载历史数据'">
             <a-button size="small" type="text" class="tool-icon" @click="refreshActiveView"><SyncOutlined /></a-button>
           </a-tooltip>
@@ -156,19 +162,30 @@
         </a-spin>
       </div>
     </section>
+    <KlinePatternBacktestModal
+      ref="patternBacktestModalRef"
+      :security="security"
+      :period="historyPeriod"
+      :adjust-type="adjustType"
+      @completed="handlePatternBacktestCompleted"
+      @return="returnToPatternConfig"
+    />
+    <KlinePatternConfigModal ref="patternConfigModalRef" @validate="openDraftPatternBacktest" />
   </a-drawer>
 </template>
 
 <script setup>
   import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
   import { Modal, message } from 'ant-design-vue';
-  import { CheckOutlined, CloudDownloadOutlined, DownOutlined, EditOutlined, LineChartOutlined, RadarChartOutlined, StockOutlined, SyncOutlined } from '@ant-design/icons-vue';
+  import { CheckOutlined, CloudDownloadOutlined, DownOutlined, EditOutlined, ExperimentOutlined, LineChartOutlined, RadarChartOutlined, SettingOutlined, StockOutlined, SyncOutlined } from '@ant-design/icons-vue';
   import * as echarts from 'echarts';
   import { quantApi } from '/@/api/business/quant/quant-api';
   import { smartSentry } from '/@/lib/smart-sentry';
   import { useUserStore } from '/@/store/modules/system/user';
   import KlineDrawingToolbar from './kline-drawing-toolbar.vue';
   import KlinePatternAnalysisPanel from './kline-pattern-analysis-panel.vue';
+  import KlinePatternBacktestModal from './kline-pattern-backtest-modal.vue';
+  import KlinePatternConfigModal from './kline-pattern-config-modal.vue';
   import { createKlineDrawingManager } from './kline-drawing-manager';
   import { createPatternChartSeries, formatPatternTooltip } from './kline-pattern-series';
 
@@ -239,6 +256,8 @@
     count: 0, canUndo: false, canRedo: false, locked: false, visible: true, drawing: false,
   });
   const drawingManager = createKlineDrawingManager({ onStateChange: (state) => { drawingState.value = state; } });
+  const patternBacktestModalRef = ref();
+  const patternConfigModalRef = ref();
   const patternPanelOpen = ref(false);
   const patternRequestedByUser = ref(false);
   const patternLoading = ref(false);
@@ -436,6 +455,26 @@
   }
 
 
+  function openPatternBacktest() {
+    if (!patternSupported.value) return;
+    patternBacktestModalRef.value?.open();
+  }
+
+  function openPatternConfig() {
+    patternConfigModalRef.value?.open();
+  }
+
+  function openDraftPatternBacktest(record) {
+    patternBacktestModalRef.value?.open(record.versionId, record.versionName);
+  }
+
+  function handlePatternBacktestCompleted(payload) {
+    if (payload?.versionId) patternConfigModalRef.value?.refresh();
+  }
+
+  function returnToPatternConfig() {
+    patternConfigModalRef.value?.open();
+  }
   function currentPatternContextKey() {
     return [security.value?.securityId || 'unknown', historyPeriod.value, adjustType.value].join(':');
   }

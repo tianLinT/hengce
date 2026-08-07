@@ -126,7 +126,7 @@
 
 <script setup>
   import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue';
-  import { message } from 'ant-design-vue';
+  import { Modal, message } from 'ant-design-vue';
   import { LineChartOutlined, ThunderboltOutlined, BarChartOutlined, SafetyOutlined, FundOutlined, AuditOutlined, CopyOutlined, ReloadOutlined, SaveOutlined, QuestionCircleOutlined, SearchOutlined } from '@ant-design/icons-vue';
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
 
@@ -190,7 +190,7 @@
     { title: '操作', dataIndex: 'action', width: 230, fixed: 'right' },
   ];
 
-  function validationLabel(value) { return ({ UNVALIDATED: '未验证', FAILED: '滚动验证失败', READY_FOR_PAPER: '可进入模拟盘', PAPER_VALIDATED: '模拟验证通过', LEGACY_ACTIVE: '历史启用版本' })[value] || '未验证'; }
+  function validationLabel(value) { return ({ UNVALIDATED: '未验证', FAILED: '滚动验证失败（可风险启用）', READY_FOR_PAPER: '可进入模拟盘', PAPER_VALIDATED: '模拟验证通过', LEGACY_ACTIVE: '历史启用版本' })[value] || '未验证'; }
   function validationColor(value) { return ({ UNVALIDATED: 'default', FAILED: 'error', READY_FOR_PAPER: 'processing', PAPER_VALIDATED: 'success', LEGACY_ACTIVE: 'warning' })[value] || 'default'; }
 
   function restoreDefaults() {
@@ -224,6 +224,19 @@
   }
   async function activateVersion(record) {
     if (!record.activationAllowed) return message.warning(record.activationBlockReason || '该版本尚未通过滚动验证');
+    if (record.validationStatus === 'FAILED') {
+      return Modal.confirm({
+        title: '启用滚动验证失败版本？',
+        content: `“${record.versionName}”最近一次滚动验证未通过。启用后会立即影响候选池、个股决策和后续计划，仅建议用于研究或模拟观察。`,
+        okText: '确认风险并启用',
+        okType: 'danger',
+        cancelText: '取消',
+        onOk: () => doActivateVersion(record),
+      });
+    }
+    await doActivateVersion(record);
+  }
+  async function doActivateVersion(record) {
     await quantDecisionApi.activateStrategyVersion(record.versionId);
     message.success(`已启用“${record.versionName}”`);
     await load();

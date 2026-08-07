@@ -26,8 +26,8 @@ final class QuantExtendedPatternDetector {
             double atr, double atrPercent, QuantPatternStrategyConfig config) {
         List<QuantPatternAnalysisVO> candidates = new ArrayList<>();
         List<Pivot> pivots = findPivots(bars, period, atrPercent, config);
-        detectTriplePatterns(bars, pivots, period, atr, atrPercent, candidates);
-        detectLinePatterns(bars, pivots, period, atr, atrPercent, candidates);
+        detectTriplePatterns(bars, pivots, period, atr, atrPercent, candidates, config);
+        detectLinePatterns(bars, pivots, period, atr, atrPercent, candidates, config);
         detectVReversal(bars, period, atr, atrPercent, candidates);
         detectRoundedReversal(bars, period, atr, atrPercent, candidates);
         detectFlag(bars, period, atr, atrPercent, candidates);
@@ -35,17 +35,17 @@ final class QuantExtendedPatternDetector {
         return candidates;
     }
 
-    /** 给最终主形态补充次要候选、缺口和假突破证据。 */
+    /** 给最终主形态补充次要候选、量价、缺口和假突破证据。 */
     void decorate(QuantPatternAnalysisVO result, List<QuantDailyQuoteEntity> bars, double atr,
-            List<QuantPatternAnalysisVO> candidates) {
+            List<QuantPatternAnalysisVO> candidates, QuantPatternStrategyConfig config) {
         appendSecondaryCandidates(result, candidates);
-        appendGapEvidence(result, bars, atr);
+        appendPatternVolumeEvidence(result, bars, config);
+        appendGapEvidence(result, bars, atr, config);
         appendFalseBreakoutEvidence(result, bars, atr);
-        appendBreakoutVolumeEvidence(result, bars);
+        appendBreakoutVolumeEvidence(result, bars, config);
     }
-
     private void detectTriplePatterns(List<QuantDailyQuoteEntity> bars, List<Pivot> pivots, String period,
-            double atr, double atrPercent, List<QuantPatternAnalysisVO> candidates) {
+            double atr, double atrPercent, List<QuantPatternAnalysisVO> candidates, QuantPatternStrategyConfig config) {
         for (int end = 4; end < pivots.size(); end++) {
             Pivot a = pivots.get(end - 4);
             Pivot b = pivots.get(end - 3);
@@ -55,10 +55,10 @@ final class QuantExtendedPatternDetector {
             if (bars.size() - 1 - e.index > recencyLimit(period)) continue;
             String sequence = a.type + b.type + c.type + d.type + e.type;
             if ("HLHLH".equals(sequence)) {
-                QuantPatternAnalysisVO candidate = buildTriple(bars, period, atr, atrPercent, a, b, c, d, e, false);
+                QuantPatternAnalysisVO candidate = buildTriple(bars, period, atr, atrPercent, a, b, c, d, e, false, config);
                 if (candidate != null) candidates.add(candidate);
             } else if ("LHLHL".equals(sequence)) {
-                QuantPatternAnalysisVO candidate = buildTriple(bars, period, atr, atrPercent, a, b, c, d, e, true);
+                QuantPatternAnalysisVO candidate = buildTriple(bars, period, atr, atrPercent, a, b, c, d, e, true, config);
                 if (candidate != null) candidates.add(candidate);
             }
         }
@@ -66,14 +66,26 @@ final class QuantExtendedPatternDetector {
 
     private QuantPatternAnalysisVO buildTriple(List<QuantDailyQuoteEntity> bars, String period,
             double atr, double atrPercent, Pivot first, Pivot valley1, Pivot middle, Pivot valley2,
-            Pivot third, boolean bottom) {
+            Pivot third, boolean bottom, QuantPatternStrategyConfig config) {
+        double leftSpan = Math.max(1D, middle.index - first.index);
+        double rightSpan = Math.max(1D, third.index - middle.index);
+        double timeSymmetry = Math.min(leftSpan, rightSpan) / Math.max(leftSpan, rightSpan);
+        double structureLegRatio = structureLegRatio(first.index, valley1.index, middle.index, valley2.index, third.index);
+        if (timeSymmetry < config.getMinStructureTimeSymmetry()
+                || structureLegRatio > config.getMaxStructureLegRatio()) return null;
         double extremeAverage = (first.price + middle.price + third.price) / 3D;
         double similarity = maxRelativeDeviation(extremeAverage, first.price, middle.price, third.price);
         double neckline = (valley1.price + valley2.price) / 2D;
         double necklineDifference = relativeDifference(valley1.price, valley2.price);
         double depth = bottom ? neckline / extremeAverage - 1D : extremeAverage / neckline - 1D;
         double minimumDepth = Math.max(0.045D, atrPercent / 100D * 1.35D);
-        if (similarity > 0.105D || necklineDifference > 0.16D || depth < minimumDepth) return null;
+        double minimumLocalDepth = bottom
+                ? Math.min(Math.min(valley1.price - first.price, valley1.price - middle.price),
+                Math.min(valley2.price - middle.price, valley2.price - third.price)) / Math.max(0.01D, extremeAverage)
+                : Math.min(Math.min(first.price - valley1.price, middle.price - valley1.price),
+                Math.min(middle.price - valley2.price, third.price - valley2.price)) / Math.max(0.01D, extremeAverage);
+        if (similarity > 0.105D || necklineDifference > 0.16D || depth < minimumDepth
+                || minimumLocalDepth < minimumDepth * 0.45D) return null;
 
         int latestIndex = bars.size() - 1;
         double latest = close(bars.get(latestIndex));
@@ -99,14 +111,15 @@ final class QuantExtendedPatternDetector {
         anchor(result, "extreme-2", bottom ? "底2" : "顶2", middle, "EXTREME");
         anchor(result, "neckline-2", "颈线点2", valley2, "NECKLINE");
         anchor(result, "extreme-3", bottom ? "底3" : "顶3", third, "EXTREME");
-        result.getEvidence().add("三次极值最大偏差 " + percent(similarity * 100D) + "，两处颈线价差 " + percent(necklineDifference * 100D));
+        result.getEvidence().add("三次极值最大偏差 " + percent(similarity * 100D) + "，两处颈线价差 " + percent(necklineDifference * 100D)
+                + "，时间对称度 " + percent(timeSymmetry * 100D) + "，腿段最大比 " + format(structureLegRatio));
         result.getEvidence().add("形态高度 " + percent(depth * 100D) + (confirmed ? "，收盘已确认" : "，收盘尚未确认"));
         addDirectionalScenarios(result, bars.get(latestIndex), neckline, extremeAverage, target, invalidation, bottom, confirmed);
         return result;
     }
 
     private void detectLinePatterns(List<QuantDailyQuoteEntity> bars, List<Pivot> pivots, String period,
-            double atr, double atrPercent, List<QuantPatternAnalysisVO> candidates) {
+            double atr, double atrPercent, List<QuantPatternAnalysisVO> candidates, QuantPatternStrategyConfig config) {
         int lookback = "month".equals(period) ? 15 : "week".equals(period) ? 30 : 65;
         int fromIndex = Math.max(0, bars.size() - lookback);
         List<Pivot> highs = new ArrayList<>();
@@ -411,9 +424,16 @@ final class QuantExtendedPatternDetector {
         if (!names.isEmpty()) result.getEvidence().add("次要形态候选：" + String.join("、", names));
     }
 
-    private void appendGapEvidence(QuantPatternAnalysisVO result, List<QuantDailyQuoteEntity> bars, double atr) {
+    private void appendGapEvidence(QuantPatternAnalysisVO result, List<QuantDailyQuoteEntity> bars, double atr,
+            QuantPatternStrategyConfig config) {
         List<String> gaps = new ArrayList<>();
         int start = Math.max(1, bars.size() - 80);
+        int structureEnd = lastAnchorIndex(result);
+        double confirmation = result.getConfirmationPrice() == null ? 0D : result.getConfirmationPrice().doubleValue();
+        boolean bullish = "BULLISH".equals(result.getDirection());
+        boolean bearish = "BEARISH".equals(result.getDirection());
+        boolean breakoutAwarded = false;
+        boolean exhaustionPenalized = false;
         for (int index = start; index < bars.size(); index++) {
             QuantDailyQuoteEntity previous = bars.get(index - 1);
             QuantDailyQuoteEntity current = bars.get(index);
@@ -426,11 +446,31 @@ final class QuantExtendedPatternDetector {
             boolean filled = isGapFilled(bars, index, up, up ? high(previous) : low(previous));
             gaps.add(current.getTradeDate() + " " + type + "（" + (up ? "向上" : "向下") + " "
                     + percent(gapSize / close(previous) * 100D) + (filled ? "，已回补" : "，未回补") + "）");
+
+            double gapReference = up ? low(current) : high(current);
+            boolean nearConfirmation = confirmation > 0D
+                    && Math.abs(gapReference - confirmation) <= Math.max(atr * 1.5D, confirmation * 0.025D);
+            boolean aligned = (bullish && up) || (bearish && down);
+            boolean linked = index >= Math.max(1, structureEnd - 1) && nearConfirmation && aligned;
+            if (!linked) continue;
+            if (filled && type.contains("突破缺口")) {
+                addEvidenceOnce(result, "确认边界附近的突破缺口已经回补，本次不计入缺口加分");
+            } else if (!filled && type.contains("突破缺口") && !breakoutAwarded) {
+                adjustConfidence(result, config.getGapBreakoutBonus());
+                result.getEvidence().add("确认边界附近出现方向一致且未回补的突破缺口，形态强度 +"
+                        + config.getGapBreakoutBonus());
+                breakoutAwarded = true;
+            }
+            if (!filled && type.contains("衰竭缺口") && !exhaustionPenalized) {
+                adjustConfidence(result, -config.getGapExhaustionPenalty());
+                result.getRisks().add("确认区域附近出现衰竭缺口候选，追涨/杀跌风险上升，形态强度 -"
+                        + config.getGapExhaustionPenalty());
+                exhaustionPenalized = true;
+            }
         }
         int from = Math.max(0, gaps.size() - 3);
         for (int index = from; index < gaps.size(); index++) result.getEvidence().add("缺口信号：" + gaps.get(index));
     }
-
     private String classifyGap(List<QuantDailyQuoteEntity> bars, int index, boolean up) {
         int lookbackStart = Math.max(0, index - 20);
         Range prior = range(bars, lookbackStart, index - 1);
@@ -469,23 +509,108 @@ final class QuantExtendedPatternDetector {
         }
     }
 
-    private void appendBreakoutVolumeEvidence(QuantPatternAnalysisVO result, List<QuantDailyQuoteEntity> bars) {
-        if (!"CONFIRMED".equals(result.getPhase()) || bars.size() < 22) return;
-        int end = bars.size() - 1;
-        double baseline = averageVolume(bars, end - 20, end - 1);
-        double latest = volume(bars.get(end));
-        if (baseline <= 0D || latest <= 0D) return;
-        double ratio = latest / baseline;
-        result.getEvidence().add("突破确认量比 " + format(ratio) + "（最新成交量/前20周期均量）");
-        if ("BULLISH".equals(result.getDirection()) && ratio < 1.2D) {
-            result.getRisks().add("向上突破量比不足1.2，暂未达到放量确认标准，应防范假突破");
-        } else if ("BULLISH".equals(result.getDirection())) {
-            result.getEvidence().add("向上突破达到1.2倍放量参考标准");
-        } else if ("BEARISH".equals(result.getDirection()) && ratio < 1D) {
-            result.getEvidence().add("向下破位未放量；下跌确认不强制要求放量，但需观察承接和回抽");
+    private void appendPatternVolumeEvidence(QuantPatternAnalysisVO result,
+            List<QuantDailyQuoteEntity> bars, QuantPatternStrategyConfig config) {
+        String type = result.getPatternType();
+        int firstIndex;
+        int laterIndex;
+        if ("HEAD_SHOULDERS_TOP".equals(type) || "INVERSE_HEAD_SHOULDERS".equals(type)) {
+            firstIndex = anchorIndex(result, "head");
+            laterIndex = anchorIndex(result, "right-shoulder");
+        } else if ("DOUBLE_TOP".equals(type) || "DOUBLE_BOTTOM".equals(type)) {
+            firstIndex = anchorIndex(result, "first");
+            laterIndex = anchorIndex(result, "second");
+        } else if ("TRIPLE_TOP".equals(type) || "TRIPLE_BOTTOM".equals(type)) {
+            firstIndex = anchorIndex(result, "extreme-1");
+            int secondIndex = anchorIndex(result, "extreme-2");
+            int thirdIndex = anchorIndex(result, "extreme-3");
+            laterIndex = secondIndex >= 0 && thirdIndex >= 0 ? Math.max(secondIndex, thirdIndex) : -1;
+        } else {
+            return;
+        }
+        if (firstIndex < 0 || laterIndex < 0) return;
+        double firstVolume = averageVolume(bars, firstIndex - 2, firstIndex + 2);
+        double laterVolume;
+        if ("TRIPLE_TOP".equals(type) || "TRIPLE_BOTTOM".equals(type)) {
+            int secondIndex = anchorIndex(result, "extreme-2");
+            int thirdIndex = anchorIndex(result, "extreme-3");
+            double secondVolume = averageVolume(bars, secondIndex - 2, secondIndex + 2);
+            double thirdVolume = averageVolume(bars, thirdIndex - 2, thirdIndex + 2);
+            laterVolume = secondVolume > 0D && thirdVolume > 0D ? (secondVolume + thirdVolume) / 2D : 0D;
+        } else {
+            laterVolume = averageVolume(bars, laterIndex - 2, laterIndex + 2);
+        }
+        if (firstVolume <= 0D || laterVolume <= 0D) {
+            addEvidenceOnce(result, "形态关键点成交量数据缺失，本次内部缩量特征不参与评分");
+            return;
+        }
+        double ratio = laterVolume / firstVolume;
+        if (ratio <= config.getStructureVolumeRatioMax()) {
+            adjustConfidence(result, config.getVolumeEvidenceBonus());
+            result.getEvidence().add("形态后续关键点成交量为前一关键点的 " + percent(ratio * 100D)
+                    + "，符合缩量特征，形态强度 +" + config.getVolumeEvidenceBonus());
+        } else {
+            adjustConfidence(result, -config.getVolumeRiskPenalty());
+            result.getRisks().add("形态后续关键点未缩量（成交量比 " + format(ratio)
+                    + "），形态强度 -" + config.getVolumeRiskPenalty());
         }
     }
 
+    private void appendBreakoutVolumeEvidence(QuantPatternAnalysisVO result, List<QuantDailyQuoteEntity> bars,
+            QuantPatternStrategyConfig config) {
+        if (!"CONFIRMED".equals(result.getPhase()) || bars.size() < 22
+                || result.getBarsSinceConfirmation() == null) return;
+        int end = bars.size() - 1;
+        int confirmationIndex = Math.max(1, end - result.getBarsSinceConfirmation());
+        double baseline = averageVolume(bars, confirmationIndex - 20, confirmationIndex - 1);
+        double breakoutVolume = volume(bars.get(confirmationIndex));
+        if (baseline <= 0D || breakoutVolume <= 0D) {
+            addEvidenceOnce(result, "突破位置成交量数据缺失，本次突破量价评分不加分也不扣分");
+            return;
+        }
+        double ratio = breakoutVolume / baseline;
+        result.getEvidence().add("突破确认量比 " + format(ratio) + "（确认K线成交量/此前20周期均量）");
+        if ("BULLISH".equals(result.getDirection())) {
+            if (ratio < config.getUpVolumeRatioMin()) {
+                adjustConfidence(result, -config.getVolumeRiskPenalty());
+                result.getRisks().add("向上突破量比低于 " + format(config.getUpVolumeRatioMin())
+                        + "，形态强度 -" + config.getVolumeRiskPenalty());
+            } else if (ratio > config.getUpVolumeRatioMax()) {
+                adjustConfidence(result, -config.getVolumeRiskPenalty());
+                result.getRisks().add("向上突破量比超过 " + format(config.getUpVolumeRatioMax())
+                        + "，存在脉冲诱多或短期透支风险，形态强度 -" + config.getVolumeRiskPenalty());
+            } else {
+                adjustConfidence(result, config.getVolumeEvidenceBonus());
+                result.getEvidence().add("向上突破量比位于有效区间，形态强度 +" + config.getVolumeEvidenceBonus());
+            }
+        } else if ("BEARISH".equals(result.getDirection())) {
+            result.getEvidence().add("向下破位不强制要求放量，当前量比仅作为风险证据，不参与硬性否决");
+        }
+    }
+
+    private int anchorIndex(QuantPatternAnalysisVO result, String key) {
+        for (QuantPatternAnalysisVO.Anchor anchor : result.getAnchors()) {
+            if (key.equals(anchor.getKey()) && anchor.getBarIndex() != null) return anchor.getBarIndex();
+        }
+        return -1;
+    }
+
+    private int lastAnchorIndex(QuantPatternAnalysisVO result) {
+        int resultIndex = -1;
+        for (QuantPatternAnalysisVO.Anchor anchor : result.getAnchors()) {
+            if (anchor.getBarIndex() != null) resultIndex = Math.max(resultIndex, anchor.getBarIndex());
+        }
+        return resultIndex;
+    }
+
+    private void adjustConfidence(QuantPatternAnalysisVO result, int delta) {
+        int current = result.getConfidence() == null ? 0 : result.getConfidence();
+        result.setConfidence(clamp(current + delta, 0, 100));
+    }
+
+    private void addEvidenceOnce(QuantPatternAnalysisVO result, String evidence) {
+        if (!result.getEvidence().contains(evidence)) result.getEvidence().add(evidence);
+    }
     private List<Pivot> findPivots(List<QuantDailyQuoteEntity> bars, String period, double atrPercent,
             QuantPatternStrategyConfig config) {
         int window = Math.max(1, config.swingWindow(period));
@@ -689,6 +814,17 @@ final class QuantExtendedPatternDetector {
         double result = 0D;
         for (double value : values) result = Math.max(result, Math.abs(value - average) / Math.max(0.01D, average));
         return result;
+    }
+    private double structureLegRatio(int... indexes) {
+        int minimum = Integer.MAX_VALUE;
+        int maximum = 0;
+        for (int index = 1; index < indexes.length; index++) {
+            int length = indexes[index] - indexes[index - 1];
+            if (length <= 0) return Double.POSITIVE_INFINITY;
+            minimum = Math.min(minimum, length);
+            maximum = Math.max(maximum, length);
+        }
+        return minimum == Integer.MAX_VALUE ? Double.POSITIVE_INFINITY : maximum / (double) minimum;
     }
     private double relativeDifference(double first, double second) { return Math.abs(first - second) / Math.max(0.01D, (Math.abs(first) + Math.abs(second)) / 2D); }
     private double open(QuantDailyQuoteEntity bar) { return bar.getOpenPrice().doubleValue(); }

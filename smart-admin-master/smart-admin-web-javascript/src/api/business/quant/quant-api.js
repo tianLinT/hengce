@@ -38,6 +38,15 @@ export const quantApi = {
   checkKlineDataQuality: () => getRequest('/quant/security/quality/check'),
   getKlines: (param) => postRequest('/quant/security/klines', param),
   analyzeKlinePattern: (param) => postRequest('/quant/security/pattern/analyze', param),
+  backtestKlinePattern: (param) => postRequest('/quant/security/pattern/backtest', param),
+  getActivePatternConfig: () => getRequest('/quant/security/pattern/config/active'),
+  listPatternConfigVersions: () => getRequest('/quant/security/pattern/config/version/list'),
+  savePatternConfigDraft: (param) => postRequest('/quant/security/pattern/config/version/save', param),
+  copyPatternConfigVersion: (versionId) => postRequest('/quant/security/pattern/config/version/' + versionId + '/copy'),
+  backtestPatternConfigVersion: (versionId, param) => postRequest('/quant/security/pattern/config/version/' + versionId + '/backtest', param),
+  publishPatternConfigVersion: (versionId) => postRequest('/quant/security/pattern/config/version/' + versionId + '/publish'),
+  rollbackPatternConfigVersion: (versionId, param) => postRequest('/quant/security/pattern/config/version/' + versionId + '/rollback', param),
+  deletePatternConfigDraft: (versionId) => postRequest('/quant/security/pattern/config/version/' + versionId + '/delete'),
   getRealtimeSnapshot: (securityId, period = '1', forceRefresh = false) => requestInsightWithRetry(
     (attempt) => getRequest('/quant/security/realtime/' + securityId, {
       period, forceRefresh: forceRefresh || attempt > 0,

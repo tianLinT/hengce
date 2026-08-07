@@ -29,13 +29,18 @@ public class QuantPatternAnalysisService {
     private QuantDailyQuoteDao dailyQuoteDao;
 
     @Resource
-    private QuantPatternStrategyConfig patternStrategyConfig;
+    private QuantPatternStrategyVersionService patternStrategyVersionService;
 
     private final QuantPatternAnalysisEngine analysisEngine = new QuantPatternAnalysisEngine();
+    private final QuantPatternHigherPeriodEvaluator higherPeriodEvaluator = new QuantPatternHigherPeriodEvaluator();
 
     /** 按请求周期聚合行情并返回形态、关键价位和条件化情景。 */
     public ResponseDTO<QuantPatternAnalysisVO> analyze(QuantPatternAnalysisForm form) {
         int count = Math.max(120, Math.min(1500, form.getCount() == null ? 600 : form.getCount()));
+        QuantPatternStrategyConfig patternStrategyConfig = patternStrategyVersionService.effectiveConfig();
+        if (patternStrategyConfig.isHigherPeriodFilterEnabled() && "week".equals(form.getPeriod())) {
+            count = 1500;
+        }
         List<QuantDailyQuoteEntity> source = dailyQuoteDao.selectList(new LambdaQueryWrapper<QuantDailyQuoteEntity>()
                 .eq(QuantDailyQuoteEntity::getSecurityId, form.getSecurityId())
                 .eq(QuantDailyQuoteEntity::getAdjustType, form.getAdjustType())
@@ -43,9 +48,43 @@ public class QuantPatternAnalysisService {
                 .last("LIMIT " + count));
         Collections.reverse(source);
         List<QuantDailyQuoteEntity> periodBars = aggregate(source, form.getPeriod());
-        return ResponseDTO.ok(analysisEngine.analyze(periodBars, form.getPeriod(), patternStrategyConfig));
+        QuantPatternAnalysisVO result = analysisEngine.analyze(periodBars, form.getPeriod(), patternStrategyConfig);
+        String higherPeriod = higherPeriod(form.getPeriod());
+        higherPeriodEvaluator.evaluate(result, completedHigherPeriodBars(source, higherPeriod),
+                higherPeriod, patternStrategyConfig);
+        return ResponseDTO.ok(result);
     }
 
+    /** 日线使用周线、周线使用月线；月线暂不继续向上推导。 */
+    static String higherPeriod(String period) {
+        return "day".equals(period) ? "week" : "week".equals(period) ? "month" : null;
+    }
+
+    /**
+     * 聚合并剔除最后一个尚未完成的大周期，防止把周中/月中的临时收盘当成最终收盘。
+     */
+    static List<QuantDailyQuoteEntity> completedHigherPeriodBars(List<QuantDailyQuoteEntity> source,
+            String higherPeriod) {
+        if (higherPeriod == null || source == null || source.isEmpty()) return new ArrayList<>();
+        List<QuantDailyQuoteEntity> result = aggregate(source, higherPeriod);
+        LocalDate latestDate = source.get(source.size() - 1).getTradeDate();
+        if (!result.isEmpty() && !isCompletedHigherPeriod(latestDate, higherPeriod)) {
+            result.remove(result.size() - 1);
+        }
+        return result;
+    }
+
+    static boolean isCompletedHigherPeriod(LocalDate latestDate, String period) {
+        if (latestDate == null) return false;
+        if ("week".equals(period)) return latestDate.getDayOfWeek() == DayOfWeek.FRIDAY;
+        if (!"month".equals(period)) return true;
+        LocalDate lastBusinessDay = latestDate.with(TemporalAdjusters.lastDayOfMonth());
+        while (lastBusinessDay.getDayOfWeek() == DayOfWeek.SATURDAY
+                || lastBusinessDay.getDayOfWeek() == DayOfWeek.SUNDAY) {
+            lastBusinessDay = lastBusinessDay.minusDays(1);
+        }
+        return !latestDate.isBefore(lastBusinessDay);
+    }
     /** 将日K聚合为周K或月K；日线请求保持原始顺序。 */
     static List<QuantDailyQuoteEntity> aggregate(List<QuantDailyQuoteEntity> source, String period) {
         if (source == null || source.isEmpty()) return new ArrayList<>();

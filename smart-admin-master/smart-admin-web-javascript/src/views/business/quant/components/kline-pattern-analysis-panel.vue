@@ -10,6 +10,9 @@
       <p>{{ analysis?.summary || '正在分析历史K线结构…' }}</p>
       <div class="validation-meta">
         <span>前置趋势 {{ preTrendMeta }}</span>
+        <span>环境 {{ marketRegimeMeta }}</span>
+        <span>大周期 {{ higherPeriodMeta }}</span>
+        <span v-if="marketRiskMeta">{{ marketRiskMeta }}</span>
         <span>参数 {{ analysis?.configVersion || '--' }}</span>
       </div>
     </div>
@@ -26,7 +29,13 @@
       <div><span>有效突破</span><strong>{{ formatPrice(analysis?.breakoutBoundaryPrice) }}</strong></div>
       <div><span>软失效</span><strong class="watch-price">{{ formatPrice(analysis?.softInvalidationPrice) }}</strong></div>
       <div><span>硬失效</span><strong class="risk-price">{{ formatPrice(analysis?.hardInvalidationPrice || analysis?.invalidationPrice) }}</strong></div>
-      <div><span>目标区间</span><strong>{{ targetRange }}</strong></div>
+      <div>
+        <span>第一目标</span>
+        <a-tooltip :title="analysis?.targetAdjustmentReason || '按理论目标区间近端计算'">
+          <strong>{{ formatPrice(analysis?.firstTargetPrice) }}</strong>
+        </a-tooltip>
+      </div>
+      <div><span>理论目标</span><strong>{{ targetRange }}</strong></div>
       <div><span>盈亏比</span><strong>{{ analysis?.riskRewardRatio == null ? '--' : `${Number(analysis.riskRewardRatio).toFixed(2)}:1` }}</strong></div>
     </div>
 
@@ -97,6 +106,10 @@
 
   const phaseMeta = computed(() => ({
     CONFIRMED: { label: '已确认', color: 'purple' },
+    TARGET_REACHED: { label: '目标已到达', color: 'cyan' },
+    TARGET_OVERSHOT: { label: '目标已超越', color: 'geekblue' },
+    EXHAUSTED: { label: '形态已耗尽', color: 'default' },
+    STALE: { label: '信号已过期', color: 'default' },
     BREAKOUT_PENDING: { label: '突破待确认', color: 'gold' },
     FALSE_BREAKOUT: { label: '疑似假突破', color: 'volcano' },
     INVALIDATED: { label: '形态失效', color: 'red' },
@@ -111,14 +124,47 @@
     NOT_REQUIRED: '不适用',
   }[props.analysis?.preTrendStatus] || '--'));
 
+  const marketRegimeMeta = computed(() => {
+    const name = {
+      UPTREND: '上升趋势',
+      DOWNTREND: '下降趋势',
+      RANGE: '震荡',
+      DISABLED: '未启用',
+    }[props.analysis?.marketRegime] || '--';
+    const adjustment = Number(props.analysis?.marketRegimeAdjustment || 0);
+    return adjustment === 0 ? name : name + '（' + (adjustment > 0 ? '+' : '') + adjustment + '分）';
+  });
+
+  const higherPeriodMeta = computed(() => {
+    const period = props.analysis?.higherPeriod === 'week' ? '周线' : props.analysis?.higherPeriod === 'month' ? '月线' : '';
+    const status = {
+      ALIGNED: '同向',
+      CONFLICT: '冲突',
+      NEUTRAL: '中性',
+      INSUFFICIENT: '数据不足',
+      DISABLED: '未启用',
+      NOT_APPLICABLE: '不适用',
+    }[props.analysis?.higherPeriodStatus] || '--';
+    const adjustment = Number(props.analysis?.higherPeriodAdjustment || 0);
+    const score = adjustment === 0 ? '' : ' ' + (adjustment > 0 ? '+' : '') + adjustment + '分';
+    return (period ? period + ' ' : '') + status + score;
+  });
+  const marketRiskMeta = computed(() => {
+    const labels = [];
+    if (props.analysis?.highVolatilityFlag) labels.push('高波动');
+    if (props.analysis?.lowLiquidityFlag) labels.push('低流动性');
+    if (props.analysis?.lowLiquidityFlag == null && props.analysis?.marketRegime) labels.push('流动性未知');
+    return labels.join(' / ');
+  });
+
   const confidenceColor = computed(() => {
     const value = Number(props.analysis?.confidence || 0);
     return value >= 75 ? '#00d16f' : value >= 55 ? '#f4c20d' : '#77818d';
   });
 
   const targetRange = computed(() => {
-    const low = formatPrice(props.analysis?.targetPriceLow);
-    const high = formatPrice(props.analysis?.targetPriceHigh);
+    const low = formatPrice(props.analysis?.theoreticalTargetPriceLow ?? props.analysis?.targetPriceLow);
+    const high = formatPrice(props.analysis?.theoreticalTargetPriceHigh ?? props.analysis?.targetPriceHigh);
     return low === '--' || high === '--' ? '--' : `${low} - ${high}`;
   });
 
@@ -145,7 +191,7 @@
   .pattern-title-line strong { color: #f2f5f8; font-size: 14px; }
   .pattern-title-line :deep(.ant-tag) { margin-inline-end: 0; }
   .pattern-identity p { overflow: hidden; margin: 7px 0 0; color: #87919d; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-  .validation-meta { display: flex; gap: 12px; margin-top: 5px; color: #66717d; font-size: 10px; }
+  .validation-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 5px; color: #66717d; font-size: 10px; }
   .confidence-block { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; }
   .confidence-block > span, .confidence-block > small { color: #77818d; font-size: 10px; }
   .confidence-block > strong { color: #f4c20d; font-size: 20px; line-height: 1; }

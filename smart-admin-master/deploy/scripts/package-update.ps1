@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('all', 'backend', 'pc', 'mobile', 'akshare')]
+    [ValidateSet('all', 'backend', 'backend-pc', 'pc', 'mobile', 'akshare')]
     [string]$Component = 'all'
 )
 
@@ -14,14 +14,14 @@ $archive = Join-Path $releaseRoot "hengce-update-$Component.tar.gz"
 if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
-if ($Component -in @('all', 'backend')) {
+if ($Component -in @('all', 'backend', 'backend-pc')) {
     $jar = Join-Path $artifactRoot 'backend.jar'
     if (-not (Test-Path $jar)) { throw 'deploy/artifacts/backend.jar is missing. Run prepare-local.ps1 first.' }
     New-Item -ItemType Directory -Path (Join-Path $stage 'backend') -Force | Out-Null
     Copy-Item $jar (Join-Path $stage 'backend\backend.jar')
 }
 
-if ($Component -in @('all', 'pc')) {
+if ($Component -in @('all', 'pc', 'backend-pc')) {
     $pc = Join-Path $artifactRoot 'pc'
     if (-not (Test-Path (Join-Path $pc 'index.html'))) { throw 'PC artifact is missing. Run prepare-local.ps1 first.' }
     Copy-Item $pc (Join-Path $stage 'pc') -Recurse

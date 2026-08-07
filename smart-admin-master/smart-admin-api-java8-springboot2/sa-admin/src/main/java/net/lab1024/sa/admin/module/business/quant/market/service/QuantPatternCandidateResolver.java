@@ -93,14 +93,16 @@ final class QuantPatternCandidateResolver {
 
     private int statePriority(QuantPatternAnalysisVO item) {
         String state = item.getSignalState();
-        if ("CONFIRMED".equals(state)) return 50;
-        if ("BREAKOUT_PENDING".equals(state)) return 40;
-        if ("FORMING".equals(state)) return 30;
-        if ("FALSE_BREAKOUT".equals(state)) return 15;
+        if ("CONFIRMED".equals(state)) return 60;
+        if ("BREAKOUT_PENDING".equals(state)) return 50;
+        if ("FORMING".equals(state)) return 40;
+        if ("TARGET_REACHED".equals(state)) return 25;
+        if ("FALSE_BREAKOUT".equals(state)) return 20;
+        if ("TARGET_OVERSHOT".equals(state)) return 15;
+        if ("EXHAUSTED".equals(state) || "STALE".equals(state)) return 5;
         if ("INVALIDATED".equals(state)) return 0;
-        return 20;
+        return 10;
     }
-
     private int structurePriority(QuantPatternAnalysisVO item) {
         Integer value = STRUCTURE_PRIORITY.get(item.getPatternType());
         return value == null ? 25 : value;

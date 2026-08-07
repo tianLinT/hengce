@@ -5,11 +5,13 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.KlineQueryForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.QuantPatternAnalysisForm;
+import net.lab1024.sa.admin.module.business.quant.market.domain.form.QuantPatternBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.SecurityQueryForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncDetailEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncTaskEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternAnalysisVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeMarketSnapshotVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineBatchSyncStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityVO;
@@ -18,6 +20,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituStockDat
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantPatternAnalysisService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantPatternBacktestService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantRealtimeMarketService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituBatchRefreshService;
@@ -46,6 +49,8 @@ public class QuantMarketController {
     private QuantMarketService marketService;
     @Resource
     private QuantPatternAnalysisService patternAnalysisService;
+    @Resource
+    private QuantPatternBacktestService patternBacktestService;
     @Resource
     private QuantRealtimeMarketService quantRealtimeMarketService;
     @Resource
@@ -150,6 +155,13 @@ public class QuantMarketController {
         return patternAnalysisService.analyze(form);
     }
 
+    @PostMapping("/pattern/backtest")
+    @Operation(summary = "K线形态严格时点回测", description = "逐历史观察日重新运行形态引擎，确认后从下一根K线评价，并保存滚动样本外验证证据。")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantPatternBacktestResultVO> backtestPattern(
+            @RequestBody @Valid QuantPatternBacktestForm form) {
+        return patternBacktestService.run(form);
+    }
     @GetMapping("/realtime/{securityId}")
     @Operation(summary = "查询AKShare单标的盘中行情", description = "按需返回现价、当天动态日K和指定周期分钟K；未收盘数据不写入正式日K表。")
     @SaCheckPermission("quant:security:query")

@@ -39,6 +39,13 @@ export default {
   server: {
     host: '0.0.0.0',
     port: 8081,
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:1024',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api/, ''),
+      },
+    },
   },
   plugins: [vue()],
   optimizeDeps: {

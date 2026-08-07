@@ -34,14 +34,17 @@ class QuantStrategyVersionServiceTest {
     @Test
     void listShouldExposeActivationDecisionFromValidationStatus() {
         QuantStrategyVersionEntity unvalidated = version(1L, false, QuantStrategyVersionService.VALIDATION_UNVALIDATED);
-        QuantStrategyVersionEntity ready = version(2L, false, QuantStrategyVersionService.VALIDATION_READY_FOR_PAPER);
-        when(strategyVersionDao.selectList(any())).thenReturn(Arrays.asList(unvalidated, ready));
+        QuantStrategyVersionEntity failed = version(2L, false, QuantStrategyVersionService.VALIDATION_FAILED);
+        QuantStrategyVersionEntity ready = version(3L, false, QuantStrategyVersionService.VALIDATION_READY_FOR_PAPER);
+        when(strategyVersionDao.selectList(any())).thenReturn(Arrays.asList(unvalidated, failed, ready));
 
         List<QuantStrategyVersionEntity> result = service.list();
 
         assertFalse(result.get(0).getActivationAllowed());
         assertTrue(result.get(0).getActivationBlockReason().contains("尚未通过"));
         assertTrue(result.get(1).getActivationAllowed());
+        assertTrue(result.get(1).getActivationBlockReason().contains("人工确认风险"));
+        assertTrue(result.get(2).getActivationAllowed());
     }
 
     @Test
@@ -54,6 +57,20 @@ class QuantStrategyVersionServiceTest {
         assertFalse(response.getOk());
         verify(strategyVersionDao, never()).updateById(any());
         verify(factorConfigService, never()).applyVersion(any());
+    }
+
+    @Test
+    void activateShouldAllowFailedVersionAfterManualRiskConfirmation() {
+        QuantStrategyVersionEntity failed = version(2L, false, QuantStrategyVersionService.VALIDATION_FAILED);
+        QuantStrategyVersionEntity oldActive = version(1L, true, QuantStrategyVersionService.VALIDATION_LEGACY_ACTIVE);
+        when(strategyVersionDao.selectById(2L)).thenReturn(failed);
+        when(strategyVersionDao.selectList(any())).thenReturn(Collections.singletonList(oldActive));
+
+        ResponseDTO<String> response = service.activate(2L);
+
+        assertTrue(response.getOk());
+        verify(strategyVersionDao, times(2)).updateById(any());
+        verify(factorConfigService).applyVersion(failed);
     }
 
     @Test

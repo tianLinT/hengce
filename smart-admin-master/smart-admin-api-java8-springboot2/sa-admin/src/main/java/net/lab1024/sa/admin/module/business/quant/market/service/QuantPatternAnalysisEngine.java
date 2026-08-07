@@ -23,6 +23,8 @@ public class QuantPatternAnalysisEngine {
     private final QuantExtendedPatternDetector extendedPatternDetector = new QuantExtendedPatternDetector();
     private final QuantPatternSignalValidator signalValidator = new QuantPatternSignalValidator();
     private final QuantPatternCandidateResolver candidateResolver = new QuantPatternCandidateResolver();
+    private final QuantPatternTargetAdjuster targetAdjuster = new QuantPatternTargetAdjuster();
+    private final QuantPatternMarketRegimeEvaluator marketRegimeEvaluator = new QuantPatternMarketRegimeEvaluator();
 
     /** 使用默认参数对K线进行研判，主要供单元测试和非Spring调用。 */
     public QuantPatternAnalysisVO analyze(List<QuantDailyQuoteEntity> source, String period) {
@@ -43,10 +45,12 @@ public class QuantPatternAnalysisEngine {
         double atrPercent = latestPrice > 0 ? atr / latestPrice * 100D : 0D;
         List<Swing> swings = findSwings(bars, period, atrPercent, config);
         List<QuantPatternAnalysisVO> candidates = new ArrayList<>();
-        detectHeadShoulders(bars, swings, period, atr, atrPercent, candidates);
-        detectDoublePatterns(bars, swings, period, atr, atrPercent, candidates);
+        detectHeadShoulders(bars, swings, period, atr, atrPercent, candidates, config);
+        detectDoublePatterns(bars, swings, period, atr, atrPercent, candidates, config);
         candidates.addAll(extendedPatternDetector.detect(bars, period, atr, atrPercent, config));
         for (QuantPatternAnalysisVO candidate : candidates) {
+            targetAdjuster.adjust(candidate, bars, atr, config);
+            marketRegimeEvaluator.evaluate(candidate, bars, atr, config);
             signalValidator.validate(candidate, bars, atr, config);
         }
         candidates = candidateResolver.resolve(candidates, config);
@@ -57,19 +61,23 @@ public class QuantPatternAnalysisEngine {
         } else {
             result = candidates.get(0);
         }
-        if (candidates.isEmpty()) signalValidator.validate(result, bars, atr, config);
+        if (candidates.isEmpty()) {
+            targetAdjuster.adjust(result, bars, atr, config);
+            marketRegimeEvaluator.evaluate(result, bars, atr, config);
+            signalValidator.validate(result, bars, atr, config);
+        }
         result.setLatestTradeDate(bars.get(bars.size() - 1).getTradeDate());
         result.setLatestPrice(decimal(latestPrice));
         result.setAtrPercent(decimal(atrPercent));
         result.setSampleSize(bars.size());
-        extendedPatternDetector.decorate(result, bars, atr, candidates);
+        extendedPatternDetector.decorate(result, bars, atr, candidates, config);
         addCommonRiskNotes(result, bars, period);
         calculateRiskReward(result, latestPrice);
         return result;
     }
 
     private void detectHeadShoulders(List<QuantDailyQuoteEntity> bars, List<Swing> swings, String period,
-            double atr, double atrPercent, List<QuantPatternAnalysisVO> candidates) {
+            double atr, double atrPercent, List<QuantPatternAnalysisVO> candidates, QuantPatternStrategyConfig config) {
         int maxRecency = recencyLimit(period);
         for (int end = 4; end < swings.size(); end++) {
             Swing a = swings.get(end - 4);
@@ -79,11 +87,11 @@ public class QuantPatternAnalysisEngine {
             Swing e = swings.get(end);
             if (bars.size() - 1 - e.index > maxRecency) continue;
             if (types(a, b, c, d, e, "HLHLH")) {
-                QuantPatternAnalysisVO result = buildHeadShoulders(bars, period, atr, atrPercent, a, b, c, d, e, false);
+                QuantPatternAnalysisVO result = buildHeadShoulders(bars, period, atr, atrPercent, a, b, c, d, e, false, config);
                 if (result != null) candidates.add(result);
             }
             if (types(a, b, c, d, e, "LHLHL")) {
-                QuantPatternAnalysisVO result = buildHeadShoulders(bars, period, atr, atrPercent, a, b, c, d, e, true);
+                QuantPatternAnalysisVO result = buildHeadShoulders(bars, period, atr, atrPercent, a, b, c, d, e, true, config);
                 if (result != null) candidates.add(result);
             }
         }
@@ -91,7 +99,7 @@ public class QuantPatternAnalysisEngine {
 
     private QuantPatternAnalysisVO buildHeadShoulders(List<QuantDailyQuoteEntity> bars, String period,
             double atr, double atrPercent, Swing left, Swing neck1, Swing head, Swing neck2, Swing right,
-            boolean inverse) {
+            boolean inverse, QuantPatternStrategyConfig config) {
         double shoulders = (left.price + right.price) / 2D;
         double shoulderDifference = relativeDifference(left.price, right.price);
         double necklineDifference = relativeDifference(neck1.price, neck2.price);
@@ -102,7 +110,9 @@ public class QuantPatternAnalysisEngine {
         double leftSpan = Math.max(1D, head.index - left.index);
         double rightSpan = Math.max(1D, right.index - head.index);
         double timeSymmetry = Math.min(leftSpan, rightSpan) / Math.max(leftSpan, rightSpan);
-        if (timeSymmetry < 0.28D) return null;
+        double structureLegRatio = structureLegRatio(left.index, neck1.index, head.index, neck2.index, right.index);
+        if (timeSymmetry < config.getMinStructureTimeSymmetry()
+                || structureLegRatio > config.getMaxStructureLegRatio()) return null;
 
         int latestIndex = bars.size() - 1;
         double neckline = projectedLinePrice(neck1, neck2, latestIndex);
@@ -137,7 +147,7 @@ public class QuantPatternAnalysisEngine {
         addAnchor(result, "head", "头部", head, "HEAD");
         addAnchor(result, "neckline-2", "颈线点2", neck2, "NECKLINE");
         addAnchor(result, "right-shoulder", "右肩", right, "SHOULDER");
-        result.getEvidence().add("左右肩价差 " + percent(shoulderDifference * 100D) + "，时间对称度 " + percent(timeSymmetry * 100D));
+        result.getEvidence().add("左右肩价差 " + percent(shoulderDifference * 100D) + "，时间对称度 " + percent(timeSymmetry * 100D) + "，腿段最大比 " + format(structureLegRatio));
         result.getEvidence().add("头部相对肩部突出 " + percent(prominence * 100D) + "，ATR波动率 " + percent(atrPercent));
         result.getEvidence().add(volumeContraction(bars, head.index, right.index) ? "右肩成交量低于头部，量价结构支持形态" : "右肩成交量未明显收缩，形态确认度受限");
         result.getEvidence().add(confirmed ? "最新收盘已经越过颈线确认缓冲" : "最新收盘尚未有效越过颈线，当前只能观察");
@@ -146,7 +156,7 @@ public class QuantPatternAnalysisEngine {
     }
 
     private void detectDoublePatterns(List<QuantDailyQuoteEntity> bars, List<Swing> swings, String period,
-            double atr, double atrPercent, List<QuantPatternAnalysisVO> candidates) {
+            double atr, double atrPercent, List<QuantPatternAnalysisVO> candidates, QuantPatternStrategyConfig config) {
         int maxRecency = recencyLimit(period);
         for (int end = 2; end < swings.size(); end++) {
             Swing first = swings.get(end - 2);
@@ -154,19 +164,24 @@ public class QuantPatternAnalysisEngine {
             Swing second = swings.get(end);
             if (bars.size() - 1 - second.index > maxRecency) continue;
             if (types(first, middle, second, "HLH")) {
-                QuantPatternAnalysisVO result = buildDoublePattern(bars, period, atr, atrPercent, first, middle, second, false);
+                QuantPatternAnalysisVO result = buildDoublePattern(bars, period, atr, atrPercent, first, middle, second, false, config);
                 if (result != null) candidates.add(result);
             }
             if (types(first, middle, second, "LHL")) {
-                QuantPatternAnalysisVO result = buildDoublePattern(bars, period, atr, atrPercent, first, middle, second, true);
+                QuantPatternAnalysisVO result = buildDoublePattern(bars, period, atr, atrPercent, first, middle, second, true, config);
                 if (result != null) candidates.add(result);
             }
         }
     }
 
     private QuantPatternAnalysisVO buildDoublePattern(List<QuantDailyQuoteEntity> bars, String period,
-            double atr, double atrPercent, Swing first, Swing middle, Swing second, boolean bottom) {
+            double atr, double atrPercent, Swing first, Swing middle, Swing second, boolean bottom,
+            QuantPatternStrategyConfig config) {
         double similarity = relativeDifference(first.price, second.price);
+        double leftSpan = Math.max(1D, middle.index - first.index);
+        double rightSpan = Math.max(1D, second.index - middle.index);
+        double timeSymmetry = Math.min(leftSpan, rightSpan) / Math.max(leftSpan, rightSpan);
+        if (timeSymmetry < config.getMinStructureTimeSymmetry()) return null;
         double peaks = (first.price + second.price) / 2D;
         double depth = bottom ? middle.price / peaks - 1D : peaks / middle.price - 1D;
         double minimumDepth = Math.max(0.035D, atrPercent / 100D * 1.35D);
@@ -193,7 +208,8 @@ public class QuantPatternAnalysisEngine {
         addAnchor(result, "first", bottom ? "左底" : "左顶", first, "EXTREME");
         addAnchor(result, "neckline", "颈线", middle, "NECKLINE");
         addAnchor(result, "second", bottom ? "右底" : "右顶", second, "EXTREME");
-        result.getEvidence().add("两次极值价差 " + percent(similarity * 100D) + "，形态高度 " + percent(depth * 100D));
+        result.getEvidence().add("两次极值价差 " + percent(similarity * 100D) + "，形态高度 " + percent(depth * 100D)
+                + "，时间对称度 " + percent(timeSymmetry * 100D));
         result.getEvidence().add(confirmed ? "最新收盘已越过颈线确认缓冲" : "颈线尚未确认，提前交易容易遭遇假突破");
         addDirectionalScenarios(result, bars.get(latestIndex), neckline, peaks, target, invalidation, bottom, confirmed);
         return result;
@@ -468,7 +484,9 @@ public class QuantPatternAnalysisEngine {
     private void calculateRiskReward(QuantPatternAnalysisVO result, double latestPrice) {
         if (result.getInvalidationPrice() == null || result.getTargetPriceLow() == null || result.getTargetPriceHigh() == null) return;
         double invalidation = result.getInvalidationPrice().doubleValue();
-        double target = (result.getTargetPriceLow().doubleValue() + result.getTargetPriceHigh().doubleValue()) / 2D;
+        double target = result.getFirstTargetPrice() == null
+                ? (result.getTargetPriceLow().doubleValue() + result.getTargetPriceHigh().doubleValue()) / 2D
+                : result.getFirstTargetPrice().doubleValue();
         double risk = Math.abs(latestPrice - invalidation);
         double reward = Math.abs(target - latestPrice);
         if (risk > 0D) result.setRiskRewardRatio(decimal(reward / risk));
@@ -526,6 +544,17 @@ public class QuantPatternAnalysisEngine {
         return "month".equals(period) ? 10 : "week".equals(period) ? 20 : 45;
     }
 
+    private double structureLegRatio(int... indexes) {
+        int minimum = Integer.MAX_VALUE;
+        int maximum = 0;
+        for (int index = 1; index < indexes.length; index++) {
+            int length = indexes[index] - indexes[index - 1];
+            if (length <= 0) return Double.POSITIVE_INFINITY;
+            minimum = Math.min(minimum, length);
+            maximum = Math.max(maximum, length);
+        }
+        return minimum == Integer.MAX_VALUE ? Double.POSITIVE_INFINITY : maximum / (double) minimum;
+    }
     private double relativeDifference(double first, double second) {
         double average = (Math.abs(first) + Math.abs(second)) / 2D;
         return average == 0D ? 0D : Math.abs(first - second) / average;
