@@ -246,6 +246,9 @@
   const historyChartRef = ref();
   const minuteChartRef = ref();
   const pendingRealtimeRequests = new Set();
+  const historicalCache = new Map();
+  const pendingHistoricalRequests = new Map();
+  const HISTORY_REQUEST_COUNT = 800;
   let historyChart;
   let minuteChart;
   let realtimeTimer;
@@ -346,19 +349,44 @@
 
   async function loadHistoricalData() {
     if (!security.value?.securityId) return;
-    loading.value = true;
-    try {
-      const result = await quantApi.getKlines({ securityId: security.value.securityId, count: 1500, adjustType: adjustType.value });
-      dataList.value = sortRows(result.data || []);
+    const requestSecurityId = security.value.securityId;
+    const requestAdjustType = adjustType.value;
+    const cacheKey = `${requestSecurityId}:${requestAdjustType}`;
+    const cachedRows = historicalCache.get(cacheKey);
+    if (cachedRows?.length) {
+      dataList.value = cachedRows;
       await nextTick();
       if (viewMode.value === 'history') renderHistoryChart();
-    } catch (error) {
-      smartSentry.captureError(error);
+      return;
+    }
+    const pending = pendingHistoricalRequests.get(cacheKey);
+    if (pending) {
+      await pending;
+      return;
+    }
+    loading.value = true;
+    const request = (async () => {
+      try {
+        const result = await quantApi.getKlines({ securityId: requestSecurityId, count: HISTORY_REQUEST_COUNT, adjustType: requestAdjustType });
+        const rows = sortRows(result.data || []);
+        historicalCache.set(cacheKey, rows);
+        if (security.value?.securityId !== requestSecurityId || adjustType.value !== requestAdjustType) return;
+        dataList.value = rows;
+        await nextTick();
+        if (viewMode.value === 'history') renderHistoryChart();
+      } catch (error) {
+        smartSentry.captureError(error);
+      } finally {
+        loading.value = false;
+      }
+    })();
+    pendingHistoricalRequests.set(cacheKey, request);
+    try {
+      await request;
     } finally {
-      loading.value = false;
+      pendingHistoricalRequests.delete(cacheKey);
     }
   }
-
   async function loadRealtimeData(forceRefresh = false, notify = false) {
     if (!security.value?.securityId || !['STOCK', 'ETF'].includes(security.value.securityType)) return;
     const requestSecurityId = security.value.securityId;
@@ -395,6 +423,7 @@
       const result = await quantApi.syncKlines({ securityId: security.value.securityId, count: 1500, adjustType: adjustType.value });
       const text = result.msg || '历史日K同步完成';
       text.includes('滞后') || text.includes('注意') ? message.warning(text, 6) : message.success(text);
+      historicalCache.delete(`${security.value?.securityId}:${adjustType.value}`);
       await loadHistoricalData();
     } catch (error) {
       smartSentry.captureError(error);
@@ -404,7 +433,10 @@
   }
 
   async function refreshActiveView() {
-    if (viewMode.value === 'history') return loadHistoricalData();
+    if (viewMode.value === 'history') {
+      historicalCache.delete(`${security.value?.securityId}:${adjustType.value}`);
+      return loadHistoricalData();
+    }
     if (intradayRefreshing.value) return;
     intradayRefreshing.value = true;
     try {

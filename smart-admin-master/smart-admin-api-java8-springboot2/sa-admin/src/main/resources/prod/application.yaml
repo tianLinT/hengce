@@ -56,6 +56,7 @@ akshare-market:
   connect-timeout-millis: 3000
   read-timeout-millis: 12000
   cache-seconds: 5
+  health-probe-cache-seconds: 30
 
 # 微信小程序服务端登录。AppSecret 只能保存在后端，禁止写入任何前端源码或日志。
 weixin-mini-program:

@@ -62,7 +62,7 @@
       <CheckCircleOutlined v-else />
       <span>{{ zhituBatchNote }}</span>
     </div>
-    <a-table size="small" bordered row-key="securityId" :loading="loading" :columns="columns" :data-source="tableData" :pagination="false" :scroll="{ x: 1500 }">
+    <a-table size="small" bordered row-key="securityId" :loading="loading" :columns="columns" :data-source="tableData" :pagination="false" :scroll="{ x: 2000 }">
       <template #bodyCell="{ column, record }">
         <template v-if="column.dataIndex === 'securityType'">
           <a-tag :color="record.securityType === 'ETF' ? 'cyan' : 'blue'">{{ typeLabel(record.securityType) }}</a-tag>
@@ -75,8 +75,13 @@
             <a-tag :color="qualityColor(record.qualityStatus)">{{ record.qualityStatusLabel || qualityLabel(record.qualityStatus) }}</a-tag>
           </a-tooltip>
         </template>
-        <template v-else-if="column.dataIndex === 'klineCount'">
+                <template v-else-if="column.dataIndex === 'klineCount'">
           {{ record.actualKlineCount ?? '-' }} / {{ record.expectedKlineCount ?? '-' }}
+        </template>
+        <template v-else-if="column.dataIndex === 'qualityDiagnostics'">
+          <div class="quality-detail-tags">
+            <a-tag v-for="item in qualityDiagnostics(record)" :key="item.label" :color="item.color">{{ item.label }} {{ item.value }}</a-tag>
+          </div>
         </template>
         <template v-else-if="column.dataIndex === 'action'">
           <a-button type="link" size="small" @click="openKline(record)">K线</a-button>
@@ -279,7 +284,11 @@
     { label: '历史不足', value: 'INSUFFICIENT_HISTORY' },
     { label: '缺少最新数据', value: 'MISSING_LATEST' },
     { label: '中间缺口', value: 'MIDDLE_GAP' },
-    { label: '价格异常', value: 'PRICE_ANOMALY' },
+        { label: '价格异常', value: 'PRICE_ANOMALY' },
+    { label: '成交量异常', value: 'VOLUME_ANOMALY' },
+    { label: '重复K线', value: 'DUPLICATE_KLINE' },
+    { label: '复权异常', value: 'ADJUST_ANOMALY' },
+    { label: '交易日历缺失', value: 'NO_TRADING_CALENDAR' },
     { label: '同步失败', value: 'SYNC_FAILED' },
     { label: '未检查', value: 'UNCHECKED' },
   ];
@@ -359,8 +368,10 @@
     { title: '状态', dataIndex: 'listedFlag', width: 95 },
     { title: '数据质量', dataIndex: 'qualityStatus', width: 120 },
     { title: '实际/应有K线', dataIndex: 'klineCount', width: 125 },
-    { title: '最后交易日', dataIndex: 'latestKlineDate', width: 110 },
-    { title: '问题原因', dataIndex: 'qualityProblemReason', ellipsis: true, width: 260 },
+        { title: '最后交易日', dataIndex: 'latestKlineDate', width: 110 },
+    { title: '应有最新日', dataIndex: 'expectedLatestKlineDate', width: 110 },
+    { title: '异常明细', dataIndex: 'qualityDiagnostics', width: 280 },
+    { title: '问题原因', dataIndex: 'qualityProblemReason', ellipsis: true, width: 300 },
     { title: '操作', dataIndex: 'action', fixed: 'right', width: 325 },
   ];
   const financialColumns = [
@@ -404,7 +415,18 @@
   function typeLabel(type) { return SECURITY_TYPE_OPTIONS.find((item) => item.value === type)?.label || type; }
   function qualityLabel(status) { return QUALITY_STATUS_OPTIONS.find((item) => item.value === status)?.label || '未检查'; }
   function qualityColor(status) {
-    return { COMPLETE: 'green', INSUFFICIENT_HISTORY: 'orange', MISSING_LATEST: 'gold', MIDDLE_GAP: 'volcano', PRICE_ANOMALY: 'red', SYNC_FAILED: 'red' }[status] || 'default';
+    return { COMPLETE: 'green', INSUFFICIENT_HISTORY: 'orange', MISSING_LATEST: 'gold', MIDDLE_GAP: 'volcano', PRICE_ANOMALY: 'red', VOLUME_ANOMALY: 'red', DUPLICATE_KLINE: 'red', ADJUST_ANOMALY: 'red', NO_TRADING_CALENDAR: 'magenta', SYNC_FAILED: 'red' }[status] || 'default';
+  }
+  function qualityDiagnostics(record) {
+    const items = [
+      { label: '缺K', value: record.missingCount, color: 'gold' },
+      { label: '重复', value: record.duplicateCount, color: 'red' },
+      { label: '价异', value: record.abnormalPriceCount, color: 'volcano' },
+      { label: '量异', value: record.abnormalVolumeCount, color: 'red' },
+      { label: '连续缺口', value: record.maxContinuousGap, color: 'orange' },
+    ].filter((item) => Number(item.value) > 0);
+    if (!items.length && record.qualityStatus === 'COMPLETE') return [{ label: '无异常', value: '', color: 'green' }];
+    return items.length ? items : [{ label: '未检查', value: '', color: 'default' }];
   }
   function taskStatusLabel(status) { return { RUNNING: '执行中', SUCCESS: '成功', PARTIAL_SUCCESS: '部分成功', FAILED: '失败' }[status] || status; }
   function taskStatusColor(status) { return { RUNNING: 'processing', SUCCESS: 'green', PARTIAL_SUCCESS: 'orange', FAILED: 'red' }[status] || 'default'; }
@@ -618,6 +640,8 @@
   .zhitu-batch-note { display: flex; align-items: center; gap: 8px; padding: 8px 11px; border-left: 3px solid #0f766e; margin: -2px 0 12px; background: #f3f8f7; color: #52616a; font-size: 12px; line-height: 20px; }
   .zhitu-batch-note :deep(.anticon) { flex: none; color: #0f766e; }
   .ml8 { margin-left: 8px; }
+  .quality-detail-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+  .quality-detail-tags :deep(.ant-tag) { margin-inline-end: 0; font-size: 12px; }
   .zhitu-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
   .zhitu-title strong { overflow: hidden; color: #172b3a; font-size: 16px; text-overflow: ellipsis; white-space: nowrap; }
   .zhitu-title span { flex: none; color: #7a8089; font-size: 12px; font-weight: 400; }

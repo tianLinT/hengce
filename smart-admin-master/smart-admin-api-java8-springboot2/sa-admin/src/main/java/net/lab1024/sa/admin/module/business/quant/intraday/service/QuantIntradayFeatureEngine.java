@@ -20,13 +20,20 @@ public class QuantIntradayFeatureEngine {
     private static final BigDecimal HUNDRED = new BigDecimal("100");
 
     public QuantIntradayFeatureVO evaluate(List<MinuteKlineVO> source, QuantIntradayStrategyConfigEntity config) {
+        return evaluate(source, null, null, null, config);
+    }
+
+    public QuantIntradayFeatureVO evaluate(List<MinuteKlineVO> source, List<MinuteKlineVO> benchmarkSource,
+                                           String benchmarkSymbol, String benchmarkName,
+                                           QuantIntradayStrategyConfigEntity config) {
         QuantIntradayFeatureVO result = new QuantIntradayFeatureVO();
         List<MinuteKlineVO> bars = validBars(source, result);
         result.setBarCount(bars.size());
         if (bars.isEmpty()) return insufficient(result, "NO_DATA", "没有可用的已完成分钟K");
         result.setLastBarTime(bars.get(bars.size() - 1).getTime());
         result.setCurrentPrice(bars.get(bars.size() - 1).getClosePrice());
-        if (hasUnexpectedGap(bars, period(config))) return insufficient(result, "MISSING_BARS", "分钟K存在非午间休市缺口");
+        int minutePeriod = period(config);
+        if (hasUnexpectedGap(bars, minutePeriod)) return insufficient(result, "MISSING_BARS", "分钟K存在非午间休市缺口");
         int minimum = Math.max(6, value(config.getConfirmBars(), 2) + 3);
         if (bars.size() < minimum) return insufficient(result, "INSUFFICIENT_BARS", "至少需要" + minimum + "根已完成分钟K");
 
@@ -47,8 +54,16 @@ public class QuantIntradayFeatureEngine {
 
         result.setVwap(scale(vwap, 4));
         LocalTime vwapEnableTime = config.getVwapEnableTime() == null ? LocalTime.of(9, 45) : config.getVwapEnableTime();
-        result.setVwapReady(!result.getLastBarTime().toLocalTime().isBefore(vwapEnableTime));
-        if (!result.isVwapReady()) result.getWarnings().add("早盘VWAP尚未达到稳定启用时间，当前改用EMA和开盘区间确认");
+        BigDecimal sampleProgressPct = BigDecimal.valueOf(bars.size()).multiply(HUNDRED)
+                .divide(BigDecimal.valueOf(totalIntradayBars(minutePeriod)), 2, RoundingMode.HALF_UP);
+        BigDecimal minSampleProgressPct = config.getMinVolumeProgressPct() == null ? BigDecimal.ZERO : config.getMinVolumeProgressPct();
+        boolean vwapTimeReady = !result.getLastBarTime().toLocalTime().isBefore(vwapEnableTime);
+        boolean vwapSampleReady = sampleProgressPct.compareTo(minSampleProgressPct) >= 0;
+        result.setVwapReady(vwapTimeReady && vwapSampleReady);
+        if (!result.isVwapReady()) {
+            result.getWarnings().add("早盘VWAP尚未稳定：需达到" + vwapEnableTime + "且完成样本进度不低于"
+                    + minSampleProgressPct.setScale(2, RoundingMode.HALF_UP).toPlainString() + "%；当前优先用EMA和开盘区间确认");
+        }
         result.setEma5(scale(ema5, 4));
         result.setEma10(scale(ema10, 4));
         result.setMomentum3Pct(scale(momentum3, 2));
@@ -91,7 +106,26 @@ public class QuantIntradayFeatureEngine {
         weighted += factor(result, "OPENING_RANGE", "开盘区间", raw, 10, config.getOpeningRangeWeight(), raw >= 9 ? "突破" : raw >= 5 ? "区间上部" : "区间下部", "开盘前3根完成K线区间");
         availableWeight += value(config.getOpeningRangeWeight(), 10);
 
-        result.getFactors().add(new QuantIntradayFeatureVO.Factor("RELATIVE_STRENGTH", "相对强弱", 0, 0, "待补充", "基准分钟数据缺失时不作零分处罚"));
+        List<MinuteKlineVO> benchmarkBars = benchmarkBars(benchmarkSource, result.getLastBarTime());
+        RelativeStrength relativeStrength = relativeStrength(bars, benchmarkBars);
+        if (relativeStrength == null) {
+            result.getFactors().add(new QuantIntradayFeatureVO.Factor("RELATIVE_STRENGTH", "相对强弱", 0, 0, "基准缺失", "行业/风格基准分钟数据缺失时不作零分处罚"));
+        } else {
+            result.setBenchmarkSymbol(benchmarkSymbol);
+            result.setBenchmarkName(benchmarkName);
+            result.setBenchmarkReturnPct(scale(relativeStrength.benchmarkReturnPct, 2));
+            result.setRelativeStrengthPct(scale(relativeStrength.relativePct, 2));
+            raw = relativeStrength.relativePct.compareTo(new BigDecimal("1.5")) >= 0 ? 10
+                    : relativeStrength.relativePct.compareTo(new BigDecimal("0.5")) >= 0 ? 8
+                    : relativeStrength.relativePct.compareTo(new BigDecimal("-0.5")) >= 0 ? 5
+                    : relativeStrength.relativePct.compareTo(new BigDecimal("-1.5")) >= 0 ? 3 : 1;
+            weighted += factor(result, "RELATIVE_STRENGTH", "相对强弱", raw, 10, config.getRelativeStrengthWeight(),
+                    raw >= 8 ? "强于基准" : raw >= 5 ? "接近基准" : "弱于基准",
+                    "近" + relativeStrength.periodBars + "根涨跌 " + text(relativeStrength.securityReturnPct) + "% / 基准 "
+                            + text(relativeStrength.benchmarkReturnPct) + "% / 超额 " + text(relativeStrength.relativePct) + "%（"
+                            + (benchmarkName == null ? benchmarkSymbol : benchmarkName) + "）");
+            availableWeight += value(config.getRelativeStrengthWeight(), 10);
+        }
 
         BigDecimal maxDeviation = config.getMaxVwapDeviationPct() == null ? new BigDecimal("2.5") : config.getMaxVwapDeviationPct();
         raw = priceToVwap.abs().compareTo(maxDeviation) <= 0 ? 10 : priceToVwap.abs().compareTo(maxDeviation.multiply(new BigDecimal("2"))) <= 0 ? 6 : 2;
@@ -193,6 +227,34 @@ public class QuantIntradayFeatureEngine {
         return count;
     }
 
+    private List<MinuteKlineVO> benchmarkBars(List<MinuteKlineVO> source, java.time.LocalDateTime lastBarTime) {
+        List<MinuteKlineVO> bars = new ArrayList<>();
+        if (source == null || lastBarTime == null) return bars;
+        source.stream().filter(this::valid).filter(bar -> !bar.getTime().isAfter(lastBarTime))
+                .sorted(Comparator.comparing(MinuteKlineVO::getTime)).forEach(bars::add);
+        return bars;
+    }
+
+    private RelativeStrength relativeStrength(List<MinuteKlineVO> bars, List<MinuteKlineVO> benchmarkBars) {
+        int periodBars = Math.min(6, Math.min(bars.size(), benchmarkBars.size()) - 1);
+        if (periodBars < 3) return null;
+        BigDecimal securityReturn = returnPct(bars, periodBars);
+        BigDecimal benchmarkReturn = returnPct(benchmarkBars, periodBars);
+        RelativeStrength result = new RelativeStrength();
+        result.periodBars = periodBars;
+        result.securityReturnPct = securityReturn;
+        result.benchmarkReturnPct = benchmarkReturn;
+        result.relativePct = securityReturn.subtract(benchmarkReturn);
+        return result;
+    }
+
+    private static class RelativeStrength {
+        private int periodBars;
+        private BigDecimal securityReturnPct;
+        private BigDecimal benchmarkReturnPct;
+        private BigDecimal relativePct;
+    }
+
     private int momentumScore(BigDecimal value, int max) {
         if (value.signum() > 0 && value.compareTo(new BigDecimal("3")) <= 0) return max;
         if (value.signum() > 0 && value.compareTo(new BigDecimal("6")) <= 0) return Math.max(1, max - 3);
@@ -202,6 +264,7 @@ public class QuantIntradayFeatureEngine {
     private BigDecimal percent(BigDecimal change, BigDecimal base) { return base.signum() == 0 ? BigDecimal.ZERO : change.multiply(HUNDRED).divide(base, 8, RoundingMode.HALF_UP); }
     private int value(Integer value, int fallback) { return value == null ? fallback : Math.max(0, value); }
     private int period(QuantIntradayStrategyConfigEntity config) { try { return Math.max(1, Integer.parseInt(config.getMainPeriod())); } catch (Exception ignored) { return 5; } }
+    private int totalIntradayBars(int periodMinutes) { return Math.max(1, 240 / Math.max(1, periodMinutes)); }
     private boolean positive(BigDecimal value) { return value != null && value.signum() > 0; }
     private BigDecimal scale(BigDecimal value, int scale) { return value == null ? null : value.setScale(scale, RoundingMode.HALF_UP); }
     private String text(BigDecimal value) { return value == null ? "--" : value.setScale(2, RoundingMode.HALF_UP).toPlainString(); }

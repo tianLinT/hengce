@@ -30,6 +30,8 @@ public class PortfolioBacktestResultVO {
     private BigDecimal profitFactor;
     private Integer tradeCount;
     private Integer failedOrderCount;
+    private Integer partialOrderCount;
+    private Integer cancelledOrderCount;
     private Integer maxObservedPositionCount;
     private String benchmarkCode;
     private String benchmarkName;
@@ -40,6 +42,13 @@ public class PortfolioBacktestResultVO {
     private String industryConcentrationStatus;
     private List<PortfolioBacktestPointVO> equityCurve = new ArrayList<>();
     private String executionAuditNote;
+    private String adjustType;
+    private Integer corporateActionCount;
+    private BigDecimal corporateActionCashAmount;
+    private BigDecimal corporateActionShareDelta;
+    private String corporateActionNote;
+    private List<OrderReasonStatVO> failedOrderStats = new ArrayList<>();
+    private List<OrderReasonStatVO> partialOrderStats = new ArrayList<>();
     private List<PortfolioBacktestOrderVO> orders = new ArrayList<>();
     private List<PortfolioBacktestHoldingVO> holdings = new ArrayList<>();
 }

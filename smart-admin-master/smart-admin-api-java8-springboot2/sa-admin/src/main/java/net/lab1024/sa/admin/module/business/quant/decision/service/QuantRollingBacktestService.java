@@ -208,8 +208,8 @@ public class QuantRollingBacktestService {
         target.setMaxTotalPositionPct(source.getMaxTotalPositionPct()); target.setMaxSinglePositionPct(source.getMaxSinglePositionPct());
         target.setRiskBudgetPct(source.getRiskBudgetPct()); target.setCommissionRate(source.getCommissionRate());
         target.setMinimumCommission(source.getMinimumCommission()); target.setStampDutyRate(source.getStampDutyRate());
-        target.setTransferFeeRate(source.getTransferFeeRate()); target.setSlippageRate(source.getSlippageRate());
-        target.setStrategyVersionId(source.getStrategyVersionId()); target.setSecurityType(source.getSecurityType()); target.setLimit(source.getLimit());
+        target.setTransferFeeRate(source.getTransferFeeRate()); target.setSlippageRate(source.getSlippageRate()); target.setMaxParticipationPct(source.getMaxParticipationPct());
+        target.setStrategyVersionId(source.getStrategyVersionId()); target.setSecurityType(source.getSecurityType()); target.setLimit(source.getLimit()); target.setAdjustType(source.getAdjustType());
         target.setPoolType(source.getPoolType()); target.setWatchlistGroupId(source.getWatchlistGroupId());
         target.setMaxPositions(source.getMaxPositions()); target.setBenchmarkCode(source.getBenchmarkCode()); return target;
     }

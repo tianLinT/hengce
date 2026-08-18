@@ -3,6 +3,8 @@ package net.lab1024.sa.admin.module.business.quant.monitor.service;
 import com.alibaba.fastjson.JSON;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantStrategyVersionDao;
+import net.lab1024.sa.admin.module.business.quant.market.client.AkshareMarketDataClient;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceHealthService;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantStrategyVersionEntity;
 import net.lab1024.sa.admin.module.business.quant.monitor.dao.QuantAlertEventDao;
 import net.lab1024.sa.admin.module.business.quant.monitor.dao.QuantMonitorAuditDao;
@@ -51,6 +53,8 @@ public class QuantMonitorService {
     @Resource private QuantMonitorReportDao reportDao;
     @Resource private QuantStrategyVersionDao strategyVersionDao;
     @Resource private QuantStrategyDao strategyDao;
+    @Resource private AkshareMarketDataClient akshareMarketDataClient;
+    @Resource private QuantDataSourceHealthService dataSourceHealthService;
 
     public ResponseDTO<QuantMonitorOverviewVO> overview() {
         Long employeeId = currentEmployeeId();
@@ -184,6 +188,8 @@ public class QuantMonitorService {
         overview.setAudits(auditDao.selectList(new LambdaQueryWrapper<QuantMonitorAuditEntity>()
                 .eq(QuantMonitorAuditEntity::getEmployeeId, employeeId)
                 .orderByDesc(QuantMonitorAuditEntity::getAuditId).last("LIMIT 50")));
+        akshareMarketDataClient.probeHealth(false);
+        overview.setDataSources(dataSourceHealthService.list());
         return overview;
     }
 
@@ -197,6 +203,7 @@ public class QuantMonitorService {
         snapshot.put("drift20", overview.getDrift20());
         snapshot.put("drift60", overview.getDrift60());
         snapshot.put("industryConcentrationStatus", overview.getIndustryConcentrationStatus());
+        snapshot.put("dataSources", overview.getDataSources());
         snapshot.put("strategies", overview.getStrategies());
         snapshot.put("alerts", overview.getAlerts());
         return snapshot;

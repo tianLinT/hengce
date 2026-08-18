@@ -120,7 +120,13 @@ public class QuantMarketService {
                 security.setExpectedKlineCount(quality.getExpectedCount());
                 security.setEarliestKlineDate(quality.getEarliestDate());
                 security.setLatestKlineDate(quality.getLatestDate());
+                security.setExpectedLatestKlineDate(quality.getExpectedLatestDate());
                 security.setMissingCount(quality.getMissingCount());
+                security.setDuplicateCount(quality.getDuplicateCount());
+                security.setAbnormalPriceCount(quality.getAbnormalPriceCount());
+                security.setAbnormalVolumeCount(quality.getAbnormalVolumeCount());
+                security.setMaxContinuousGap(quality.getMaxContinuousGap());
+                security.setCalendarSource(quality.getCalendarSource());
                 security.setQualityProblemReason(quality.getProblemReason());
                 security.setQualityCheckTime(quality.getCheckTime());
             }
@@ -275,11 +281,20 @@ public class QuantMarketService {
 
     public ResponseDTO<List<KlineVO>> getKlines(KlineQueryForm form) {
         getSecurity(form.getSecurityId());
+        int queryCount = normalizeKlineCount(form.getCount());
         List<QuantDailyQuoteEntity> source = dailyQuoteDao.selectList(new LambdaQueryWrapper<QuantDailyQuoteEntity>()
+                .select(QuantDailyQuoteEntity::getTradeDate,
+                        QuantDailyQuoteEntity::getOpenPrice,
+                        QuantDailyQuoteEntity::getHighPrice,
+                        QuantDailyQuoteEntity::getLowPrice,
+                        QuantDailyQuoteEntity::getClosePrice,
+                        QuantDailyQuoteEntity::getPrevClose,
+                        QuantDailyQuoteEntity::getVolume,
+                        QuantDailyQuoteEntity::getAmount)
                 .eq(QuantDailyQuoteEntity::getSecurityId, form.getSecurityId())
                 .eq(QuantDailyQuoteEntity::getAdjustType, form.getAdjustType())
                 .orderByDesc(QuantDailyQuoteEntity::getTradeDate)
-                .last("LIMIT " + form.getCount()));
+                .last("LIMIT " + queryCount));
         Collections.reverse(source);
         List<KlineVO> result = SmartBeanUtil.copyList(source, KlineVO.class);
         calculateMovingAverages(result);
@@ -389,6 +404,11 @@ public class QuantMarketService {
             return "高风险";
         }
         return "减仓观察";
+    }
+
+    private int normalizeKlineCount(Integer count) {
+        if (count == null) return 250;
+        return Math.min(Math.max(count, 60), 10000);
     }
 
     private void calculateMovingAverages(List<KlineVO> list) {

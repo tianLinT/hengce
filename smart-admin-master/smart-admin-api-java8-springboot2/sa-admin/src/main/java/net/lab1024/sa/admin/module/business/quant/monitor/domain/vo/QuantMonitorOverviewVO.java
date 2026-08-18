@@ -6,6 +6,7 @@ import net.lab1024.sa.admin.module.business.quant.monitor.domain.entity.QuantMon
 import net.lab1024.sa.admin.module.business.quant.monitor.domain.entity.QuantMonitorPolicyEntity;
 import net.lab1024.sa.admin.module.business.quant.monitor.domain.entity.QuantMonitorReportEntity;
 import net.lab1024.sa.admin.module.business.quant.monitor.domain.entity.QuantStrategyLifecycleEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantDataSourceHealthVO;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -27,6 +28,7 @@ public class QuantMonitorOverviewVO {
     private List<QuantAlertEventEntity> alerts = new ArrayList<>();
     private List<QuantMonitorReportEntity> reports = new ArrayList<>();
     private List<QuantMonitorAuditEntity> audits = new ArrayList<>();
+    private List<QuantDataSourceHealthVO> dataSources = new ArrayList<>();
 
     @Data
     public static class DataHealth {

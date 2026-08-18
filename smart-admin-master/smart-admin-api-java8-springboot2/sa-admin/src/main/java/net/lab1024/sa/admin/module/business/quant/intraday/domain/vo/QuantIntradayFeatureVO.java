@@ -26,6 +26,10 @@ public class QuantIntradayFeatureVO {
     private BigDecimal openingRangeLow;
     private Integer consecutiveAboveVwap;
     private Integer consecutiveBelowVwap;
+    private String benchmarkSymbol;
+    private String benchmarkName;
+    private BigDecimal benchmarkReturnPct;
+    private BigDecimal relativeStrengthPct;
     private boolean bullishTrend;
     private boolean bearishTrend;
     private Integer score;

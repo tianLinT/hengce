@@ -56,6 +56,9 @@ public class QuantPortfolioBacktestPersistenceService {
         run.setStrategyVersionName(result.getStrategyVersionName()); run.setPoolType(form.getPoolType());
         run.setSecurityType(form.getSecurityType()); run.setWatchlistGroupId(form.getWatchlistGroupId());
         run.setPoolDescription(result.getPoolDescription()); run.setSecurityCount(result.getSecurityCount());
+        run.setAdjustType(result.getAdjustType()); run.setCorporateActionCount(result.getCorporateActionCount());
+        run.setCorporateActionCashAmount(result.getCorporateActionCashAmount()); run.setCorporateActionShareDelta(result.getCorporateActionShareDelta());
+        run.setCorporateActionNote(result.getCorporateActionNote());
         run.setBenchmarkCode(result.getBenchmarkCode()); run.setBenchmarkStatus(result.getBenchmarkStatus());
         run.setStartDate(result.getStartDate()); run.setEndDate(result.getEndDate()); run.setInitialCapital(result.getInitialCapital());
         run.setFinalEquity(result.getFinalEquity()); run.setTotalReturnPct(result.getTotalReturnPct());

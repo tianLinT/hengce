@@ -39,6 +39,12 @@
         <span>完整 {{ overview.dataHealth.completeCount }}/{{ overview.dataHealth.qualityTotalCount }}</span>
         <small>最新 {{ overview.dataHealth.latestQuoteDate || '--' }} · 预期 {{ overview.dataHealth.expectedTradeDate || '--' }}</small>
       </a-card>
+      <a-card size="small" class="health-item source-health" :class="sourceStatusClass(primaryDataSource?.status)">
+        <template #title><ApiOutlined />数据源</template>
+        <strong>{{ sourceStatusName(primaryDataSource?.status) }}</strong>
+        <span>{{ primaryDataSource?.sourceName || 'AKShare本地服务' }} · {{ formatLatency(primaryDataSource?.lastLatencyMillis) }}</span>
+        <small>{{ sourceHealthText }}</small>
+      </a-card>
       <a-card size="small" class="health-item">
         <template #title><SyncOutlined />任务</template>
         <strong>{{ taskStatusName(overview.taskHealth.latestTaskStatus) }}</strong>
@@ -145,7 +151,7 @@
   import { computed, onMounted, reactive, ref } from 'vue';
   import { message } from 'ant-design-vue';
   import {
-    CheckCircleOutlined, DatabaseOutlined, DeploymentUnitOutlined, DownOutlined, FileTextOutlined,
+    ApiOutlined, CheckCircleOutlined, DatabaseOutlined, DeploymentUnitOutlined, DownOutlined, FileTextOutlined,
     ReloadOutlined, SettingOutlined, StopOutlined, SyncOutlined, WalletOutlined,
   } from '@ant-design/icons-vue';
   import { quantMonitorApi } from '/@/api/business/quant/quant-monitor-api';
@@ -158,7 +164,7 @@
     accountHealth: { accountPresent: false, totalEquity: 0, dailyReturnPct: 0, maxDrawdownPct: 0, consecutiveLosses: 0, totalPositionPct: 0 },
     drift20: { windowTradingDays: 20, orderCount: 0, filledOrderCount: 0, fillRatePct: 0, completedSellCount: 0, sellWinRatePct: 0, returnPct: 0, maxDrawdownPct: 0 },
     drift60: { windowTradingDays: 60, orderCount: 0, filledOrderCount: 0, fillRatePct: 0, completedSellCount: 0, sellWinRatePct: 0, returnPct: 0, maxDrawdownPct: 0 },
-    strategies: [], alerts: [], reports: [], audits: [], industryConcentrationStatus: '',
+    strategies: [], alerts: [], reports: [], audits: [], dataSources: [], industryConcentrationStatus: '',
   });
   const overview = reactive(emptyOverview());
   const loading = ref(false);
@@ -173,6 +179,13 @@
   const activeStrategyCount = computed(() => overview.strategies.filter((item) => ['PAPER', 'ACTIVE'].includes(item.strategyState)).length);
   const openAlertCount = computed(() => overview.alerts.filter((item) => item.alertStatus !== 'RESOLVED').length);
   const driftRows = computed(() => [overview.drift20, overview.drift60]);
+  const primaryDataSource = computed(() => (overview.dataSources || []).find((item) => item.sourceCode === 'AKSHARE') || (overview.dataSources || [])[0]);
+  const sourceHealthText = computed(() => {
+    const item = primaryDataSource.value || {};
+    if (item.lastError) return `${item.lastOperation || '请求'}失败${item.consecutiveFailures ? ' ' + item.consecutiveFailures + '次' : ''}：${item.lastError}`;
+    if (item.lastSuccessTime) return `最近成功 ${formatTime(item.lastSuccessTime)} · ${item.note || '状态正常'}`;
+    return item.note || '尚未发起数据源健康检查';
+  });
   const stateOptions = ['TESTING', 'PAPER', 'ACTIVE', 'PAUSED', 'RETIRED'].map((value) => ({ label: stateName(value), value }));
 
   const alertColumns = [
@@ -244,6 +257,9 @@
   function stateName(value) { return ({ TESTING: '测试中', PAPER: '模拟验证', ACTIVE: '运行中', PAUSED: '已暂停', RETIRED: '已停用' })[value] || value; }
   function stateColor(value) { return ({ TESTING: 'blue', PAPER: 'cyan', ACTIVE: 'green', PAUSED: 'orange', RETIRED: 'default' })[value] || 'default'; }
   function taskStatusName(value) { return ({ RUNNING: '执行中', SUCCESS: '成功', PARTIAL_SUCCESS: '部分成功', FAILED: '失败' })[value] || '暂无任务'; }
+  function sourceStatusName(value) { return ({ UP: '正常', DOWN: '异常', DISABLED: '未启用', UNKNOWN: '未知' })[value] || '未知'; }
+  function sourceStatusClass(value) { return ({ UP: 'source-up', DOWN: 'source-down', DISABLED: 'source-disabled' })[value] || 'source-unknown'; }
+  function formatLatency(value) { return value == null ? '--ms' : `${Number(value).toFixed(0)}ms`; }
   onMounted(loadOverview);
 </script>
 
@@ -262,13 +278,17 @@
   .gate-band span, .gate-band small { color: #707780; }
   .gate-band strong { margin: 2px 0; font-size: 21px; letter-spacing: 0; }
   .gate-reason { margin-top: 10px; }
-  .health-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
+  .health-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
   .health-item { min-width: 0; border-radius: 6px; }
   .health-item :deep(.ant-card-head-title) { display: flex; align-items: center; gap: 7px; font-size: 14px; }
   .health-item :deep(.ant-card-body) { min-height: 118px; display: flex; flex-direction: column; gap: 5px; }
   .health-item strong { font-size: 20px; letter-spacing: 0; }
   .health-item span { color: #424852; }
   .health-item small { margin-top: auto; color: #707780; line-height: 1.45; overflow-wrap: anywhere; }
+  .source-health { border-top: 3px solid #8c8c8c; }
+  .source-up { border-top-color: #168f63; }
+  .source-down { border-top-color: #cf1322; }
+  .source-disabled { border-top-color: #8c8c8c; }
   .monitor-tabs { padding: 0 16px 16px; border: 1px solid #e4e7eb; background: #fff; }
   .drift-band { margin-bottom: 14px; padding: 14px 16px 16px; border: 1px solid #e4e7eb; background: #fff; }
   .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
@@ -276,6 +296,7 @@
   .section-head span { color: #707780; font-size: 12px; }
   .drawer-footer { position: absolute; right: 0; bottom: 0; width: 100%; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid #e9e9e9; background: #fff; }
   .modal-alert-title { padding: 10px 12px; border-left: 3px solid #d46b08; background: #fff7e6; overflow-wrap: anywhere; }
+  @media (max-width: 1300px) { .health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
   @media (max-width: 1100px) { .health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 720px) {
     .monitor-page { padding: 12px; }

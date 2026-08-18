@@ -5,6 +5,7 @@ import lombok.Data;
 import javax.validation.constraints.DecimalMax;
 import javax.validation.constraints.DecimalMin;
 import javax.validation.constraints.NotNull;
+import javax.validation.constraints.Pattern;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 
@@ -15,6 +16,9 @@ public class BacktestForm {
     private Long securityId;
     private LocalDate startDate;
     private LocalDate endDate;
+
+    @Pattern(regexp = "^(forward|forward_additive|none)$", message = "回测复权方式不正确")
+    private String adjustType = "forward";
 
     @DecimalMin(value = "1000", message = "初始资金不能小于1000")
     private BigDecimal initialCapital = new BigDecimal("100000");
@@ -50,4 +54,8 @@ public class BacktestForm {
     @DecimalMin(value = "0", message = "滑点率不能小于0")
     @DecimalMax(value = "0.02", message = "滑点率不能大于2%")
     private BigDecimal slippageRate = new BigDecimal("0.001");
+
+    @DecimalMin(value = "0.01", message = "最大成交参与率不能小于0.01%")
+    @DecimalMax(value = "100", message = "最大成交参与率不能大于100%")
+    private BigDecimal maxParticipationPct = new BigDecimal("5");
 }

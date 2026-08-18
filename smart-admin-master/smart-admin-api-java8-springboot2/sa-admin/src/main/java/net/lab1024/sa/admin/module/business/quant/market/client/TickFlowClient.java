@@ -111,6 +111,11 @@ public class TickFlowClient {
             quote.setOpenPrice(item.getBigDecimal("open"));
             quote.setHighPrice(item.getBigDecimal("high"));
             quote.setLowPrice(item.getBigDecimal("low"));
+            quote.setBid1Price(item.getBigDecimal("bid1_price"));
+            quote.setBid1Volume(item.getLong("bid1_volume"));
+            quote.setAsk1Price(item.getBigDecimal("ask1_price"));
+            quote.setAsk1Volume(item.getLong("ask1_volume"));
+            quote.setLimitOrderRatio(item.getBigDecimal("limit_order_ratio"));
             quote.setVolume(item.getLong("volume"));
             quote.setAmount(item.getBigDecimal("amount"));
             quote.setSession(item.getString("session"));

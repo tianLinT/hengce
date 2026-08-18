@@ -26,7 +26,7 @@ public class QuantFactorConfigController {
     @PostMapping
     @SaCheckPermission("quant:factor:update")
     public ResponseDTO<QuantFactorConfigEntity> update(@Valid @RequestBody QuantFactorConfigForm form) {
-        return quantFactorConfigService.update(form);
+        return ResponseDTO.userErrorParam("因子参数不允许直接覆盖当前启用配置，请先保存为策略版本，完成滚动验证或人工风险确认后再启用");
     }
 
     @GetMapping("/version/list")

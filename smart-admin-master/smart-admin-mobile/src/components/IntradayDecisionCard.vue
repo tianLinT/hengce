@@ -2,17 +2,18 @@
   <section class="intraday-card">
     <header>
       <div><h3>盘中分时判断</h3><p>5分钟量价确认 · 人工参考</p></div>
-      <a-button size="small" :loading="loading" :disabled="!securityId" @click="load(true)"><ReloadOutlined />{{ result ? '刷新' : '生成' }}</a-button>
+      <a-button size="small" :loading="loading" :disabled="!securityId" @click="load(true)"><ReloadOutlined />{{ buttonText }}</a-button>
     </header>
 
     <div v-if="!result" class="empty-state">点击生成当前标的的盘中时机判断</div>
     <template v-else>
       <div class="action-bar" :class="actionClass">
-        <div><span>当前参考</span><strong>{{ result.actionLabel || '--' }}</strong><small>{{ marketStatusLabel }} · {{ time(result.quoteTime) }}</small></div>
+        <div><span>当前参考</span><strong>{{ result.actionLabel || '--' }}</strong><small>{{ marketStatusLabel }} · 行情 {{ time(result.quoteTime) }}</small><small v-if="result.validUntil" :class="['valid-line', { expired }]">{{ validUntilText }}</small></div>
         <div class="scores"><span><b>{{ result.dailyScore ?? '--' }}</b><small>日线</small></span><span><b>{{ result.intradayScore ?? '--' }}</b><small>盘中</small></span></div>
       </div>
-      <div class="badges"><a-tag v-if="result.shadowMode" color="gold">影子模式</a-tag><a-tag :color="result.stale ? 'red' : 'blue'">{{ result.stale ? '行情过期' : '行情有效' }}</a-tag><a-tag :color="tradabilityColor">{{ tradabilityLabel }}</a-tag></div>
+      <div class="badges"><a-tag v-if="result.shadowMode" color="gold">影子模式</a-tag><a-tag :color="result.stale ? 'red' : 'blue'">{{ result.stale ? '行情过期' : '行情有效' }}</a-tag><a-tag :color="tradabilityColor">{{ tradabilityLabel }}</a-tag><a-tag v-if="result.validUntil" :color="expired ? 'red' : 'green'">{{ expired ? '结果已过期' : `有效 ${remainingText}` }}</a-tag></div>
       <a-alert v-if="result.stale" type="warning" show-icon message="分钟行情已过期，不作为操作参考" />
+      <a-alert v-if="expired" type="warning" show-icon message="盘中判断已超过有效期，请刷新后再参考" />
       <a-alert v-if="result.blockReason" :type="result.rawAction === 'STOP_LOSS' || result.rawAction === 'SELL_EXIT' ? 'error' : 'warning'" show-icon :message="`${result.actionLabel || '当前信号'}，但${result.blockReason}`" />
 
       <div class="metrics">
@@ -41,28 +42,49 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import dayjs from 'dayjs';
 import { ReloadOutlined } from '@ant-design/icons-vue';
 import { quantApi } from '@/api';
 import { price } from '@/utils/format';
 
 const props = defineProps({ securityId: { type: [Number, String], default: undefined } });
-const loading = ref(false); const result = ref(null);
+const loading = ref(false); const result = ref(null); const nowTick = ref(Date.now()); let tickTimer = null;
 const actionClass = computed(() => `action-${String(result.value?.action || '').toLowerCase()}`);
+const expired = computed(() => {
+  if (!result.value?.validUntil) return false;
+  const expireAt = dayjs(result.value.validUntil).valueOf();
+  return Number.isFinite(expireAt) && expireAt <= nowTick.value;
+});
+const remainingText = computed(() => {
+  if (!result.value?.validUntil) return '--';
+  const diff = dayjs(result.value.validUntil).valueOf() - nowTick.value;
+  if (!Number.isFinite(diff) || diff <= 0) return '0秒';
+  const seconds = Math.ceil(diff / 1000);
+  if (seconds < 60) return `${seconds}秒`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return `${minutes}分${rest.toString().padStart(2, '0')}秒`;
+});
+const validUntilText = computed(() => result.value?.validUntil ? `有效至 ${time(result.value.validUntil)} · ${expired.value ? '已过期' : `剩余${remainingText.value}`}` : '');
+const buttonText = computed(() => expired.value ? '重新生成' : result.value ? '刷新' : '生成');
 const marketStatusLabel = computed(() => ({
   PRE_OPEN: '盘前', AUCTION_CANCELABLE: '集合竞价（可撤单）', AUCTION_LOCKED: '集合竞价（不可撤单）', PRE_OPEN_WAIT: '开盘等待',
   TRADING: '交易中', TRADING_AM: '上午交易', LUNCH_BREAK: '午间休市', TRADING_PM: '下午交易', CLOSED: '已收盘', NO_DATA: '无行情',
 }[result.value?.marketStatus] || result.value?.marketStatus || '状态未知'));
 const tradabilityLabel = computed(() => ({
   TRADEABLE: '市场可交易', STALE_QUOTE: '行情过期', AUCTION_ONLY: '竞价阶段', MARKET_CLOSED: '非交易时段',
-  LIMIT_UP_PRICE: '涨停不可买', LIMIT_DOWN_PRICE: '跌停不可卖', LOW_LIQUIDITY: '流动性不足', PRICE_BASIS_MISMATCH: '价格口径异常', UNKNOWN: '成交状态未知',
+  LIMIT_UP_PRICE: '涨停不可买', LIMIT_UP_SEALED: '涨停封单', LIMIT_UP_STRONG_SEAL: '强封涨停',
+  LIMIT_DOWN_PRICE: '跌停不可卖', LIMIT_DOWN_SEALED: '跌停封单', LIMIT_DOWN_STRONG_SEAL: '强封跌停',
+  LOW_LIQUIDITY: '流动性不足', PRICE_BASIS_MISMATCH: '价格口径异常', UNKNOWN: '成交状态未知',
 }[result.value?.tradability] || result.value?.tradability || '成交状态未知'));
-const tradabilityColor = computed(() => result.value?.executable ? 'green' : ['LIMIT_DOWN_PRICE', 'PRICE_BASIS_MISMATCH', 'STALE_QUOTE'].includes(result.value?.tradability) ? 'red' : 'orange');
+const tradabilityColor = computed(() => result.value?.executable ? 'green' : ['LIMIT_DOWN_PRICE', 'LIMIT_DOWN_SEALED', 'LIMIT_DOWN_STRONG_SEAL', 'PRICE_BASIS_MISMATCH', 'STALE_QUOTE'].includes(result.value?.tradability) ? 'red' : 'orange');
 const riskItems = computed(() => {
   const list = [...(result.value?.risks || []), ...(result.value?.warnings || [])];
   return list.length ? [...new Set(list)] : ['盘中结论会随行情变化，请在有效期内人工复核。'];
 });
+onMounted(() => { tickTimer = window.setInterval(() => { nowTick.value = Date.now(); }, 1000); });
+onBeforeUnmount(() => { if (tickTimer) window.clearInterval(tickTimer); });
 watch(() => props.securityId, () => { result.value = null; });
 async function load(forceRefresh) { if (!props.securityId || loading.value) return; loading.value = true; try { result.value = (await quantApi.intradayDecision(props.securityId, forceRefresh)).data; } finally { loading.value = false; } }
 function time(value) { return value ? dayjs(value).format('HH:mm:ss') : '--'; }
@@ -76,7 +98,7 @@ function quantity(value) { return value === undefined || value === null ? '--' :
 .intraday-card h3,.intraday-card h4,.intraday-card p { margin: 0; }.intraday-card h3 { font-size: 15px; }.intraday-card header p { margin-top: 2px; color: #89919a; font-size: 10px; }
 .empty-state { padding: 28px 14px; color: #8c8c8c; text-align: center; }
 .action-bar { min-height: 96px; padding: 14px; border-left: 4px solid #8c8c8c; background: #f7f8fa; display: flex; align-items: center; justify-content: space-between; gap: 14px; }
-.action-bar > div:first-child,.scores span { display: flex; flex-direction: column; }.action-bar span,.action-bar small { color: #737b84; font-size: 10px; }.action-bar > div:first-child strong { margin: 3px 0; font-size: 23px; }
+.action-bar > div:first-child,.scores span { display: flex; flex-direction: column; }.action-bar span,.action-bar small { color: #737b84; font-size: 10px; }.action-bar > div:first-child strong { margin: 3px 0; font-size: 23px; }.action-bar .valid-line { margin-top: 2px; color: #07885a; }.action-bar .valid-line.expired { color: #b42330; }
 .action-buy_probe,.action-add_position { border-color: #b42330; background: #fff4f4; }.action-reduce_position,.action-wait_pullback { border-color: #d48806; background: #fffbe6; }.action-sell_exit,.action-stop_loss { border-color: #07885a; background: #f1faf6; }
 .scores { display: flex; gap: 15px; }.scores span { align-items: center; }.scores b { font-size: 24px; line-height: 1; }
 .badges { padding: 9px 12px 0; }.intraday-card :deep(.ant-alert) { margin: 9px 12px 0; }

@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS `t_quant_monitor_policy` (
   `max_stale_trading_days` int NOT NULL DEFAULT 1,
   `min_complete_ratio_pct` decimal(8,2) NOT NULL DEFAULT 90.00,
   `task_failure_threshold` int NOT NULL DEFAULT 3,
+  `max_daily_buy_amount_pct` decimal(8,2) NOT NULL DEFAULT 20.00 COMMENT '单日新增买入金额上限，占账户权益百分比',
   `max_daily_loss_pct` decimal(8,2) NOT NULL DEFAULT 3.00,
   `max_drawdown_pct` decimal(8,2) NOT NULL DEFAULT 15.00,
   `max_consecutive_losses` int NOT NULL DEFAULT 5,
@@ -99,3 +100,22 @@ UPDATE `t_menu` SET `api_perms`='quant:monitor:strategy', `web_perms`='quant:mon
 
 INSERT IGNORE INTO `t_role_menu` (`role_id`,`menu_id`,`update_time`,`create_time`) VALUES
 (1,3008,NOW(),NOW()),(1,3030,NOW(),NOW()),(1,3031,NOW(),NOW()),(1,3032,NOW(),NOW());
+
+DROP PROCEDURE IF EXISTS `sp_quant_monitor_policy_buy_limit_upgrade`;
+DELIMITER $$
+CREATE PROCEDURE `sp_quant_monitor_policy_buy_limit_upgrade`()
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 't_quant_monitor_policy'
+      AND COLUMN_NAME = 'max_daily_buy_amount_pct'
+  ) THEN
+    ALTER TABLE `t_quant_monitor_policy`
+      ADD COLUMN `max_daily_buy_amount_pct` decimal(8,2) NOT NULL DEFAULT 20.00
+      COMMENT '单日新增买入金额上限，占账户权益百分比' AFTER `task_failure_threshold`;
+  END IF;
+END$$
+DELIMITER ;
+
+CALL `sp_quant_monitor_policy_buy_limit_upgrade`();
+DROP PROCEDURE IF EXISTS `sp_quant_monitor_policy_buy_limit_upgrade`;

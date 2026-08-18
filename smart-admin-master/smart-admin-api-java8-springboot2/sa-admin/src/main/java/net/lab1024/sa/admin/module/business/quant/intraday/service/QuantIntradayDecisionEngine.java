@@ -33,8 +33,12 @@ public class QuantIntradayDecisionEngine {
         if (input.isHeld() && "REDUCE".equals(input.getDailyAction())) {
             return action(result, "REDUCE_POSITION", "参考减仓", "日线评分已进入减仓区间");
         }
+        if (!QuantMarketSession.isContinuousTrading(input.getMarketStatus())) {
+            return action(result, input.isHeld() ? "HOLD" : "WATCH", input.isHeld() ? "持有观察" : "开盘预判",
+                    nonContinuousReason(input));
+        }
         if (feature == null || !feature.isSufficient()) {
-            return action(result, "NO_DATA", "数据不足", "有效完成分钟K不足，暂不形成新的模型信号");
+            return action(result, "NO_DATA", "数据不足", "连续竞价时段有效完成分钟K不足，暂不形成新的模型信号");
         }
         int score = feature.getScore() == null ? 0 : feature.getScore();
         if (input.isHeld() && score <= value(input.getConfig().getSellScore(), 35)) {
@@ -43,10 +47,7 @@ public class QuantIntradayDecisionEngine {
         if (input.isHeld() && (score <= value(input.getConfig().getReduceScore(), 48) || feature.isBearishTrend())) {
             return action(result, "REDUCE_POSITION", "参考减仓", "盘中量价或短周期趋势转弱");
         }
-        if (!QuantMarketSession.isContinuousTrading(input.getMarketStatus())) {
-            return action(result, input.isHeld() ? "HOLD" : "WATCH", input.isHeld() ? "持有观察" : "观察",
-                    "当前不是连续交易时段，不形成新的盘中操作参考");
-        }
+
         if (!input.isBuyAllowed()) {
             return action(result, input.isHeld() ? "HOLD" : "BLOCKED", input.isHeld() ? "持有观察" : "禁止新增买入",
                     "统一买入门禁、策略或账户状态不允许新增仓位");
@@ -85,6 +86,17 @@ public class QuantIntradayDecisionEngine {
         result.setActionLabel(label);
         result.getReasons().add(reason);
         return result;
+    }
+
+    private String nonContinuousReason(Input input) {
+        String status = input.getMarketStatus();
+        if (QuantMarketSession.isAuctionOrPreOpen(status)) {
+            String daily = input.getDailyAction() == null ? "日线方向待确认" : "日线方向" + input.getDailyAction();
+            return "当前处于集合竞价/开盘静默阶段，系统冻结分钟信号，仅基于" + daily + "、昨收和今开做预判；9:30后等待完成分钟K再确认。";
+        }
+        if ("LUNCH_BREAK".equals(status)) return "当前处于午间休市，行情通常冻结，不形成新的盘中操作参考；13:00后等待新分钟K确认。";
+        if ("CLOSED".equals(status)) return "当前已收盘或非交易日，盘中判断只用于复盘，正式信号以收盘日K重新确认。";
+        return "当前不是连续交易时段，不形成新的盘中操作参考。";
     }
 
     private int value(Integer value, int fallback) { return value == null ? fallback : value; }

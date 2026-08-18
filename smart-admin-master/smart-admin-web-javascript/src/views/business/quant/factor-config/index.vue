@@ -4,11 +4,10 @@
       <div class="page-title"><h1>策略配置</h1><p>统一配置量价、基本面、买卖阈值和风险控制规则</p></div>
       <a-space class="header-actions" wrap>
         <a-button @click="restoreDefaults"><ReloadOutlined />恢复默认值</a-button>
-        <a-button @click="versionVisible = true"><CopyOutlined />保存为版本</a-button>
-        <a-button type="primary" :loading="saving" @click="save"><SaveOutlined />保存配置</a-button>
+        <a-button type="primary" @click="openVersionDialog"><SaveOutlined />保存为新版本</a-button>
       </a-space>
     </header>
-    <a-alert type="info" show-icon message="保存后用于候选池、个股决策和历史回测；信号中心原有均线策略仍按各自策略规则执行。" />
+    <a-alert type="info" show-icon message="参数调整不会直接覆盖当前启用配置；请先保存为新策略版本，完成滚动验证或人工风险确认后再启用，保证每次调参都可追溯。" />
 
     <section class="status-strip">
       <div class="status-item">
@@ -22,8 +21,8 @@
       </div>
       <div class="status-item">
         <span>当前策略版本</span>
-        <strong>{{ activeVersion?.versionName || '当前配置' }}</strong>
-        <small>{{ activeVersion?.remark || '未关联已保存版本' }}</small>
+        <strong>{{ activeVersion?.versionName || '当前启用配置' }}</strong>
+        <small>{{ activeVersion?.remark || '未关联已保存版本；建议保存版本并验证后启用' }}</small>
       </div>
     </section>
 
@@ -115,10 +114,68 @@
         </template>
       </a-table>
     </section>
-    <a-modal v-model:open="versionVisible" title="保存为新策略版本" :confirm-loading="versionSaving" @ok="saveVersion">
+
+    <div class="section-heading layer-heading">
+      <div><h2>因子分层收益验证</h2><span>用历史T日评分验证高分组是否跑赢低分组</span></div>
+    </div>
+    <section class="layer-panel">
+      <div class="layer-form">
+        <a-select v-model:value="layerForm.securityType" class="layer-control" placeholder="标的类型">
+          <a-select-option value="STOCK">股票</a-select-option>
+          <a-select-option value="ETF">ETF</a-select-option>
+          <a-select-option value="ALL">全部</a-select-option>
+        </a-select>
+        <a-range-picker v-model:value="layerDateRange" class="layer-date" />
+        <a-input-number v-model:value="layerForm.sampleLimit" class="layer-control" :min="20" :max="1000" addon-before="样本" />
+        <a-input-number v-model:value="layerForm.holdingDays" class="layer-control" :min="1" :max="60" addon-before="持有" addon-after="日" />
+        <a-input-number v-model:value="layerForm.layerCount" class="layer-control" :min="3" :max="10" addon-before="分层" />
+        <a-button type="primary" :loading="layerLoading" @click="runLayerValidation">开始验证</a-button>
+      </div>
+      <a-alert
+        v-if="layerResult"
+        class="layer-alert"
+        show-icon
+        :type="layerResult.conclusion && layerResult.conclusion.includes('跑赢') ? 'success' : 'warning'"
+        :message="layerResult.conclusion"
+        :description="layerResult.note"
+      />
+      <div v-if="layerResult" class="layer-meta">
+        <span>策略：{{ layerResult.strategyVersionName || '当前启用配置' }}</span>
+        <span>样本标的：{{ layerResult.sampleSecurityCount }}</span>
+        <span>观察样本：{{ layerResult.totalObservationCount }}</span>
+        <span>收益周期：T+{{ layerResult.holdingDays }}交易日</span>
+      </div>
+      <div v-if="layerResult" class="factor-layer-list">
+        <article v-for="item in layerResult.factors" :key="item.factorCode" class="factor-layer-card">
+          <header>
+            <div><strong>{{ item.factorName }}</strong><small>{{ item.factorCode }} · {{ item.observationCount }}条</small></div>
+            <a-tag :color="Number(item.spreadPct || 0) > 0 ? 'green' : 'orange'">高低差 {{ item.spreadPct ?? '--' }}%</a-tag>
+          </header>
+          <p>{{ item.conclusion }}</p>
+          <div class="layer-buckets">
+            <div v-for="bucket in item.layers" :key="bucket.layerNo" class="layer-bucket">
+              <span>{{ bucket.layerName }}</span>
+              <strong>{{ bucket.avgForwardReturnPct ?? '--' }}%</strong>
+              <small>均分 {{ bucket.avgScore ?? '--' }} · {{ bucket.sampleCount }}条</small>
+            </div>
+          </div>
+        </article>
+      </div>
+      <div v-if="layerResult?.correlations?.length" class="correlation-block">
+        <h3>因子相关性</h3>
+        <p>相关性越高，说明两个因子越可能在重复表达同一种市场特征；高度相关时应谨慎同时加大权重。</p>
+        <div class="correlation-list">
+          <div v-for="item in layerResult.correlations" :key="`${item.factorA}-${item.factorB}`" class="correlation-item">
+            <span>{{ item.factorAName }} / {{ item.factorBName }}</span>
+            <strong>{{ item.coefficient }}</strong>
+            <small>{{ item.conclusion }} · {{ item.observationCount }}条</small>
+          </div>
+        </div>
+      </div>    </section>
+    <a-modal v-model:open="versionVisible" title="保存为新策略版本" :confirm-loading="versionSaving" ok-text="保存版本" cancel-text="取消" @ok="saveVersion">
       <a-form :label-col="{ span: 5 }">
         <a-form-item label="版本名称" required><a-input v-model:value="versionForm.versionName" maxlength="50" placeholder="例如：趋势增强V1" /></a-form-item>
-        <a-form-item label="备注"><a-textarea v-model:value="versionForm.remark" :rows="3" maxlength="255" placeholder="记录本次调整目的和适用范围" /></a-form-item>
+        <a-form-item label="变更原因" required><a-textarea v-model:value="versionForm.remark" :rows="3" maxlength="255" placeholder="必填：说明本次调参目标、适用范围和后续验证方式，例如：降低追涨权重，准备做组合滚动验证" /></a-form-item>
       </a-form>
     </a-modal>
   </div>
@@ -127,15 +184,19 @@
 <script setup>
   import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue';
   import { Modal, message } from 'ant-design-vue';
-  import { LineChartOutlined, ThunderboltOutlined, BarChartOutlined, SafetyOutlined, FundOutlined, AuditOutlined, CopyOutlined, ReloadOutlined, SaveOutlined, QuestionCircleOutlined, SearchOutlined } from '@ant-design/icons-vue';
+  import dayjs from 'dayjs';
+  import { LineChartOutlined, ThunderboltOutlined, BarChartOutlined, SafetyOutlined, FundOutlined, AuditOutlined, ReloadOutlined, SaveOutlined, QuestionCircleOutlined, SearchOutlined } from '@ant-design/icons-vue';
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
 
-  const saving = ref(false);
   const versionVisible = ref(false);
   const versionSaving = ref(false);
   const versionForm = reactive({ versionName: '', remark: '' });
   const versions = ref([]);
   const versionKeyword = ref('');
+  const layerLoading = ref(false);
+  const layerResult = ref(null);
+  const layerDateRange = ref([dayjs().subtract(6, 'month'), dayjs().subtract(7, 'day')]);
+  const layerForm = reactive({ securityType: 'STOCK', sampleLimit: 200, holdingDays: 5, layerCount: 5, adjustType: 'forward' });
   const versionPage = ref(1);
   const versionPageSize = ref(5);
   const pageMounted = ref(false);
@@ -195,7 +256,7 @@
 
   function restoreDefaults() {
     Object.assign(form, defaults);
-    message.info('已恢复默认值，请点击保存配置生效');
+    message.info('已恢复默认值；需要保存为新版本并启用后才会生效');
   }
 
   async function load() { Object.assign(form, (await quantDecisionApi.getFactorConfig()).data); await loadVersions(); }
@@ -208,19 +269,53 @@
     versionPage.value = pagination.current || 1;
     versionPageSize.value = pagination.pageSize || 5;
   }
-  async function save() {
-    if (total.value !== 100) return message.warning('六项因子权重总和必须为100');
-    if (!(Number(form.buyScore) > Number(form.holdScore) && Number(form.holdScore) > Number(form.sellScore))) return message.warning('买入分数必须大于持有分数，持有分数必须大于清仓分数');
-    saving.value = true;
-    try { Object.assign(form, (await quantDecisionApi.saveFactorConfig(form)).data); message.success('因子配置已保存'); }
-    finally { saving.value = false; }
+  function buildDefaultVersionName() {
+    const now = new Date();
+    const pad = (value) => String(value).padStart(2, '0');
+    return `策略版本-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+  }
+  function validateConfigBeforeVersion() {
+    if (total.value !== 100) {
+      message.warning('六项因子权重总和必须为100');
+      return false;
+    }
+    if (!(Number(form.buyScore) > Number(form.holdScore) && Number(form.holdScore) > Number(form.sellScore))) {
+      message.warning('买入分数必须大于持有分数，持有分数必须大于清仓分数');
+      return false;
+    }
+    return true;
+  }
+  function openVersionDialog() {
+    if (!validateConfigBeforeVersion()) return;
+    if (!versionForm.versionName.trim()) versionForm.versionName = buildDefaultVersionName();
+    versionVisible.value = true;
   }
   function loadVersion(record) { Object.assign(form, record); message.info(`已载入“${record.versionName}”参数，尚未修改当前启用配置`); }
   async function saveVersion() {
+    if (!validateConfigBeforeVersion()) return;
     if (!versionForm.versionName.trim()) return message.warning('请填写版本名称');
+    if (!versionForm.remark.trim()) return message.warning('请填写本次参数调整原因');
     versionSaving.value = true;
     try { await quantDecisionApi.saveStrategyVersion({ ...form, ...versionForm }); message.success('策略版本已保存'); versionVisible.value = false; Object.assign(versionForm, { versionName: '', remark: '' }); await loadVersions(); }
     finally { versionSaving.value = false; }
+  }
+  async function runLayerValidation() {
+    if (!validateConfigBeforeVersion()) return;
+    layerLoading.value = true;
+    try {
+      const [startDate, endDate] = layerDateRange.value || [];
+      const strategyVersionId = form.versionId || activeVersion.value?.versionId || null;
+      const response = await quantDecisionApi.validateFactorLayer({
+        ...layerForm,
+        strategyVersionId,
+        startDate: startDate ? startDate.format('YYYY-MM-DD') : undefined,
+        endDate: endDate ? endDate.format('YYYY-MM-DD') : undefined,
+      });
+      layerResult.value = response.data;
+      message.success('因子分层验证完成');
+    } finally {
+      layerLoading.value = false;
+    }
   }
   async function activateVersion(record) {
     if (!record.activationAllowed) return message.warning(record.activationBlockReason || '该版本尚未通过滚动验证');
@@ -307,7 +402,29 @@
   .rule-step.hold strong { color: #168f63; }
   .rule-step.reduce strong { color: #d46b08; }
   .rule-step.sell strong { color: #722ed1; }
-  .version-panel { width: 100%; margin: 0 auto; border: 1px solid #e4e8ed; border-radius: 6px; background: #fff; overflow: hidden; }
+  .layer-panel { width: 100%; margin: 0 auto; padding: 16px; border: 1px solid #e4e8ed; border-radius: 6px; background: #fff; }
+  .layer-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .layer-control { width: 150px; }
+  .layer-date { width: 260px; }
+  .layer-alert { margin-top: 14px; }
+  .layer-meta { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px 18px; color: #68717d; font-size: 12px; }
+  .factor-layer-list { margin-top: 14px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .factor-layer-card { min-width: 0; padding: 14px; border: 1px solid #edf0f3; border-radius: 6px; background: #fafbfc; }
+  .factor-layer-card header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .factor-layer-card strong { display: block; font-size: 15px; }
+  .factor-layer-card small { color: #87909b; }
+  .factor-layer-card p { margin: 8px 0 10px; color: #59636f; font-size: 12px; }
+  .layer-buckets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+  .layer-bucket { min-width: 0; padding: 8px; border-radius: 5px; background: #fff; border: 1px solid #edf0f3; display: flex; flex-direction: column; gap: 2px; }
+  .layer-bucket span { color: #7a8089; font-size: 12px; }
+  .layer-bucket strong { font-size: 14px; }  .correlation-block { margin-top: 16px; padding-top: 14px; border-top: 1px solid #edf0f3; }
+  .correlation-block h3 { margin: 0; font-size: 15px; }
+  .correlation-block p { margin: 6px 0 10px; color: #68717d; font-size: 12px; }
+  .correlation-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .correlation-item { min-width: 0; padding: 10px; border: 1px solid #edf0f3; border-radius: 6px; background: #fff; display: grid; gap: 3px; }
+  .correlation-item span { color: #30343a; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .correlation-item strong { color: #b42330; font-size: 16px; }
+  .correlation-item small { color: #87909b; }  .version-panel { width: 100%; margin: 0 auto; border: 1px solid #e4e8ed; border-radius: 6px; background: #fff; overflow: hidden; }
   .version-title-row { min-width: 0; display: flex; align-items: center; gap: 8px; }
   .version-title-row strong { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .version-title-row :deep(.ant-tag) { flex-shrink: 0; }
@@ -338,6 +455,11 @@
     .strategy-grid { padding: 16px 12px 2px; }
     .strategy-grid :deep(.ant-form-item) { grid-template-columns: 1fr; gap: 7px; }
     .rule-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .layer-form { display: grid; grid-template-columns: 1fr; }
+    .layer-control, .layer-date { width: 100%; }
+    .factor-layer-list { grid-template-columns: 1fr; }
+    .layer-buckets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .correlation-list { grid-template-columns: 1fr; }
     .rule-step:nth-child(2) { border-right: 0; }
     .rule-step:nth-child(-n+2) { border-bottom: 1px solid #edf0f3; }
   }

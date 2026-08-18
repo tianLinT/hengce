@@ -55,6 +55,26 @@ public class QuantPortfolioBacktestRunEntity {
     /**
      * 业绩比较基准代码。
      */
+    /**
+     * 回测价格复权口径：forward/forward_additive/none。
+     */
+    private String adjustType;
+    /**
+     * 回测区间触发的企业行为事件数。
+     */
+    private Integer corporateActionCount;
+    /**
+     * 企业行为带来的现金变化，例如现金分红和配股支出。
+     */
+    private BigDecimal corporateActionCashAmount;
+    /**
+     * 企业行为带来的股数变化，例如送股、转增和拆并股。
+     */
+    private BigDecimal corporateActionShareDelta;
+    /**
+     * 企业行为处理摘要。
+     */
+    private String corporateActionNote;
     private String benchmarkCode;
     /**
      * 基准数据的可用或降级状态。

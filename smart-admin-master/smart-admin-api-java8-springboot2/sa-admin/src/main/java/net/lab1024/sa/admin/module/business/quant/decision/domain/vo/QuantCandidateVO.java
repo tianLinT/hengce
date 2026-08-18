@@ -37,6 +37,10 @@ public class QuantCandidateVO {
     private Integer fundamentalScore;
     private String candidateLevel;
     private String riskLevel;
+    /** 是否通过统一买入门禁；false 表示仅可观察，不可作为新增买入建议。 */
+    private Boolean buyAllowed;
+    /** 统一买入门禁或账户约束拒绝原因。 */
+    private String buyBlockReason;
     private BigDecimal entryLow;
     private BigDecimal entryHigh;
     private BigDecimal stopLoss;

@@ -26,13 +26,13 @@
       </a-collapse>
     </PageSection>
 
-    <PageSection title="当前因子权重" description="总权重应为100">
+    <PageSection title="当前因子权重" description="修改后需保存为新版本，并经过验证/人工确认后启用">
       <div class="factor-editor"><div v-for="item in factors" :key="item.key"><label><span>{{ item.name }}</span><b>{{ form[item.key] || 0 }}</b></label><a-slider v-model:value="form[item.key]" :min="0" :max="100" /></div></div>
     </PageSection>
     <PageSection title="决策阈值" description="买入分 > 持有分 > 卖出分">
       <div class="candidate-form"><a-input-number v-model:value="form.buyScore" addon-before="买入"/><a-input-number v-model:value="form.holdScore" addon-before="持有"/><a-input-number v-model:value="form.sellScore" addon-before="卖出"/><a-input-number v-model:value="form.reducePositionPct" addon-before="减仓" addon-after="%"/></div>
     </PageSection>
-    <div class="sticky-action"><a-button @click="load">重置</a-button><a-button type="primary" :loading="saving" @click="save">保存当前配置</a-button></div>
+    <PageSection title="保存为策略版本" description="不会直接覆盖当前启用配置"><div class="version-form"><a-input v-model:value="versionForm.versionName" placeholder="版本名称，例如：趋势增强V1" /><a-textarea v-model:value="versionForm.remark" :rows="3" maxlength="255" placeholder="必填：说明本次调参目标、适用范围和后续验证方式" /></div></PageSection><div class="sticky-action"><a-button @click="load">重置</a-button><a-button type="primary" :loading="saving" @click="save">保存为新版本</a-button></div>
   </div>
 </template>
 
@@ -45,6 +45,7 @@ import { quantApi } from '@/api';
 const versions = ref([]);
 const saving = ref(false);
 const form = reactive({});
+const versionForm = reactive({ versionName: '', remark: '' });
 const intradayConfig = ref(null);
 const factors = [{ key: 'trendWeight', name: '趋势' }, { key: 'momentumWeight', name: '动量' }, { key: 'volumeWeight', name: '量价' }, { key: 'riskWeight', name: '波动风险' }, { key: 'stabilityWeight', name: '稳定性' }, { key: 'fundamentalWeight', name: '基本面' }];
 const intradayTermGroups = [
@@ -80,13 +81,24 @@ async function load() {
   if (factorResult.status === 'fulfilled') Object.assign(form, factorResult.value.data || {});
   if (intradayResult.status === 'fulfilled') intradayConfig.value = intradayResult.value.data || null;
 }
+function buildDefaultVersionName() {
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, '0');
+  return `策略版本-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+}
 async function save() {
   const sum = factors.reduce((total, item) => total + Number(form[item.key] || 0), 0);
   if (sum !== 100) return message.warning(`当前权重合计${sum}，必须等于100`);
-  if (!(form.buyScore > form.holdScore && form.holdScore > form.sellScore)) return message.warning('买入分必须大于持有分，持有分必须大于卖出分');
+  if (!(Number(form.buyScore) > Number(form.holdScore) && Number(form.holdScore) > Number(form.sellScore))) return message.warning('买入分必须大于持有分，持有分必须大于卖出分');
+  if (!versionForm.versionName.trim()) versionForm.versionName = buildDefaultVersionName();
+  if (!versionForm.remark.trim()) return message.warning('请填写本次参数调整原因');
   saving.value = true;
-  try { await quantApi.saveFactorConfig(form); message.success('因子配置已保存'); await load(); }
-  finally { saving.value = false; }
+  try {
+    await quantApi.saveStrategyVersion({ ...form, ...versionForm });
+    message.success('策略版本已保存，请完成滚动验证或人工确认后再启用');
+    Object.assign(versionForm, { versionName: '', remark: '' });
+    await load();
+  } finally { saving.value = false; }
 }
 onMounted(load);
 </script>
@@ -98,6 +110,7 @@ onMounted(load);
 .factor-editor .ant-slider { margin: 10px 4px 3px; }
 .candidate-form { padding: 14px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .candidate-form > * { width: 100%; }
+.version-form { padding: 14px; display: grid; gap: 10px; }
 .intraday-summary { padding: 12px 14px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; border-bottom: 1px solid #edf0f2; }
 .intraday-summary > div { min-height: 52px; padding: 9px 11px; border: 1px solid #e2e5e9; border-radius: 6px; display: flex; flex-direction: column; }
 .intraday-summary span { color: #858d96; font-size: 11px; }

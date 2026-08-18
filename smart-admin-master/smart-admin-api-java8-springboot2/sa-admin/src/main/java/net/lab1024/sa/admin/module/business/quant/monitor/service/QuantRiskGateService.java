@@ -83,6 +83,7 @@ public class QuantRiskGateService {
         policy.setMaxStaleTradingDays(1);
         policy.setMinCompleteRatioPct(new BigDecimal("90"));
         policy.setTaskFailureThreshold(3);
+        policy.setMaxDailyBuyAmountPct(new BigDecimal("20"));
         policy.setMaxDailyLossPct(new BigDecimal("3"));
         policy.setMaxDrawdownPct(new BigDecimal("15"));
         policy.setMaxConsecutiveLosses(5);
@@ -179,6 +180,64 @@ public class QuantRiskGateService {
         return snapshot;
     }
 
+    public QuantRiskGateResult evaluateBuyRequest(BuyRequest request) {
+        if (request == null || request.getEmployeeId() == null) throw new BusinessException("买入风控请求缺少用户ID");
+        EvaluationSnapshot snapshot = evaluate(request.getEmployeeId(), request.getStrategyScope(), request.getStrategyRefId(), request.isSyncAlerts());
+        QuantRiskGateResult result = snapshot.getResult();
+        QuantMonitorPolicyEntity policy = snapshot.getPolicy();
+        if (policy == null || !Boolean.TRUE.equals(policy.getEnabledFlag())) return result;
+
+        BigDecimal plannedBuyAmount = value(request.getPlannedBuyAmount());
+        if (plannedBuyAmount.signum() <= 0) return result;
+        BigDecimal totalEquity = positive(request.getTotalEquity(), positive(snapshot.getTotalEquity(), BigDecimal.ZERO));
+        if (totalEquity.signum() <= 0) return result;
+        BigDecimal availableCash = request.getAvailableCash() == null ? null : value(request.getAvailableCash());
+        if (availableCash != null && plannedBuyAmount.compareTo(availableCash) > 0) {
+            result.block("CASH_NOT_ENOUGH", "ACCOUNT", "WARNING", "计划买入" + money(plannedBuyAmount) + "元，可用现金仅" + money(availableCash) + "元");
+        }
+        BigDecimal maxTotalPct = positive(request.getMaxTotalPositionPct(), new BigDecimal("100"));
+        BigDecimal maxSinglePct = positive(request.getMaxSinglePositionPct(), new BigDecimal("100"));
+        BigDecimal totalAfter = value(request.getCurrentTotalPositionAmount()).add(plannedBuyAmount);
+        BigDecimal singleAfter = value(request.getCurrentSecurityPositionAmount()).add(plannedBuyAmount);
+        BigDecimal maxTotalAmount = totalEquity.multiply(maxTotalPct).divide(new BigDecimal("100"), 2, RoundingMode.HALF_UP);
+        BigDecimal maxSingleAmount = totalEquity.multiply(maxSinglePct).divide(new BigDecimal("100"), 2, RoundingMode.HALF_UP);
+        if (totalAfter.compareTo(maxTotalAmount) > 0) {
+            result.block("TOTAL_POSITION_LIMIT", "ACCOUNT", "CRITICAL", "买入后总仓位约" + percent(totalAfter, totalEquity)
+                    + "% ，超过总仓位上限" + maxTotalPct.stripTrailingZeros().toPlainString() + "%");
+        }
+        if (singleAfter.compareTo(maxSingleAmount) > 0) {
+            result.block("SINGLE_POSITION_LIMIT", "ACCOUNT", "CRITICAL", "买入后单只仓位约" + percent(singleAfter, totalEquity)
+                    + "% ，超过单只上限" + maxSinglePct.stripTrailingZeros().toPlainString() + "%");
+        }
+        BigDecimal maxDailyBuyPct = positive(policy.getMaxDailyBuyAmountPct(), new BigDecimal("20"));
+        BigDecimal todayAfter = value(request.getTodayBuyAmount()).add(plannedBuyAmount);
+        BigDecimal maxDailyBuyAmount = totalEquity.multiply(maxDailyBuyPct).divide(new BigDecimal("100"), 2, RoundingMode.HALF_UP);
+        if (todayAfter.compareTo(maxDailyBuyAmount) > 0) {
+            result.block("DAILY_BUY_LIMIT", "ACCOUNT", "WARNING", "当日累计新增买入约" + money(todayAfter)
+                    + "元，超过单日买入额度" + maxDailyBuyPct.stripTrailingZeros().toPlainString() + "%");
+        }
+        BigDecimal plannedRiskAmount = value(request.getPlannedRiskAmount());
+        BigDecimal riskBudgetPct = positive(request.getRiskBudgetPct(), BigDecimal.ONE);
+        BigDecimal riskBudgetAmount = totalEquity.multiply(riskBudgetPct).divide(new BigDecimal("100"), 2, RoundingMode.HALF_UP);
+        if (plannedRiskAmount.signum() > 0 && plannedRiskAmount.compareTo(riskBudgetAmount) > 0) {
+            result.block("RISK_BUDGET_LIMIT", "ACCOUNT", "WARNING", "入场到止损的计划风险约" + money(plannedRiskAmount)
+                    + "元，超过单笔风险预算" + riskBudgetPct.stripTrailingZeros().toPlainString() + "%");
+        }
+        return result;
+    }
+
+    private BigDecimal positive(BigDecimal value, BigDecimal fallback) {
+        return value == null || value.signum() <= 0 ? fallback : value;
+    }
+
+    private String money(BigDecimal value) {
+        return value(value).setScale(2, RoundingMode.HALF_UP).toPlainString();
+    }
+
+    private String percent(BigDecimal numerator, BigDecimal denominator) {
+        if (denominator == null || denominator.signum() == 0) return "0";
+        return numerator.multiply(new BigDecimal("100")).divide(denominator, 2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();
+    }
     private void fillAccountSnapshot(EvaluationSnapshot snapshot, QuantPaperAccountEntity account) {
         snapshot.setAccountPresent(true);
         snapshot.setAccountId(account.getAccountId());
@@ -351,6 +410,24 @@ public class QuantRiskGateService {
 
     private BigDecimal value(BigDecimal value) {
         return value == null ? BigDecimal.ZERO : value;
+    }
+
+    @Data
+    public static class BuyRequest {
+        private Long employeeId;
+        private String strategyScope;
+        private Long strategyRefId;
+        private BigDecimal plannedBuyAmount = BigDecimal.ZERO;
+        private BigDecimal plannedRiskAmount = BigDecimal.ZERO;
+        private BigDecimal currentTotalPositionAmount = BigDecimal.ZERO;
+        private BigDecimal currentSecurityPositionAmount = BigDecimal.ZERO;
+        private BigDecimal totalEquity;
+        private BigDecimal availableCash;
+        private BigDecimal maxTotalPositionPct;
+        private BigDecimal maxSinglePositionPct;
+        private BigDecimal riskBudgetPct;
+        private BigDecimal todayBuyAmount = BigDecimal.ZERO;
+        private boolean syncAlerts = true;
     }
 
     @Data

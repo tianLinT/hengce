@@ -28,4 +28,7 @@ public class AkshareMarketDataConfig {
 
     /** Java端单标的快照缓存秒数。 */
     private int cacheSeconds = 5;
+
+    /** 运行监控页主动探活缓存秒数，避免频繁打到Python服务。 */
+    private int healthProbeCacheSeconds = 30;
 }

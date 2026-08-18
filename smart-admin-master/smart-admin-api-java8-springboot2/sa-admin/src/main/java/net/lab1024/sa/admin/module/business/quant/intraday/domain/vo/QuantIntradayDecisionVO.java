@@ -45,6 +45,7 @@ public class QuantIntradayDecisionVO {
     private String tradability;
     private boolean executable;
     private String blockReason;
+    private BigDecimal limitOrderRatio;
     private String triggerSource;
     private String previousAction;
     private String transitionReason;

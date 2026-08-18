@@ -54,11 +54,24 @@ public class QuantDataQualityService {
                 .orderByAsc(QuantSecurityEntity::getSecurityId));
         List<java.time.LocalDate> calendar = tradeCalendarDao.selectTradingDates();
         int complete = 0;
+        int missingLatest = 0;
+        int middleGap = 0;
+        int insufficient = 0;
+        int anomaly = 0;
+        int noCalendar = 0;
         for (QuantSecurityEntity security : securities) {
             QuantDataQualityEntity quality = evaluateAndSave(security, calendar, null);
-            if (QuantDataQualityStatus.COMPLETE.equals(quality.getQualityStatus())) complete++;
+            String status = quality.getQualityStatus();
+            if (QuantDataQualityStatus.COMPLETE.equals(status)) complete++;
+            else if (QuantDataQualityStatus.MISSING_LATEST.equals(status)) missingLatest++;
+            else if (QuantDataQualityStatus.MIDDLE_GAP.equals(status)) middleGap++;
+            else if (QuantDataQualityStatus.INSUFFICIENT_HISTORY.equals(status)) insufficient++;
+            else if (QuantDataQualityStatus.NO_TRADING_CALENDAR.equals(status)) noCalendar++;
+            else anomaly++;
         }
-        return "质量检查完成：共" + securities.size() + "只，完整" + complete + "只，不完整" + (securities.size() - complete) + "只";
+        return "质量检查完成：共" + securities.size() + "只，完整" + complete + "只，不完整" + (securities.size() - complete)
+                + "只；缺最新" + missingLatest + "只，中间缺口" + middleGap + "只，历史不足" + insufficient
+                + "只，价格/成交量/复权/重复异常" + anomaly + "只，交易日历缺失" + noCalendar + "只";
     }
 
     public QuantDataQualityEntity checkSecurity(Long securityId) {
@@ -109,6 +122,10 @@ public class QuantDataQualityService {
         if (QuantDataQualityStatus.MISSING_LATEST.equals(status)) return "缺少最新数据";
         if (QuantDataQualityStatus.MIDDLE_GAP.equals(status)) return "中间缺口";
         if (QuantDataQualityStatus.PRICE_ANOMALY.equals(status)) return "价格异常";
+        if (QuantDataQualityStatus.VOLUME_ANOMALY.equals(status)) return "成交量异常";
+        if (QuantDataQualityStatus.DUPLICATE_KLINE.equals(status)) return "重复K线";
+        if (QuantDataQualityStatus.ADJUST_ANOMALY.equals(status)) return "复权异常";
+        if (QuantDataQualityStatus.NO_TRADING_CALENDAR.equals(status)) return "交易日历缺失";
         if (QuantDataQualityStatus.SYNC_FAILED.equals(status)) return "同步失败";
         return "未检查";
     }

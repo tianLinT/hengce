@@ -7,6 +7,8 @@ export const quantDecisionApi = {
   getSetting: () => getRequest('/quant/decision/setting'),
   saveSetting: (param) => postRequest('/quant/decision/setting/save', param),
   analyze: (param) => postRequest('/quant/decision/analyze', param),
+  getFactorSnapshots: (securityId, limit = 10) => getRequest(`/quant/decision/factor-snapshot/recent/${securityId}`, { limit }),
+  validateFactorLayer: (param) => postRequest('/quant/decision/factor-layer/validate', param),
   getIntradayDecision: (securityId, forceRefresh = false) => getRequest(`/quant/intraday/decision/${securityId}`, { forceRefresh }),
   getIntradayDecisionHistory: (securityId, limit = 30) => getRequest(`/quant/intraday/decision/history/${securityId}`, { limit }),
   getIntradayConfig: () => getRequest('/quant/intraday/strategy/config'),

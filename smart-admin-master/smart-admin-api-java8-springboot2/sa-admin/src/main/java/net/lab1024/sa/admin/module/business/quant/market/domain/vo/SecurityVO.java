@@ -22,7 +22,13 @@ public class SecurityVO {
     private Integer expectedKlineCount;
     private LocalDate earliestKlineDate;
     private LocalDate latestKlineDate;
+    private LocalDate expectedLatestKlineDate;
     private Integer missingCount;
+    private Integer duplicateCount;
+    private Integer abnormalPriceCount;
+    private Integer abnormalVolumeCount;
+    private Integer maxContinuousGap;
+    private String calendarSource;
     private String qualityProblemReason;
     private LocalDateTime qualityCheckTime;
     private LocalDateTime updateTime;

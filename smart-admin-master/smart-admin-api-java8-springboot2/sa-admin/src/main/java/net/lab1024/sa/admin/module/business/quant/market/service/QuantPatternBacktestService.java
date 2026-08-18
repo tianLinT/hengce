@@ -13,6 +13,7 @@ import net.lab1024.sa.base.common.exception.BusinessException;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
+import java.time.LocalDate;
 import java.util.Collections;
 import java.util.List;
 
@@ -24,6 +25,7 @@ public class QuantPatternBacktestService {
     @Resource private QuantMarketService marketService;
     @Resource private QuantPatternStrategyVersionService patternStrategyVersionService;
     @Resource private QuantPatternBacktestPersistenceService persistenceService;
+    @Resource private QuantDataQualityService dataQualityService;
 
     private final QuantPatternBacktestEngine engine = new QuantPatternBacktestEngine();
 
@@ -44,8 +46,9 @@ public class QuantPatternBacktestService {
 
     private ResponseDTO<QuantPatternBacktestResultVO> execute(QuantPatternBacktestForm form,
             QuantPatternStrategyConfig patternStrategyConfig, Long versionId) {
-        if (form.getStartDate().isAfter(form.getEndDate())) {
-            return ResponseDTO.userErrorParam("回测开始日期不能晚于结束日期");
+        LocalDate completedEndDate = completedBacktestEndDate(form.getEndDate());
+        if (form.getStartDate().isAfter(completedEndDate)) {
+            return ResponseDTO.userErrorParam("回测开始日期不能晚于已完成正式日K截止日" + completedEndDate);
         }
         Long employeeId = currentEmployeeId();
         QuantSecurityEntity security = marketService.getSecurity(form.getSecurityId());
@@ -53,6 +56,7 @@ public class QuantPatternBacktestService {
                 new LambdaQueryWrapper<QuantDailyQuoteEntity>()
                         .eq(QuantDailyQuoteEntity::getSecurityId, form.getSecurityId())
                         .eq(QuantDailyQuoteEntity::getAdjustType, form.getAdjustType())
+                        .le(QuantDailyQuoteEntity::getTradeDate, completedEndDate)
                         .orderByDesc(QuantDailyQuoteEntity::getTradeDate)
                         .last("LIMIT 1500"));
         Collections.reverse(dailyBars);
@@ -60,20 +64,42 @@ public class QuantPatternBacktestService {
             return ResponseDTO.userErrorParam("本地历史日K不足60根，请先同步完整日K");
         }
 
+        QuantPatternBacktestForm safeForm = copyWithCompletedEndDate(form, completedEndDate);
         List<QuantDailyQuoteEntity> periodBars =
-                QuantPatternAnalysisService.aggregate(dailyBars, form.getPeriod());
+                QuantPatternAnalysisService.aggregate(dailyBars, safeForm.getPeriod());
         QuantPatternBacktestResultVO result =
-                engine.run(periodBars, dailyBars, form, patternStrategyConfig);
+                engine.run(periodBars, dailyBars, safeForm, patternStrategyConfig);
         result.setSecurityId(security.getSecurityId());
         result.setSymbol(security.getSymbol());
         result.setSecurityName(security.getSecurityName());
-        persistenceService.persist(employeeId, form, result);
+        persistenceService.persist(employeeId, safeForm, result);
         if (versionId != null) {
             patternStrategyVersionService.recordValidation(versionId, result);
         }
         return ResponseDTO.ok(result);
     }
 
+    private LocalDate completedBacktestEndDate(LocalDate requestedEnd) {
+        LocalDate cutoffDate = dataQualityService.completedDailyKCutoffDate();
+        if (requestedEnd == null || requestedEnd.isAfter(cutoffDate)) return cutoffDate;
+        return requestedEnd;
+    }
+
+    private QuantPatternBacktestForm copyWithCompletedEndDate(QuantPatternBacktestForm source, LocalDate completedEndDate) {
+        QuantPatternBacktestForm target = new QuantPatternBacktestForm();
+        target.setSecurityId(source.getSecurityId());
+        target.setAdjustType(source.getAdjustType());
+        target.setPeriod(source.getPeriod());
+        target.setStartDate(source.getStartDate());
+        target.setEndDate(completedEndDate);
+        target.setForwardBars(source.getForwardBars());
+        target.setMinConfidence(source.getMinConfidence());
+        target.setTrainingBars(source.getTrainingBars());
+        target.setValidationBars(source.getValidationBars());
+        target.setStepBars(source.getStepBars());
+        target.setMaxWindows(source.getMaxWindows());
+        return target;
+    }
     private Long currentEmployeeId() {
         Long employeeId = AdminRequestUtil.getRequestUserId();
         if (employeeId == null) throw new BusinessException("无法获取当前登录用户");

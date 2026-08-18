@@ -7,11 +7,12 @@
           <a-tag v-if="result?.shadowMode" color="gold">影子模式</a-tag>
           <a-tag v-if="result" :color="statusColor">{{ marketStatusLabel }}</a-tag>
           <a-tag v-if="result" :color="tradabilityColor">{{ tradabilityLabel }}</a-tag>
+          <a-tag v-if="result?.validUntil" :color="expired ? 'red' : 'green'">{{ expired ? '结果已过期' : `有效 ${remainingText}` }}</a-tag>
         </div>
         <p>日线决定方向，5分钟量价信号判断时机；仅供研究和人工操作参考。</p>
       </div>
       <a-button :type="result ? 'default' : 'primary'" :disabled="!securityId" :loading="loading" @click="loadDecision(true)">
-        <ReloadOutlined v-if="result" />{{ result ? '刷新盘中判断' : '生成盘中判断' }}
+        <ReloadOutlined v-if="result" />{{ decisionButtonText }}
       </a-button>
     </div>
 
@@ -30,12 +31,13 @@
       </div>
 
       <a-alert v-if="result.stale" class="panel-alert" type="warning" show-icon message="分钟行情已过期，本次判断不允许作为交易参考。" />
+      <a-alert v-if="expired" class="panel-alert" type="warning" show-icon message="盘中判断已超过有效期，请重新刷新后再参考。" />
       <a-alert v-if="result.blockReason" class="panel-alert" :type="result.rawAction === 'STOP_LOSS' || result.rawAction === 'SELL_EXIT' ? 'error' : 'warning'" show-icon :message="`${result.actionLabel || '当前信号'}，但${result.blockReason}`" />
       <a-alert v-if="result.warnings?.length" class="panel-alert" type="warning" show-icon :message="result.warnings.join('；')" />
 
       <div class="quote-meta">
         <span>行情时间 {{ formatTime(result.quoteTime) }}</span>
-        <span>结果有效至 {{ formatTime(result.validUntil) }}</span>
+        <span>结果有效至 {{ formatTime(result.validUntil) }}<b v-if="result.validUntil" :class="{ expired }"> · {{ expired ? '已过期' : `剩余${remainingText}` }}</b></span>
         <span>策略 {{ result.configName || '--' }} v{{ result.configVersion || '--' }}</span>
         <span>价格口径 {{ result.priceBasis || '--' }}</span>
         <span>追踪号 {{ result.traceId || '--' }}</span>
@@ -79,7 +81,7 @@
 </template>
 
 <script setup>
-  import { computed, ref, watch } from 'vue';
+  import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
   import dayjs from 'dayjs';
   import { ReloadOutlined } from '@ant-design/icons-vue';
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
@@ -87,8 +89,26 @@
   const props = defineProps({ securityId: { type: [Number, String], default: undefined } });
   const loading = ref(false);
   const result = ref(null);
+  const nowTick = ref(Date.now());
+  let tickTimer = null;
 
   const actionClass = computed(() => `action-${String(result.value?.action || 'NO_DATA').toLowerCase()}`);
+  const expired = computed(() => {
+    if (!result.value?.validUntil) return false;
+    const expireAt = dayjs(result.value.validUntil).valueOf();
+    return Number.isFinite(expireAt) && expireAt <= nowTick.value;
+  });
+  const remainingText = computed(() => {
+    if (!result.value?.validUntil) return '--';
+    const diff = dayjs(result.value.validUntil).valueOf() - nowTick.value;
+    if (!Number.isFinite(diff) || diff <= 0) return '0秒';
+    const seconds = Math.ceil(diff / 1000);
+    if (seconds < 60) return `${seconds}秒`;
+    const minutes = Math.floor(seconds / 60);
+    const rest = seconds % 60;
+    return `${minutes}分${rest.toString().padStart(2, '0')}秒`;
+  });
+  const decisionButtonText = computed(() => expired.value ? '重新生成盘中判断' : result.value ? '刷新盘中判断' : '生成盘中判断');
   const continuousStatuses = ['TRADING', 'TRADING_AM', 'TRADING_PM'];
   const statusColor = computed(() => continuousStatuses.includes(result.value?.marketStatus) ? 'green' : result.value?.stale ? 'red' : 'default');
   const marketStatusLabel = computed(() => ({
@@ -98,15 +118,19 @@
   }[result.value?.marketStatus] || result.value?.marketStatus || '状态未知'));
   const tradabilityLabel = computed(() => ({
     TRADEABLE: '市场可交易', STALE_QUOTE: '行情过期', AUCTION_ONLY: '竞价阶段', MARKET_CLOSED: '非交易时段',
-    LIMIT_UP_PRICE: '涨停不可买', LIMIT_DOWN_PRICE: '跌停不可卖', LOW_LIQUIDITY: '流动性不足',
+    LIMIT_UP_PRICE: '涨停不可买', LIMIT_UP_SEALED: '涨停封单', LIMIT_UP_STRONG_SEAL: '强封涨停',
+    LIMIT_DOWN_PRICE: '跌停不可卖', LIMIT_DOWN_SEALED: '跌停封单', LIMIT_DOWN_STRONG_SEAL: '强封跌停',
+    LOW_LIQUIDITY: '流动性不足',
     PRICE_BASIS_MISMATCH: '价格口径异常', UNKNOWN: '成交状态未知',
   }[result.value?.tradability] || result.value?.tradability || '成交状态未知'));
-  const tradabilityColor = computed(() => result.value?.executable ? 'green' : ['LIMIT_DOWN_PRICE', 'PRICE_BASIS_MISMATCH', 'STALE_QUOTE'].includes(result.value?.tradability) ? 'red' : 'orange');
+  const tradabilityColor = computed(() => result.value?.executable ? 'green' : ['LIMIT_DOWN_PRICE', 'LIMIT_DOWN_SEALED', 'LIMIT_DOWN_STRONG_SEAL', 'PRICE_BASIS_MISMATCH', 'STALE_QUOTE'].includes(result.value?.tradability) ? 'red' : 'orange');
   const riskItems = computed(() => {
     const items = [...(result.value?.risks || []), ...(result.value?.warnings || [])];
     return items.length ? [...new Set(items)] : ['盘中信号可能随行情变化，仅在结果有效期内作为人工参考。'];
   });
 
+  onMounted(() => { tickTimer = window.setInterval(() => { nowTick.value = Date.now(); }, 1000); });
+  onBeforeUnmount(() => { if (tickTimer) window.clearInterval(tickTimer); });
   watch(() => props.securityId, () => { result.value = null; });
 
   async function loadDecision(forceRefresh) {
@@ -152,6 +176,8 @@
   .score-pair small { margin-top: 3px; }
   .panel-alert { margin-top: 12px; }
   .quote-meta { margin: 12px 0; gap: 20px; flex-wrap: wrap; color: #7a8089; font-size: 12px; }
+  .quote-meta b { font-weight: 500; color: #07885a; }
+  .quote-meta b.expired { color: #b42330; }
   .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid #e8ebef; }
   .metric-grid > div, .position-reference > div { min-width: 0; padding: 13px 15px; display: flex; flex-direction: column; gap: 4px; }
   .metric-grid > div { border-right: 1px solid #edf0f3; border-bottom: 1px solid #edf0f3; }

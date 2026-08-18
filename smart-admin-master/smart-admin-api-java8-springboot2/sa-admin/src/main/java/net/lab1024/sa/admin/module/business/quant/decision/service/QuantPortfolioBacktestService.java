@@ -15,14 +15,18 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPo
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioBacktestRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioBacktestSnapshotEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PortfolioBacktestForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.OrderReasonStatVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestHoldingVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestOrderVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestPointVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantCorporateActionDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantCorporateActionEntity;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
 import net.lab1024.sa.admin.module.business.quant.watchlist.dao.QuantWatchlistGroupDao;
 import net.lab1024.sa.admin.module.business.quant.watchlist.dao.QuantWatchlistItemDao;
 import net.lab1024.sa.admin.module.business.quant.watchlist.domain.entity.QuantWatchlistGroupEntity;
@@ -57,6 +61,9 @@ public class QuantPortfolioBacktestService {
     @Resource private QuantPortfolioBacktestSnapshotDao snapshotDao;
     @Resource private QuantPortfolioBacktestHoldingDao holdingDao;
     @Resource private QuantPortfolioBacktestPersistenceService persistenceService;
+    @Resource private QuantDataQualityService dataQualityService;
+    @Resource private QuantCorporateActionDao corporateActionDao;
+    @Resource private QuantCorporateActionBacktestService corporateActionBacktestService;
 
     private final QuantPortfolioBacktestEngine engine = new QuantPortfolioBacktestEngine();
 
@@ -83,17 +90,20 @@ public class QuantPortfolioBacktestService {
         Long employeeId = currentEmployeeId();
         PoolContext pool = resolvePool(form, employeeId);
         if (pool.securities.isEmpty()) throw new IllegalArgumentException("股票池没有质量完整且日K充足的标的");
-        List<QuantPortfolioBacktestEngine.SecurityData> data = loadSecurityData(pool.securities);
+        String adjustType = normalizeAdjustType(form.getAdjustType());
+        form.setAdjustType(adjustType);
+        List<QuantPortfolioBacktestEngine.SecurityData> data = loadSecurityData(pool.securities, adjustType);
         if (data.isEmpty()) throw new IllegalArgumentException("股票池没有至少61根日K的可回测标的");
         LocalDate dataCutoffDate = data.stream().flatMap(item -> item.getQuotes().stream())
                 .map(QuantDailyQuoteEntity::getTradeDate).max(LocalDate::compareTo).orElse(null);
         return new PreparedBacktest(employeeId, config, strategyVersionService.getVersionName(form.getStrategyVersionId()),
-                pool.description, pool.securities.size(), dataCutoffDate, data, loadBenchmark(form.getBenchmarkCode()));
+                pool.description, pool.securities.size(), dataCutoffDate, data, loadBenchmark(form.getBenchmarkCode()),
+                loadCorporateActions(data, form.getStartDate(), form.getEndDate(), adjustType));
     }
 
     PortfolioBacktestResultVO executePrepared(PreparedBacktest prepared, PortfolioBacktestForm form,
                                                QuantFactorConfigEntity config) {
-        PortfolioBacktestResultVO result = engine.run(prepared.data, config, form, prepared.benchmark);
+        PortfolioBacktestResultVO result = engine.run(prepared.data, config, form, prepared.benchmark, prepared.corporateActions);
         result.setPoolDescription(prepared.poolDescription); result.setSecurityCount(prepared.securityCount);
         result.setStrategyVersionName(prepared.strategyVersionName);
         result.setBenchmarkCode(form.getBenchmarkCode()); result.setBenchmarkName(benchmarkName(form.getBenchmarkCode()));
@@ -121,7 +131,10 @@ public class QuantPortfolioBacktestService {
         result.setSharpeRatio(run.getSharpeRatio()); result.setSortinoRatio(run.getSortinoRatio()); result.setCalmarRatio(run.getCalmarRatio());
         result.setTurnoverRatePct(run.getTurnoverRatePct()); result.setTotalFee(run.getTotalFee()); result.setFeeRatioPct(run.getFeeRatioPct());
         result.setProfitFactor(run.getProfitFactor()); result.setTradeCount(run.getTradeCount()); result.setFailedOrderCount(run.getFailedOrderCount());
-        result.setMaxObservedPositionCount(run.getMaxObservedPositionCount()); result.setBenchmarkCode(run.getBenchmarkCode());
+        result.setMaxObservedPositionCount(run.getMaxObservedPositionCount()); result.setAdjustType(run.getAdjustType());
+        result.setCorporateActionCount(run.getCorporateActionCount()); result.setCorporateActionCashAmount(run.getCorporateActionCashAmount());
+        result.setCorporateActionShareDelta(run.getCorporateActionShareDelta()); result.setCorporateActionNote(run.getCorporateActionNote());
+        result.setBenchmarkCode(run.getBenchmarkCode());
         result.setBenchmarkName(benchmarkName(run.getBenchmarkCode())); result.setBenchmarkStatus(run.getBenchmarkStatus());
         result.setBenchmarkReturnPct(run.getBenchmarkReturnPct()); result.setExcessReturnPct(run.getExcessReturnPct());
         result.setBenchmarkNote(run.getBenchmarkNote()); result.setIndustryConcentrationStatus(run.getIndustryConcentrationStatus());
@@ -136,12 +149,47 @@ public class QuantPortfolioBacktestService {
         for (QuantPortfolioBacktestOrderEntity item : orderDao.selectList(new LambdaQueryWrapper<QuantPortfolioBacktestOrderEntity>()
                 .eq(QuantPortfolioBacktestOrderEntity::getRunId, runId).orderByAsc(QuantPortfolioBacktestOrderEntity::getTradeDate)
                 .orderByAsc(QuantPortfolioBacktestOrderEntity::getOrderId))) result.getOrders().add(toOrderVO(item));
+        populateOrderExplainStats(result);
         for (QuantPortfolioBacktestHoldingEntity item : holdingDao.selectList(new LambdaQueryWrapper<QuantPortfolioBacktestHoldingEntity>()
                 .eq(QuantPortfolioBacktestHoldingEntity::getRunId, runId).orderByAsc(QuantPortfolioBacktestHoldingEntity::getTradeDate)
                 .orderByAsc(QuantPortfolioBacktestHoldingEntity::getSecurityId))) result.getHoldings().add(toHoldingVO(item));
         return ResponseDTO.ok(result);
     }
 
+
+    private void populateOrderExplainStats(PortfolioBacktestResultVO result) {
+        result.setFailedOrderCount((int) result.getOrders().stream().filter(item -> "FAILED".equals(item.getStatus())).count());
+        result.setPartialOrderCount((int) result.getOrders().stream().filter(item -> "PARTIAL_FILLED".equals(item.getStatus())).count());
+        result.setCancelledOrderCount((int) result.getOrders().stream().filter(item -> "CANCELLED".equals(item.getStatus())).count());
+        result.setFailedOrderStats(orderReasonStats(result.getOrders(), "FAILED"));
+        result.setPartialOrderStats(orderReasonStats(result.getOrders(), "PARTIAL_FILLED"));
+    }
+
+    private List<OrderReasonStatVO> orderReasonStats(List<PortfolioBacktestOrderVO> orders, String status) {
+        Map<String, Integer> grouped = new HashMap<>();
+        for (PortfolioBacktestOrderVO order : orders) {
+            if (!status.equals(order.getStatus())) continue;
+            String reason = normalizeOrderReason(order.getReason());
+            grouped.put(reason, grouped.getOrDefault(reason, 0) + 1);
+        }
+        return grouped.entrySet().stream()
+                .sorted((left, right) -> right.getValue().compareTo(left.getValue()))
+                .map(entry -> {
+                    OrderReasonStatVO item = new OrderReasonStatVO();
+                    item.setStatus(status); item.setReason(entry.getKey()); item.setCount(entry.getValue());
+                    return item;
+                }).collect(Collectors.toList());
+    }
+
+    private String normalizeOrderReason(String reason) {
+        if (reason == null || reason.trim().isEmpty()) return "未记录原因";
+        String normalized = reason.trim();
+        int separator = normalized.indexOf("，");
+        if (separator > 0) normalized = normalized.substring(0, separator);
+        separator = normalized.indexOf(";");
+        if (separator > 0) normalized = normalized.substring(0, separator);
+        return normalized.length() > 80 ? normalized.substring(0, 80) : normalized;
+    }
     private PoolContext resolvePool(PortfolioBacktestForm form, Long employeeId) {
         int limit = form.getLimit() == null ? 100 : form.getLimit();
         if (!"WATCHLIST".equals(form.getPoolType())) {
@@ -161,10 +209,11 @@ public class QuantPortfolioBacktestService {
         return new PoolContext(securities, "自选分组：" + group.getGroupName());
     }
 
-    private List<QuantPortfolioBacktestEngine.SecurityData> loadSecurityData(List<QuantSecurityEntity> securities) {
+    private List<QuantPortfolioBacktestEngine.SecurityData> loadSecurityData(List<QuantSecurityEntity> securities, String adjustType) {
         List<Long> ids = securities.stream().map(QuantSecurityEntity::getSecurityId).collect(Collectors.toList());
         Map<Long, List<QuantDailyQuoteEntity>> grouped = dailyQuoteDao.selectList(new LambdaQueryWrapper<QuantDailyQuoteEntity>()
-                .in(QuantDailyQuoteEntity::getSecurityId, ids).eq(QuantDailyQuoteEntity::getAdjustType, "forward")
+                .in(QuantDailyQuoteEntity::getSecurityId, ids).eq(QuantDailyQuoteEntity::getAdjustType, normalizeAdjustType(adjustType))
+                .le(QuantDailyQuoteEntity::getTradeDate, dataQualityService.completedDailyKCutoffDate())
                 .orderByAsc(QuantDailyQuoteEntity::getSecurityId).orderByAsc(QuantDailyQuoteEntity::getTradeDate))
                 .stream().collect(Collectors.groupingBy(QuantDailyQuoteEntity::getSecurityId));
         List<QuantPortfolioBacktestEngine.SecurityData> result = new ArrayList<>();
@@ -173,6 +222,25 @@ public class QuantPortfolioBacktestService {
             if (quotes != null && quotes.size() >= 61) result.add(new QuantPortfolioBacktestEngine.SecurityData(security, quotes));
         }
         return result;
+    }
+
+    private Map<Long, List<QuantCorporateActionEntity>> loadCorporateActions(List<QuantPortfolioBacktestEngine.SecurityData> data,
+                                                                              LocalDate startDate, LocalDate endDate,
+                                                                              String adjustType) {
+        if (!corporateActionBacktestService.enabledForAdjustType(adjustType) || data == null || data.isEmpty()) return Collections.emptyMap();
+        LocalDate actualStart = startDate == null ? data.stream().flatMap(item -> item.getQuotes().stream())
+                .map(QuantDailyQuoteEntity::getTradeDate).min(LocalDate::compareTo).orElse(null) : startDate;
+        LocalDate actualEnd = endDate == null ? data.stream().flatMap(item -> item.getQuotes().stream())
+                .map(QuantDailyQuoteEntity::getTradeDate).max(LocalDate::compareTo).orElse(null) : endDate;
+        if (actualStart == null || actualEnd == null) return Collections.emptyMap();
+        List<Long> ids = data.stream().map(item -> item.getSecurity().getSecurityId()).collect(Collectors.toList());
+        return corporateActionDao.selectBySecurityIdsAndExDateRange(ids, actualStart, actualEnd)
+                .stream().collect(Collectors.groupingBy(QuantCorporateActionEntity::getSecurityId));
+    }
+
+    private String normalizeAdjustType(String adjustType) {
+        if ("forward_additive".equalsIgnoreCase(adjustType) || "none".equalsIgnoreCase(adjustType)) return adjustType.toLowerCase();
+        return "forward";
     }
 
     private Map<LocalDate, BigDecimal> loadBenchmark(String code) {
@@ -231,13 +299,15 @@ public class QuantPortfolioBacktestService {
         private final LocalDate dataCutoffDate;
         private final List<QuantPortfolioBacktestEngine.SecurityData> data;
         private final Map<LocalDate, BigDecimal> benchmark;
+        private final Map<Long, List<QuantCorporateActionEntity>> corporateActions;
 
         private PreparedBacktest(Long employeeId, QuantFactorConfigEntity config, String strategyVersionName,
                                  String poolDescription, Integer securityCount, LocalDate dataCutoffDate,
-                                 List<QuantPortfolioBacktestEngine.SecurityData> data, Map<LocalDate, BigDecimal> benchmark) {
+                                 List<QuantPortfolioBacktestEngine.SecurityData> data, Map<LocalDate, BigDecimal> benchmark,
+                                 Map<Long, List<QuantCorporateActionEntity>> corporateActions) {
             this.employeeId = employeeId; this.config = config; this.strategyVersionName = strategyVersionName;
             this.poolDescription = poolDescription; this.securityCount = securityCount; this.dataCutoffDate = dataCutoffDate;
-            this.data = data; this.benchmark = benchmark;
+            this.data = data; this.benchmark = benchmark; this.corporateActions = corporateActions;
         }
     }
 }

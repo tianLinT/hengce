@@ -351,6 +351,7 @@ class MarketDataService:
 
         quote = self._build_quote(quote_rows, previous_close, now, period)
         quote.update(quote_details)
+        quote["limitOrderRatio"] = limit_order_ratio(quote)
         market_status = resolve_market_status(target_date, now)
         target_rows.attrs["period"] = period
         minute_bars = self._minute_bars(target_rows)
@@ -450,7 +451,7 @@ class MarketDataService:
             params={
                 "fltt": "2",
                 "invt": "2",
-                "fields": "f60,f168,f164,f116,f117,f51,f52",
+                "fields": "f60,f168,f164,f116,f117,f51,f52,f19,f20,f39,f40",
                 "secid": f"{market_code}.{code}",
             },
             timeout=(1, 2),
@@ -467,6 +468,10 @@ class MarketDataService:
             "floatMarketValue": number(data.get("f117")),
             "upperLimitPrice": number(data.get("f51")),
             "lowerLimitPrice": number(data.get("f52")),
+            "bid1Price": number(data.get("f19")),
+            "bid1Volume": volume_in_shares(data.get("f20")),
+            "ask1Price": number(data.get("f39")),
+            "ask1Volume": volume_in_shares(data.get("f40")),
         }
 
     @staticmethod
@@ -721,6 +726,24 @@ def volume_in_shares(value: Any) -> Optional[int]:
     numeric = number(value)
     return None if numeric is None else int(round(numeric * 100))
 
+
+def limit_order_ratio(quote: Dict[str, Any]) -> Optional[float]:
+    volume = number(quote.get("volume"))
+    if volume is None or volume <= 0:
+        return None
+    last_price = number(quote.get("lastPrice"))
+    upper = number(quote.get("upperLimitPrice"))
+    lower = number(quote.get("lowerLimitPrice"))
+    if last_price is None:
+        return None
+    tolerance = 0.001
+    if upper is not None and last_price >= upper - tolerance:
+        bid_volume = number(quote.get("bid1Volume"))
+        return divide(bid_volume, volume)
+    if lower is not None and last_price <= lower + tolerance:
+        ask_volume = number(quote.get("ask1Volume"))
+        return divide(ask_volume, volume)
+    return None
 
 def subtract(
     left: Optional[float], right: Optional[float]

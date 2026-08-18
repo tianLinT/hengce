@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -34,6 +35,8 @@ import java.util.stream.Collectors;
 @Slf4j
 @Service
 public class QuantDailyKlineSyncJob implements SmartJob {
+
+    private static final int RECENT_FAILED_RETRY_LIMIT = 5000;
 
     @Resource private QuantSecurityDao quantSecurityDao;
     @Resource private QuantMarketService quantMarketService;
@@ -51,10 +54,11 @@ public class QuantDailyKlineSyncJob implements SmartJob {
         List<QuantKlineSyncTaskEntity> interrupted = taskDao.selectList(new LambdaQueryWrapper<QuantKlineSyncTaskEntity>()
                 .eq(QuantKlineSyncTaskEntity::getTaskStatus, "RUNNING"));
         for (QuantKlineSyncTaskEntity task : interrupted) {
+            markRunningDetailsInterrupted(task.getTaskId());
             task.setTaskStatus("FAILED");
             task.setFinishTime(LocalDateTime.now());
             task.setCurrentSecurity(null);
-            task.setMessage("服务重启，原同步任务已中断，可使用重试功能继续处理不完整标的");
+            task.setMessage("服务重启，原同步任务已中断；重试功能会自动合并中断标的和质量不完整标的");
             taskDao.updateById(task);
         }
     }
@@ -141,11 +145,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                 .eq(QuantSecurityEntity::getListedFlag, true)
                 .in(QuantSecurityEntity::getSecurityType, "STOCK", "ETF")
                 .orderByAsc(QuantSecurityEntity::getSecurityId));
-        boolean qualityOnly = retryOnly || count >= QuantKlineSyncConstants.FULL_HISTORY_COUNT;
-        Set<Long> incompleteIds = qualityOnly
-                ? new HashSet<>(quantDataQualityDao.selectIncompleteSecurityIds()) : Collections.emptySet();
-        List<QuantSecurityEntity> securities = qualityOnly
-                ? all.stream().filter(item -> incompleteIds.contains(item.getSecurityId())).collect(Collectors.toList()) : all;
+        List<QuantSecurityEntity> securities = selectTaskSecurities(all, count, retryOnly);
         task.setTotalCount(securities.size());
         task.setSkippedCount(all.size() - securities.size());
         task.setMessage(taskLabel(task.getTaskType()) + "进行中（AKShare优先，目标每只" + count + "根）");
@@ -157,6 +157,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                 task.setCurrentSecurity(security.getSecurityName() + " " + security.getSymbol());
                 taskDao.updateById(task);
                 QuantKlineSyncDetailEntity detail = newDetail(task, security);
+                detailDao.insert(detail);
                 String dataSource = null;
                 try {
                     KlineQueryForm form = new KlineQueryForm();
@@ -176,7 +177,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                     log.warn("同步{}日K失败: {}", security.getSymbol(), ex.getMessage());
                 }
                 detail.setFinishTime(LocalDateTime.now());
-                detailDao.insert(detail);
+                detailDao.updateById(detail);
                 task.setCompletedCount(value(task.getCompletedCount()) + 1);
                 taskDao.updateById(task);
                 if (task.getCompletedCount() < task.getTotalCount()) {
@@ -191,9 +192,9 @@ public class QuantDailyKlineSyncJob implements SmartJob {
             }
             if (interrupted || value(task.getCompletedCount()) < value(task.getTotalCount())) {
                 task.setTaskStatus("FAILED");
-                task.setMessage("同步任务被中断，可使用重试功能继续处理不完整标的");
+                task.setMessage("同步任务被中断；已完成明细保留，重试功能会继续处理失败/中断和质量不完整标的");
             } else {
-                task.setTaskStatus(task.getFailedCount() > 0 ? "PARTIAL_SUCCESS" : "SUCCESS");
+                task.setTaskStatus(value(task.getFailedCount()) > 0 ? "PARTIAL_SUCCESS" : "SUCCESS");
             }
         } catch (RuntimeException ex) {
             task.setTaskStatus("FAILED");
@@ -217,6 +218,35 @@ public class QuantDailyKlineSyncJob implements SmartJob {
             }
         }
         return task.getMessage();
+    }
+
+    private List<QuantSecurityEntity> selectTaskSecurities(List<QuantSecurityEntity> all, int count, boolean retryOnly) {
+        boolean qualityOnly = retryOnly || count >= QuantKlineSyncConstants.FULL_HISTORY_COUNT;
+        if (!qualityOnly) {
+            return all;
+        }
+        Set<Long> candidateIds = new LinkedHashSet<>(quantDataQualityDao.selectIncompleteSecurityIds());
+        if (retryOnly) {
+            candidateIds.addAll(detailDao.selectRecentFailedOrRunningSecurityIds(RECENT_FAILED_RETRY_LIMIT));
+        }
+        if (candidateIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return all.stream()
+                .filter(item -> candidateIds.contains(item.getSecurityId()))
+                .collect(Collectors.toList());
+    }
+
+    private void markRunningDetailsInterrupted(Long taskId) {
+        List<QuantKlineSyncDetailEntity> runningDetails = detailDao.selectList(new LambdaQueryWrapper<QuantKlineSyncDetailEntity>()
+                .eq(QuantKlineSyncDetailEntity::getTaskId, taskId)
+                .eq(QuantKlineSyncDetailEntity::getSyncResult, "RUNNING"));
+        for (QuantKlineSyncDetailEntity detail : runningDetails) {
+            detail.setSyncResult("FAILED");
+            detail.setFinishTime(LocalDateTime.now());
+            detail.setErrorMessage("服务重启，同步明细中断；可使用重试功能继续处理");
+            detailDao.updateById(detail);
+        }
     }
 
     private Long createTask(String type, int targetCount) {

@@ -14,6 +14,7 @@ import net.lab1024.sa.admin.module.business.quant.intraday.domain.form.QuantIntr
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayFeatureVO;
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayReplayVO;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.MinuteKlineVO;
@@ -28,6 +29,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
@@ -44,6 +46,7 @@ public class QuantIntradayReplayService {
     @Resource private QuantIntradayReplayRunDao quantIntradayReplayRunDao;
     @Resource private QuantIntradayReplayDecisionDao quantIntradayReplayDecisionDao;
     @Resource private QuantDailyQuoteDao quantDailyQuoteDao;
+    @Resource private QuantSecurityDao securityDao;
     @Resource private QuantDecisionEngine quantDecisionEngine;
     @Resource private QuantFactorConfigService quantFactorConfigService;
     @Resource private QuantMarketService quantMarketService;
@@ -56,6 +59,9 @@ public class QuantIntradayReplayService {
         if (basis == null) return ResponseDTO.userErrorParam("该交易日没有时点复权快照，禁止使用今天的数据重建历史回放");
         List<MinuteKlineVO> bars = quantMinuteBarService.list(form.getSecurityId(), form.getTradeDate(), config.getMainPeriod());
         if (bars.size() < 7) return ResponseDTO.userErrorParam("该交易日有效5分钟K不足7根，无法进行顺序回放");
+        QuantSecurityEntity benchmark = resolveIntradayBenchmark(security);
+        List<MinuteKlineVO> benchmarkBars = benchmark == null ? Collections.emptyList()
+                : quantMinuteBarService.list(benchmark.getSecurityId(), form.getTradeDate(), config.getMainPeriod());
 
         List<QuantDailyQuoteEntity> history = quantDailyQuoteDao.selectList(new LambdaQueryWrapper<QuantDailyQuoteEntity>()
                 .eq(QuantDailyQuoteEntity::getSecurityId, form.getSecurityId())
@@ -84,7 +90,10 @@ public class QuantIntradayReplayService {
         boolean boughtToday = false;
         for (int i = 5; i < bars.size(); i++) {
             List<MinuteKlineVO> prefix = new ArrayList<>(bars.subList(0, i + 1));
-            QuantIntradayFeatureVO feature = quantIntradayFeatureEngine.evaluate(prefix, config);
+            List<MinuteKlineVO> benchmarkPrefix = benchmarkPrefix(benchmarkBars, end(bars.get(i)));
+            QuantIntradayFeatureVO feature = quantIntradayFeatureEngine.evaluate(prefix, benchmarkPrefix,
+                    benchmark == null ? null : benchmark.getSymbol(),
+                    benchmark == null ? null : benchmark.getSecurityName(), config);
             QuantIntradayDecisionEngine.Input input = new QuantIntradayDecisionEngine.Input();
             input.setConfig(config); input.setFeature(feature); input.setDataValid(feature.isSufficient());
             input.setMarketStatus(session(bars.get(i))); input.setDailyAction(dailyAction); input.setHeld(held);
@@ -182,6 +191,38 @@ public class QuantIntradayReplayService {
         return a.add(b).divide(new BigDecimal("2"), 2, RoundingMode.HALF_UP);
     }
 
+    private List<MinuteKlineVO> benchmarkPrefix(List<MinuteKlineVO> benchmarkBars, LocalDateTime signalTime) {
+        if (benchmarkBars == null || benchmarkBars.isEmpty() || signalTime == null) return Collections.emptyList();
+        List<MinuteKlineVO> result = new ArrayList<>();
+        for (MinuteKlineVO bar : benchmarkBars) {
+            LocalDateTime end = end(bar);
+            if (end != null && !end.isAfter(signalTime)) result.add(bar);
+        }
+        return result;
+    }
+
+    private QuantSecurityEntity resolveIntradayBenchmark(QuantSecurityEntity security) {
+        for (String symbol : intradayBenchmarkCandidates(security)) {
+            QuantSecurityEntity entity = securityDao.selectOne(new LambdaQueryWrapper<QuantSecurityEntity>()
+                    .eq(QuantSecurityEntity::getSymbol, symbol)
+                    .eq(QuantSecurityEntity::getDeletedFlag, false)
+                    .last("LIMIT 1"));
+            if (entity != null && ("ETF".equalsIgnoreCase(entity.getSecurityType()) || "STOCK".equalsIgnoreCase(entity.getSecurityType()))) {
+                return entity;
+            }
+        }
+        return null;
+    }
+
+    private List<String> intradayBenchmarkCandidates(QuantSecurityEntity security) {
+        String code = security == null || security.getCode() == null ? "" : security.getCode().trim();
+        String type = security == null || security.getSecurityType() == null ? "" : security.getSecurityType();
+        if ("ETF".equalsIgnoreCase(type)) return Arrays.asList("510300.SH", "159919.SZ", "510500.SH");
+        if (code.startsWith("688")) return Arrays.asList("588000.SH", "510300.SH", "510500.SH");
+        if (code.startsWith("300")) return Arrays.asList("159915.SZ", "159919.SZ", "510300.SH");
+        if (code.startsWith("002") || code.startsWith("003") || code.startsWith("00")) return Arrays.asList("159919.SZ", "510500.SH", "510300.SH");
+        return Arrays.asList("510300.SH", "510500.SH", "159919.SZ");
+    }
     private LocalDateTime end(MinuteKlineVO bar) { return bar.getBarEnd() == null ? bar.getTime() : bar.getBarEnd(); }
     private LocalDateTime start(MinuteKlineVO bar, QuantIntradayStrategyConfigEntity config) {
         if (bar.getBarStart() != null) return bar.getBarStart();

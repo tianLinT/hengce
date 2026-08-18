@@ -4,6 +4,8 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.market.config.AkshareMarketDataConfig;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantDataSourceHealthVO;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceHealthService;
 import net.lab1024.sa.base.common.exception.BusinessException;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.http.HttpEntity;
@@ -20,6 +22,7 @@ import org.springframework.web.util.UriComponentsBuilder;
 
 import javax.annotation.PostConstruct;
 import javax.annotation.Resource;
+import java.time.LocalDateTime;
 import java.util.Collections;
 
 /** 调用本地AKShare Python服务，并将网络异常转换为可读业务错误。 */
@@ -27,8 +30,13 @@ import java.util.Collections;
 @Service
 public class AkshareMarketDataClient {
 
+    public static final String SOURCE_CODE = "AKSHARE";
+    private static final String SOURCE_NAME = "AKShare本地服务";
+
     @Resource
     private AkshareMarketDataConfig config;
+    @Resource
+    private QuantDataSourceHealthService dataSourceHealthService;
 
     private RestTemplate restTemplate;
 
@@ -42,7 +50,7 @@ public class AkshareMarketDataClient {
 
     public JSONObject getSnapshot(String symbol, String securityType, String period, boolean forceRefresh) {
         ensureConfigured();
-        String baseUrl = StringUtils.removeEnd(StringUtils.trimToEmpty(config.getBaseUrl()), "/");
+        String baseUrl = normalizedBaseUrl();
         String url = UriComponentsBuilder.fromHttpUrl(baseUrl)
                 .path("/api/market/snapshot/")
                 .path(symbol)
@@ -52,9 +60,8 @@ public class AkshareMarketDataClient {
                 .build()
                 .encode()
                 .toUriString();
-        HttpHeaders headers = new HttpHeaders();
-        headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
-        headers.set(HttpHeaders.USER_AGENT, "HengCe-Quant-Java/1.0");
+        HttpHeaders headers = headers();
+        long start = System.currentTimeMillis();
         try {
             ResponseEntity<String> response = restTemplate.exchange(
                     url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
@@ -62,20 +69,57 @@ public class AkshareMarketDataClient {
             if (root == null) {
                 throw new BusinessException("AKShare行情服务返回空数据");
             }
+            recordSuccess(baseUrl, "SNAPSHOT", start, "单标的盘中行情请求成功");
             return root;
         } catch (HttpStatusCodeException exception) {
             log.warn("AKShare行情服务返回HTTP状态：{}", exception.getRawStatusCode());
             String detail = parseDetail(exception.getResponseBodyAsString());
+            recordFailure(baseUrl, "SNAPSHOT", start, StringUtils.defaultIfBlank(detail, exception.getMessage()));
             throw new BusinessException(StringUtils.defaultIfBlank(detail, "AKShare行情服务请求失败"));
         } catch (RestClientException exception) {
             log.warn("无法连接AKShare行情服务：{}", exception.getClass().getSimpleName());
+            recordFailure(baseUrl, "SNAPSHOT", start, exception.getClass().getSimpleName());
             throw new BusinessException("无法连接本地AKShare服务，请确认start.bat已经启动");
         } catch (BusinessException exception) {
+            recordFailure(baseUrl, "SNAPSHOT", start, exception.getMessage());
             throw exception;
         } catch (RuntimeException exception) {
             log.warn("AKShare行情服务响应解析失败", exception);
+            recordFailure(baseUrl, "SNAPSHOT", start, exception.getClass().getSimpleName());
             throw new BusinessException("AKShare行情返回格式无法识别");
         }
+    }
+
+    public QuantDataSourceHealthVO probeHealth(boolean force) {
+        String baseUrl = normalizedBaseUrl();
+        if (!isConfigured()) {
+            dataSourceHealthService.recordDisabled(SOURCE_CODE, SOURCE_NAME, baseUrl,
+                    "AKShare未启用或服务地址未配置");
+            return dataSourceHealthService.snapshot(SOURCE_CODE);
+        }
+        QuantDataSourceHealthVO current = dataSourceHealthService.snapshot(SOURCE_CODE);
+        if (!force && current != null && current.getLastCheckTime() != null
+                && current.getLastCheckTime().plusSeconds(Math.max(5, config.getHealthProbeCacheSeconds()))
+                .isAfter(LocalDateTime.now())) {
+            return current;
+        }
+        String url = UriComponentsBuilder.fromHttpUrl(baseUrl).path("/health").build().encode().toUriString();
+        long start = System.currentTimeMillis();
+        try {
+            ResponseEntity<String> response = restTemplate.exchange(
+                    url, HttpMethod.GET, new HttpEntity<>(headers()), String.class);
+            JSONObject root = JSON.parseObject(response.getBody());
+            String version = root == null ? "" : root.getString("akshareVersion");
+            recordSuccess(baseUrl, "HEALTH", start,
+                    StringUtils.isBlank(version) ? "健康检查通过" : "健康检查通过，AKShare " + version);
+        } catch (HttpStatusCodeException exception) {
+            String detail = parseDetail(exception.getResponseBodyAsString());
+            recordFailure(baseUrl, "HEALTH", start,
+                    StringUtils.defaultIfBlank(detail, "HTTP " + exception.getRawStatusCode()));
+        } catch (RuntimeException exception) {
+            recordFailure(baseUrl, "HEALTH", start, exception.getClass().getSimpleName());
+        }
+        return dataSourceHealthService.snapshot(SOURCE_CODE);
     }
 
     public boolean isConfigured() {
@@ -89,6 +133,27 @@ public class AkshareMarketDataClient {
         if (StringUtils.isBlank(config.getBaseUrl())) {
             throw new BusinessException("请在后端YAML中配置akshare-market.base-url");
         }
+    }
+
+    private HttpHeaders headers() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
+        headers.set(HttpHeaders.USER_AGENT, "HengCe-Quant-Java/1.0");
+        return headers;
+    }
+
+    private String normalizedBaseUrl() {
+        return StringUtils.removeEnd(StringUtils.trimToEmpty(config.getBaseUrl()), "/");
+    }
+
+    private void recordSuccess(String baseUrl, String operation, long start, String note) {
+        dataSourceHealthService.recordSuccess(SOURCE_CODE, SOURCE_NAME, baseUrl,
+                operation, System.currentTimeMillis() - start, note);
+    }
+
+    private void recordFailure(String baseUrl, String operation, long start, String error) {
+        dataSourceHealthService.recordFailure(SOURCE_CODE, SOURCE_NAME, baseUrl,
+                operation, System.currentTimeMillis() - start, error);
     }
 
     private String parseDetail(String body) {

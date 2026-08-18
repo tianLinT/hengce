@@ -9,5 +9,7 @@ import javax.validation.constraints.Size;
 @EqualsAndHashCode(callSuper = true)
 public class StrategyVersionSaveForm extends QuantFactorConfigForm {
     @NotBlank @Size(max = 50) private String versionName;
-    @Size(max = 255) private String remark;
+    @NotBlank(message = "请填写本次参数调整原因")
+    @Size(max = 255)
+    private String remark;
 }

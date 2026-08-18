@@ -27,6 +27,7 @@ akshare-market:
   connect-timeout-millis: 3000
   read-timeout-millis: 12000
   cache-seconds: 5
+  health-probe-cache-seconds: 30
 
 # PushPlus在预发/测试环境默认关闭，避免测试数据发送到真实微信。
 quant:

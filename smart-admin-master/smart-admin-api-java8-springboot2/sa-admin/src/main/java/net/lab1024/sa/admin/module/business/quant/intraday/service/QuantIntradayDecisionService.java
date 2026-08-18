@@ -4,6 +4,7 @@ import com.alibaba.fastjson.JSON;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantPositionDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPositionEntity;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioSettingEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.DecisionAnalyzeForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.StockDecisionVO;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantDecisionService;
@@ -15,11 +16,16 @@ import net.lab1024.sa.admin.module.business.quant.intraday.domain.entity.QuantIn
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.entity.QuantIntradayStrategyConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayDecisionVO;
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayFeatureVO;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.MinuteKlineVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeMarketSnapshotVO;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantRealtimeMarketService;
+import net.lab1024.sa.admin.module.business.quant.monitor.domain.vo.QuantRiskGateResult;
+import net.lab1024.sa.admin.module.business.quant.monitor.service.QuantRiskGateService;
 import net.lab1024.sa.admin.util.AdminRequestUtil;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import net.lab1024.sa.base.common.exception.BusinessException;
@@ -31,6 +37,7 @@ import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
@@ -54,6 +61,9 @@ public class QuantIntradayDecisionService {
     @Resource private QuantTradabilityEvaluator quantTradabilityEvaluator;
     @Resource private QuantIntradayFeatureSnapshotDao quantIntradayFeatureSnapshotDao;
     @Resource private QuantIntradayDecisionDao quantIntradayDecisionDao;
+    @Resource private QuantDailyQuoteDao quantDailyQuoteDao;
+    @Resource private QuantSecurityDao securityDao;
+    @Resource private QuantRiskGateService riskGateService;
 
     public ResponseDTO<QuantIntradayDecisionVO> analyze(Long securityId, boolean forceRefresh) {
         return analyzeForEmployee(currentEmployeeId(), securityId, forceRefresh);
@@ -75,7 +85,11 @@ public class QuantIntradayDecisionService {
                 .getSnapshot(securityId, config.getMainPeriod(), forceRefresh).getData();
         quantMinuteBarService.persistSnapshot(snapshot);
         List<MinuteKlineVO> completedBars = quantMinuteBarService.completedBars(snapshot);
-        QuantIntradayFeatureVO feature = quantIntradayFeatureEngine.evaluate(completedBars, config);
+        RealtimeMarketSnapshotVO benchmarkSnapshot = benchmarkSnapshot(security, config.getMainPeriod());
+        List<MinuteKlineVO> benchmarkBars = quantMinuteBarService.completedBars(benchmarkSnapshot);
+        QuantIntradayFeatureVO feature = quantIntradayFeatureEngine.evaluate(completedBars, benchmarkBars,
+                benchmarkSnapshot == null ? null : benchmarkSnapshot.getSymbol(),
+                benchmarkSnapshot == null ? null : benchmarkSnapshot.getSecurityName(), config);
         QuantPositionEntity position = quantPositionDao.selectOne(new LambdaQueryWrapper<QuantPositionEntity>()
                 .eq(QuantPositionEntity::getEmployeeId, employeeId)
                 .eq(QuantPositionEntity::getSecurityId, securityId)
@@ -94,7 +108,7 @@ public class QuantIntradayDecisionService {
         input.setCurrentPrice(currentPrice(snapshot, feature)); input.setStopLoss(rawStopLoss);
         QuantIntradayDecisionEngine.Evaluation evaluation = quantIntradayDecisionEngine.evaluate(input);
         QuantTradabilityEvaluator.Result tradability = quantTradabilityEvaluator.evaluate(
-                snapshot, completedBars, config, evaluation.getAction(), priceBasisValid, dataValid);
+                security, snapshot, completedBars, config, evaluation.getAction(), priceBasisValid, dataValid);
         QuantIntradayDecisionEntity previous = latestDecision(employeeId, securityId);
 
         QuantIntradayDecisionVO result = buildResult(employeeId, security, config, daily, snapshot,
@@ -132,7 +146,7 @@ public class QuantIntradayDecisionService {
         result.setMarketStatus(snapshot == null ? "NO_DATA" : snapshot.getMarketStatus());
         result.setStale(!dataValid); result.setRawAction(evaluation.getAction()); result.setAction(evaluation.getAction());
         result.setActionLabel(evaluation.getActionLabel()); result.setTradability(tradability.getTradability());
-        result.setExecutable(tradability.isExecutable()); result.setBlockReason(tradability.getBlockReason());
+        result.setExecutable(tradability.isExecutable()); result.setBlockReason(tradability.getBlockReason()); result.setLimitOrderRatio(tradability.getLimitOrderRatio());
         result.setTriggerSource(triggerSource(evaluation.getAction()));
         result.setPreviousAction(previous == null ? null : previous.getAction());
         result.setTransitionReason(transitionReason(result.getPreviousAction(), result.getAction()));
@@ -159,10 +173,13 @@ public class QuantIntradayDecisionService {
         quantity = capByLiquidity(quantity, currentPrice, security.getSecurityType(), tradability, config, result.getAction());
         result.setRecommendedTradeQuantity(quantity.stripTrailingZeros());
         result.setRecommendedTradeAmount(money(currentPrice == null ? ZERO : currentPrice.multiply(quantity)));
+        applyIntradayBuyGate(employeeId, result, currentPrice, held, config);
+        boolean duplicateSignal = recentDuplicate(employeeId, security.getSecurityId(), result.getAction(), config);
+        if (duplicateSignal) result.getWarnings().add(0, "相同盘中交易信号仍在冷却期内，本次只刷新观察，不重复形成操作参考");
         boolean referenceAllowed = quantIntradayDecisionEngine.isTradeReference(result.getAction()) && dataValid
                 && QuantMarketSession.isContinuousTrading(result.getMarketStatus()) && tradability.isExecutable() && quantity.signum() > 0;
         if (Boolean.TRUE.equals(config.getShadowModeFlag())) referenceAllowed = false;
-        if (recentDuplicate(employeeId, security.getSecurityId(), result.getAction(), config)) referenceAllowed = false;
+        if (duplicateSignal) referenceAllowed = false;
         result.setTradeReferenceAllowed(referenceAllowed);
         result.setExecutionNote(executionNote(result, config, quantity));
         if (position != null && quantity.signum() == 0 && available.signum() == 0 && isSellAction(result.getAction())) {
@@ -260,7 +277,7 @@ public class QuantIntradayDecisionService {
     }
 
     private boolean recentDuplicate(Long employeeId, Long securityId, String action, QuantIntradayStrategyConfigEntity config) {
-        if (!"BUY_PROBE".equals(action) && !"ADD_POSITION".equals(action)) return false;
+        if (!quantIntradayDecisionEngine.isTradeReference(action)) return false;
         QuantIntradayDecisionEntity latest = latestDecision(employeeId, securityId);
         return latest != null && action.equals(latest.getAction()) && latest.getDecisionTime() != null
                 && latest.getDecisionTime().plusMinutes(Math.max(0, value(config.getCooldownMinutes(), 15))).isAfter(LocalDateTime.now());
@@ -272,7 +289,7 @@ public class QuantIntradayDecisionService {
         if (!QuantMarketSession.isContinuousTrading(result.getMarketStatus())) return "当前不是连续交易时段，仅供预判或复盘";
         if (result.isStale()) return "行情延迟或数据质量不合格，暂不操作";
         if (quantity.signum() == 0 && isSellAction(result.getAction())) return "已出现退出信号，但当前没有可卖数量";
-        if (!result.isTradeReferenceAllowed() && isBuyAction(result.getAction())) return "相同买入信号仍在冷却期内，请勿重复操作";
+        if (!result.isTradeReferenceAllowed() && quantIntradayDecisionEngine.isTradeReference(result.getAction())) return "相同盘中交易信号仍在冷却期内，请勿重复操作";
         return "仅供人工参考；系统不连接券商，也不会自动下单";
     }
 
@@ -307,6 +324,126 @@ public class QuantIntradayDecisionService {
         entity.setCreateTime(LocalDateTime.now()); quantIntradayDecisionDao.insert(entity); result.setDecisionId(entity.getDecisionId());
     }
 
+    private void applyIntradayBuyGate(Long employeeId, QuantIntradayDecisionVO result, BigDecimal currentPrice,
+                                      BigDecimal heldQuantity, QuantIntradayStrategyConfigEntity config) {
+        if (riskGateService == null || result == null || !isBuyAction(result.getAction())
+                || !positive(result.getRecommendedTradeAmount())) return;
+        QuantPortfolioSettingEntity setting = quantDecisionService.getOrCreateSetting(employeeId);
+        QuantRiskGateService.BuyRequest request = new QuantRiskGateService.BuyRequest();
+        request.setEmployeeId(employeeId);
+        request.setStrategyScope("INTRADAY_CONFIG");
+        request.setStrategyRefId(config.getConfigId());
+        request.setPlannedBuyAmount(result.getRecommendedTradeAmount());
+        request.setPlannedRiskAmount(resolvePlannedRiskAmount(result, currentPrice));
+        request.setCurrentSecurityPositionAmount(money(value(currentPrice).multiply(value(heldQuantity))));
+        request.setCurrentTotalPositionAmount(resolveCurrentTotalPositionAmount(employeeId, result.getSecurityId(), currentPrice));
+        request.setTotalEquity(setting.getTotalCapital());
+        request.setAvailableCash(setting.getTotalCapital().subtract(request.getCurrentTotalPositionAmount()).max(ZERO));
+        request.setMaxTotalPositionPct(setting.getMaxTotalPositionPct());
+        request.setMaxSinglePositionPct(setting.getMaxSinglePositionPct());
+        request.setRiskBudgetPct(setting.getRiskBudgetPct());
+        request.setSyncAlerts(false);
+        QuantRiskGateResult gate = riskGateService.evaluateBuyRequest(request);
+        if (gate == null || gate.isBuyAllowed()) {
+            result.getReasons().add("新增买入门禁通过：盘中建议金额未触发现金、仓位和单笔风险预算拦截");
+            return;
+        }
+        String reason = "统一买入门禁已拦截：" + gate.reasonText();
+        result.setAction(value(heldQuantity).signum() > 0 ? "HOLD" : "BLOCKED");
+        result.setActionLabel(value(heldQuantity).signum() > 0 ? "持有观察" : "禁止新增买入");
+        result.setTradability("BLOCKED");
+        result.setExecutable(false);
+        result.setTradeReferenceAllowed(false);
+        result.setBlockReason(appendBlockReason(result.getBlockReason(), reason));
+        result.setRecommendedTradeQuantity(ZERO);
+        result.setRecommendedTradeAmount(ZERO);
+        result.getWarnings().add(0, reason + "；减仓、止损、退出不受该新增买入门禁阻断");
+        result.getReasons().add(reason);
+    }
+
+    private BigDecimal resolveCurrentTotalPositionAmount(Long employeeId, Long currentSecurityId, BigDecimal currentPrice) {
+        BigDecimal total = BigDecimal.ZERO;
+        List<QuantPositionEntity> positions = quantPositionDao.selectList(new LambdaQueryWrapper<QuantPositionEntity>()
+                .eq(QuantPositionEntity::getEmployeeId, employeeId)
+                .eq(QuantPositionEntity::getDeletedFlag, false));
+        for (QuantPositionEntity position : positions) {
+            BigDecimal price = currentSecurityId != null && currentSecurityId.equals(position.getSecurityId())
+                    ? currentPrice : latestClose(position.getSecurityId());
+            BigDecimal amount = positive(price) ? price.multiply(value(position.getQuantity())) : resolvePositionAmount(position);
+            total = total.add(amount);
+        }
+        return money(total);
+    }
+
+    private BigDecimal resolvePlannedRiskAmount(QuantIntradayDecisionVO result, BigDecimal currentPrice) {
+        if (result == null || !positive(currentPrice) || !positive(result.getStopLoss())
+                || !positive(result.getRecommendedTradeQuantity())) return ZERO;
+        return money(currentPrice.subtract(result.getStopLoss()).max(ZERO).multiply(result.getRecommendedTradeQuantity()));
+    }
+
+    private BigDecimal resolvePositionAmount(QuantPositionEntity position) {
+        if (position == null) return ZERO;
+        if (positive(position.getPositionAmount())) return position.getPositionAmount();
+        return value(position.getQuantity()).multiply(value(position.getCostPrice()));
+    }
+
+    private RealtimeMarketSnapshotVO benchmarkSnapshot(QuantSecurityEntity security, String period) {
+        QuantSecurityEntity benchmark = resolveIntradayBenchmark(security);
+        if (benchmark == null || benchmark.getSecurityId() == null
+                || benchmark.getSecurityId().equals(security.getSecurityId())) return null;
+        try {
+            RealtimeMarketSnapshotVO snapshot = quantRealtimeMarketService.getSnapshot(benchmark.getSecurityId(), period, false).getData();
+            if (snapshot == null || snapshot.isStale()) return null;
+            return snapshot;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private QuantSecurityEntity resolveIntradayBenchmark(QuantSecurityEntity security) {
+        for (String symbol : intradayBenchmarkCandidates(security)) {
+            QuantSecurityEntity entity = securityDao.selectOne(new LambdaQueryWrapper<QuantSecurityEntity>()
+                    .eq(QuantSecurityEntity::getSymbol, symbol)
+                    .eq(QuantSecurityEntity::getDeletedFlag, false)
+                    .last("LIMIT 1"));
+            if (entity != null && ("ETF".equalsIgnoreCase(entity.getSecurityType()) || "STOCK".equalsIgnoreCase(entity.getSecurityType()))) {
+                return entity;
+            }
+        }
+        return null;
+    }
+
+    private List<String> intradayBenchmarkCandidates(QuantSecurityEntity security) {
+        String code = security == null || security.getCode() == null ? "" : security.getCode().trim();
+        String type = security == null || security.getSecurityType() == null ? "" : security.getSecurityType();
+        if ("ETF".equalsIgnoreCase(type)) {
+            return Arrays.asList("510300.SH", "159919.SZ", "510500.SH");
+        }
+        if (code.startsWith("688")) {
+            return Arrays.asList("588000.SH", "510300.SH", "510500.SH");
+        }
+        if (code.startsWith("300")) {
+            return Arrays.asList("159915.SZ", "159919.SZ", "510300.SH");
+        }
+        if (code.startsWith("002") || code.startsWith("003") || code.startsWith("00")) {
+            return Arrays.asList("159919.SZ", "510500.SH", "510300.SH");
+        }
+        return Arrays.asList("510300.SH", "510500.SH", "159919.SZ");
+    }
+    private BigDecimal latestClose(Long securityId) {
+        QuantDailyQuoteEntity quote = quantDailyQuoteDao.selectOne(new LambdaQueryWrapper<QuantDailyQuoteEntity>()
+                .eq(QuantDailyQuoteEntity::getSecurityId, securityId)
+                .eq(QuantDailyQuoteEntity::getAdjustType, "forward")
+                .orderByDesc(QuantDailyQuoteEntity::getTradeDate)
+                .last("LIMIT 1"));
+        return quote == null ? null : quote.getClosePrice();
+    }
+
+    private String appendBlockReason(String original, String reason) {
+        if (original == null || original.trim().isEmpty()) return reason;
+        if (original.contains(reason)) return original;
+        return original + "；" + reason;
+    }
     private Integer clockSkew(QuantIntradayDecisionVO result) {
         if (result.getQuoteTime() == null || result.getDecisionTime() == null) return null;
         long value = Duration.between(result.getQuoteTime(), result.getDecisionTime()).getSeconds();

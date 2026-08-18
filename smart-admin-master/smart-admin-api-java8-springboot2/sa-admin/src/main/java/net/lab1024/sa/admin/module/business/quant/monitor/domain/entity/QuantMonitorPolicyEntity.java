@@ -36,6 +36,10 @@ public class QuantMonitorPolicyEntity {
      */
     private Integer taskFailureThreshold;
     /**
+     * 单日新增买入金额上限，单位为账户权益百分比。
+     */
+    private BigDecimal maxDailyBuyAmountPct;
+    /**
      * 账户单日亏损上限，单位为百分比。
      */
     private BigDecimal maxDailyLossPct;

@@ -131,6 +131,11 @@ public class QuantRealtimeMarketService {
         quote.setLowPrice(row.getBigDecimal("lowPrice"));
         quote.setUpperLimitPrice(row.getBigDecimal("upperLimitPrice"));
         quote.setLowerLimitPrice(row.getBigDecimal("lowerLimitPrice"));
+        quote.setBid1Price(row.getBigDecimal("bid1Price"));
+        quote.setBid1Volume(row.getLong("bid1Volume"));
+        quote.setAsk1Price(row.getBigDecimal("ask1Price"));
+        quote.setAsk1Volume(row.getLong("ask1Volume"));
+        quote.setLimitOrderRatio(row.getBigDecimal("limitOrderRatio"));
         quote.setVolume(row.getLong("volume"));
         quote.setAmount(row.getBigDecimal("amount"));
         quote.setTurnoverRate(row.getBigDecimal("turnoverRate"));

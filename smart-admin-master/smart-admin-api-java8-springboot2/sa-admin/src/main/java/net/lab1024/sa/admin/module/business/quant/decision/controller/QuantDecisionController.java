@@ -7,6 +7,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.form.BacktestF
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.BatchBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.SegmentedBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.DecisionAnalyzeForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.form.FactorLayerValidationForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PortfolioSettingSaveForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PortfolioBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.RollingBacktestForm;
@@ -19,14 +20,19 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioOv
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioSettingVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.StockDecisionVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestResultVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactorScoreSnapshotVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayerValidationResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RollingBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioBacktestRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRollingBacktestRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantDecisionService;
+import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorScoreSnapshotService;
+import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorLayerValidationService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantBacktestUniverseService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantPortfolioBacktestService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantRollingBacktestService;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
+import net.lab1024.sa.admin.util.AdminRequestUtil;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -52,6 +58,10 @@ public class QuantDecisionController {
     private QuantRollingBacktestService rollingBacktestService;
     @Resource
     private QuantBacktestUniverseService backtestUniverseService;
+    @Resource
+    private QuantFactorScoreSnapshotService factorScoreSnapshotService;
+    @Resource
+    private QuantFactorLayerValidationService factorLayerValidationService;
 
     @GetMapping("/overview")
     @Operation(summary = "查询当前用户持仓总览", description = "按最新可用行情计算持仓市值、累计浮盈亏和账户仓位；forceRefresh=true时优先刷新行情。")
@@ -93,6 +103,20 @@ public class QuantDecisionController {
     @SaCheckPermission("quant:decision:analyze")
     public ResponseDTO<StockDecisionVO> analyze(@RequestBody @Valid DecisionAnalyzeForm form) {
         return decisionService.analyze(form);
+    }
+    @GetMapping("/factor-snapshot/recent/{securityId}")
+    @Operation(summary = "查询最近因子评分快照", description = "返回当前登录用户对指定标的最近保存的因子评分快照。")
+    @SaCheckPermission("quant:decision:query")
+    public ResponseDTO<List<QuantFactorScoreSnapshotVO>> recentFactorSnapshots(@PathVariable Long securityId,
+                                                                               @RequestParam(defaultValue = "10") int limit) {
+        return ResponseDTO.ok(factorScoreSnapshotService.listRecent(AdminRequestUtil.getRequestUserId(), securityId, limit));
+    }
+
+    @PostMapping("/factor-layer/validate")
+    @Operation(summary = "执行因子分层收益验证", description = "按历史T日评分和T+n日收益分层，验证高分组是否稳定跑赢低分组。")
+    @SaCheckPermission("quant:decision:analyze")
+    public ResponseDTO<FactorLayerValidationResultVO> validateFactorLayer(@RequestBody @Valid FactorLayerValidationForm form) {
+        return factorLayerValidationService.validate(form);
     }
 
     @PostMapping("/backtest")

@@ -83,6 +83,7 @@ export const quantApi = {
   candidates: (form) => post('/quant/decision/candidates/scan', form),
   strategyVersions: () => get('/quant/factor-config/version/list'),
   factorConfig: () => get('/quant/factor-config'),
+  saveStrategyVersion: (form) => post('/quant/factor-config/version/save', form),
   saveFactorConfig: (form) => post('/quant/factor-config', form),
   signals: (form) => post('/quant/signal/query', form),
   paperOverview: () => get('/quant/decision/paper/overview'),

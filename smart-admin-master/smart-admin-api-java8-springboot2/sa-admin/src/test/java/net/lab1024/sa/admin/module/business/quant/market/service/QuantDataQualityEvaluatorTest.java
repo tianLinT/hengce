@@ -63,7 +63,7 @@ class QuantDataQualityEvaluatorTest {
         quotes.get(2).setHighPrice(new BigDecimal("9"));
         quotes.get(3).setVolume(-1L);
 
-        QuantDataQualityEntity result = evaluator.evaluate(security(calendar.get(0)), quotes, calendar, 1500, null);
+        QuantDataQualityEntity result = evaluator.evaluate(security(calendar.get(0).minusYears(1)), quotes, calendar, 1500, null);
 
         assertEquals(QuantDataQualityStatus.PRICE_ANOMALY, result.getQualityStatus());
         assertEquals(1, result.getAbnormalPriceCount());
@@ -93,6 +93,50 @@ class QuantDataQualityEvaluatorTest {
         assertEquals(1000, result.getMissingCount());
     }
 
+    @Test
+    void shouldReportDuplicateKlineSeparately() {
+        List<LocalDate> calendar = dates(5);
+        List<QuantDailyQuoteEntity> quotes = quotes(calendar);
+        quotes.add(quotes(calendar.subList(2, 3)).get(0));
+
+        QuantDataQualityEntity result = evaluator.evaluate(security(calendar.get(0).minusYears(1)), quotes, calendar, 1500, null);
+
+        assertEquals(QuantDataQualityStatus.DUPLICATE_KLINE, result.getQualityStatus());
+        assertEquals(1, result.getDuplicateCount());
+        assertTrue(result.getProblemReason().contains("重复交易日"));
+    }
+
+    @Test
+    void shouldReportVolumeAnomalySeparatelyWhenPriceIsValid() {
+        List<LocalDate> calendar = dates(5);
+        List<QuantDailyQuoteEntity> quotes = quotes(calendar);
+        quotes.get(3).setVolume(-1L);
+
+        QuantDataQualityEntity result = evaluator.evaluate(security(calendar.get(0).minusYears(1)), quotes, calendar, 1500, null);
+
+        assertEquals(QuantDataQualityStatus.VOLUME_ANOMALY, result.getQualityStatus());
+        assertEquals(1, result.getAbnormalVolumeCount());
+    }
+
+    @Test
+    void shouldReportAdjustAnomalyForLargePrevCloseBreak() {
+        List<LocalDate> calendar = dates(10);
+        List<QuantDailyQuoteEntity> quotes = quotes(calendar);
+        quotes.get(6).setPrevClose(new BigDecimal("5.00"));
+
+        QuantDataQualityEntity result = evaluator.evaluate(security(calendar.get(0).minusYears(1)), quotes, calendar, 1500, null);
+
+        assertEquals(QuantDataQualityStatus.ADJUST_ANOMALY, result.getQualityStatus());
+        assertTrue(result.getProblemReason().contains("复权"));
+    }
+
+    @Test
+    void shouldReportMissingTradingCalendar() {
+        QuantDataQualityEntity result = evaluator.evaluate(security(LocalDate.of(2026, 1, 1)), new ArrayList<>(), new ArrayList<>(), 1500, null);
+
+        assertEquals(QuantDataQualityStatus.NO_TRADING_CALENDAR, result.getQualityStatus());
+        assertTrue(result.getProblemReason().contains("交易日历为空"));
+    }
     private QuantSecurityEntity security(LocalDate listingDate) {
         QuantSecurityEntity security = new QuantSecurityEntity();
         security.setSecurityId(1L);

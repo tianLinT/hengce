@@ -26,6 +26,9 @@ public class BatchBacktestForm {
     private LocalDate startDate;
     private LocalDate endDate;
 
+    @Pattern(regexp = "^(forward|forward_additive|none)$", message = "回测复权方式不正确")
+    private String adjustType = "forward";
+
     @DecimalMin(value = "1000", message = "初始资金不能小于1000")
     private BigDecimal initialCapital = new BigDecimal("100000");
     @DecimalMin("1") @DecimalMax("100")
@@ -44,6 +47,8 @@ public class BatchBacktestForm {
     private BigDecimal transferFeeRate = new BigDecimal("0.00001");
     @DecimalMin("0") @DecimalMax("0.02")
     private BigDecimal slippageRate = new BigDecimal("0.001");
+    @DecimalMin("0.01") @DecimalMax("100")
+    private BigDecimal maxParticipationPct = new BigDecimal("5");
 
     @Min(value = 1, message = "回测数量不能小于1")
     @Max(value = 200, message = "单次最多回测200只标的")

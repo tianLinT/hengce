@@ -21,6 +21,16 @@ public class RealtimeQuoteVO {
     private BigDecimal upperLimitPrice;
     @Schema(description = "交易所当日跌停价；数据源无法可靠提供时为空")
     private BigDecimal lowerLimitPrice;
+    @Schema(description = "买一价；数据源无法可靠提供时为空")
+    private BigDecimal bid1Price;
+    @Schema(description = "买一量，单位：股/份；数据源无法可靠提供时为空")
+    private Long bid1Volume;
+    @Schema(description = "卖一价；数据源无法可靠提供时为空")
+    private BigDecimal ask1Price;
+    @Schema(description = "卖一量，单位：股/份；数据源无法可靠提供时为空")
+    private Long ask1Volume;
+    @Schema(description = "封单比：涨停取买一量/当日成交量，跌停取卖一量/当日成交量；无法计算时为空")
+    private BigDecimal limitOrderRatio;
     private Long volume;
     private BigDecimal amount;
     @Schema(description = "小数形式，例如0.01表示1%")

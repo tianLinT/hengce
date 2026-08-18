@@ -8,6 +8,7 @@ import net.lab1024.sa.admin.module.business.quant.market.config.AkshareMarketDat
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDataResultDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowInstrumentDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceHealthService;
 import net.lab1024.sa.base.common.exception.BusinessException;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.http.HttpEntity;
@@ -41,6 +42,8 @@ public class AkshareSecurityDataClient {
 
     @Resource
     private AkshareMarketDataConfig config;
+    @Resource
+    private QuantDataSourceHealthService dataSourceHealthService;
 
     private RestTemplate restTemplate;
 
@@ -128,6 +131,8 @@ public class AkshareSecurityDataClient {
         HttpHeaders headers = new HttpHeaders();
         headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
         headers.set(HttpHeaders.USER_AGENT, "HengCe-Quant-Java/1.0");
+        long start = System.currentTimeMillis();
+        String operation = path.contains("/daily") ? "DAILY_KLINE" : "SECURITY_UNIVERSE";
         try {
             ResponseEntity<String> response = restTemplate.exchange(
                     url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
@@ -135,20 +140,35 @@ public class AkshareSecurityDataClient {
             if (root == null || !"AKShare".equalsIgnoreCase(root.getString("provider"))) {
                 throw new BusinessException("AKShare标的同步服务返回格式异常");
             }
+            recordSuccess(baseUrl, operation, start);
             return root;
         } catch (HttpStatusCodeException exception) {
             log.warn("AKShare标的同步服务返回HTTP状态：{}", exception.getRawStatusCode());
             String detail = parseDetail(exception.getResponseBodyAsString());
+            recordFailure(baseUrl, operation, start, StringUtils.defaultIfBlank(detail, exception.getMessage()));
             throw new BusinessException(StringUtils.defaultIfBlank(detail, "AKShare标的同步请求失败"));
         } catch (RestClientException exception) {
             log.warn("无法连接AKShare标的同步服务：{}", exception.getClass().getSimpleName());
+            recordFailure(baseUrl, operation, start, exception.getClass().getSimpleName());
             throw new BusinessException("无法连接本地AKShare服务，请确认start.bat已经启动");
         } catch (BusinessException exception) {
+            recordFailure(baseUrl, operation, start, exception.getMessage());
             throw exception;
         } catch (RuntimeException exception) {
             log.warn("AKShare标的同步响应解析失败", exception);
+            recordFailure(baseUrl, operation, start, exception.getClass().getSimpleName());
             throw new BusinessException("AKShare标的同步返回格式无法识别");
         }
+    }
+
+    private void recordSuccess(String baseUrl, String operation, long start) {
+        dataSourceHealthService.recordSuccess(AkshareMarketDataClient.SOURCE_CODE, "AKShare本地服务", baseUrl,
+                operation, System.currentTimeMillis() - start, "标的/日K同步请求成功");
+    }
+
+    private void recordFailure(String baseUrl, String operation, long start, String error) {
+        dataSourceHealthService.recordFailure(AkshareMarketDataClient.SOURCE_CODE, "AKShare本地服务", baseUrl,
+                operation, System.currentTimeMillis() - start, error);
     }
 
     private void ensureConfigured() {

@@ -41,9 +41,29 @@ public class StockDecisionVO {
     private BigDecimal estimatedRemainingQuantity;
     private BigDecimal estimatedRemainingAmount;
     private String positionPlanDescription;
+    /** 当前建议是否通过统一买入门禁；卖出/减仓不受新增买入门禁阻断。 */
+    private Boolean buyAllowed;
+    /** 门禁状态：OPEN/BLOCKED。 */
+    private String riskGateStatus;
+    /** 买入被阻断时的原因。 */
+    private String buyBlockReason;
+    /** 参与本次判断的风控依据。 */
+    private List<String> riskGateReasons = new ArrayList<>();
+    /** 本次评分保存后的快照ID，便于复盘追溯。 */
+    private Long scoreSnapshotId;
+    /** 快照保存状态或提示。 */
+    private String factorSnapshotNote;
+    /** 本次评分使用的正式日K截止日期。 */
+    private LocalDate factorDataCutoffDate;
+    /** 基本面因子使用的最近财报披露日期。 */
+    private LocalDate financialDisclosureDate;
+    /** 本次评分关联的策略版本名称。 */
+    private String strategyVersionName;
     private Boolean dataSufficient;
     private String dataNote;
     private List<FactorScoreVO> factors = new ArrayList<>();
+    /** 因子横向分位，第一版为同类市场分位。 */
+    private List<QuantFactorPercentileVO> factorPercentiles = new ArrayList<>();
     private List<String> reasons = new ArrayList<>();
     private List<String> risks = new ArrayList<>();
 }

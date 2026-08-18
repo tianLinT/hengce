@@ -5,12 +5,14 @@ import lombok.Data;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.BacktestForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PortfolioBacktestForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.OrderReasonStatVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestHoldingVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestOrderVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestPointVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantCorporateActionEntity;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -31,9 +33,15 @@ public class QuantPortfolioBacktestEngine {
     private static final BigDecimal ONE_HUNDRED = new BigDecimal("100");
     private final QuantDecisionEngine decisionEngine = new QuantDecisionEngine();
     private final QuantTradeExecutionEngine executionEngine = new QuantTradeExecutionEngine();
+    private final QuantCorporateActionBacktestService corporateActionBacktestService = new QuantCorporateActionBacktestService();
 
     public PortfolioBacktestResultVO run(List<SecurityData> inputs, QuantFactorConfigEntity config,
                                          PortfolioBacktestForm form, Map<LocalDate, BigDecimal> benchmarkCloses) {
+        return run(inputs, config, form, benchmarkCloses, Collections.emptyMap());
+    }
+    public PortfolioBacktestResultVO run(List<SecurityData> inputs, QuantFactorConfigEntity config,
+                                         PortfolioBacktestForm form, Map<LocalDate, BigDecimal> benchmarkCloses,
+                                         Map<Long, List<QuantCorporateActionEntity>> corporateActions) {
         List<SecurityData> securities = prepareInputs(inputs);
         List<LocalDate> dates = resolveDates(securities, form.getStartDate(), form.getEndDate());
         if (dates.isEmpty()) throw new IllegalArgumentException("组合回测区间内没有可用行情");
@@ -42,6 +50,8 @@ public class QuantPortfolioBacktestEngine {
         PortfolioBacktestResultVO result = new PortfolioBacktestResultVO();
         result.setStartDate(dates.get(0)); result.setEndDate(dates.get(dates.size() - 1));
         result.setInitialCapital(money(form.getInitialCapital())); result.setSecurityCount(securities.size());
+        String adjustType = normalizeAdjustType(form.getAdjustType());
+        result.setAdjustType(adjustType);
         result.setIndustryConcentrationStatus("行业归属数据尚未接入，当前不生成虚假的行业集中度");
 
         BacktestForm tradeForm = toTradeForm(form);
@@ -53,6 +63,10 @@ public class QuantPortfolioBacktestEngine {
         BigDecimal turnover = BigDecimal.ZERO;
         BigDecimal realizedGrossProfit = BigDecimal.ZERO;
         BigDecimal realizedGrossLoss = BigDecimal.ZERO;
+        BigDecimal corporateActionCashAmount = BigDecimal.ZERO;
+        BigDecimal corporateActionShareDelta = BigDecimal.ZERO;
+        int corporateActionCount = 0;
+        StringBuilder corporateActionNote = new StringBuilder();
         BigDecimal peak = form.getInitialCapital();
         BigDecimal maxDrawdown = BigDecimal.ZERO;
         int tradeCount = 0;
@@ -73,6 +87,25 @@ public class QuantPortfolioBacktestEngine {
             Map<Long, SignalContext> signals = buildSignals(securities, date, config);
             List<Long> heldIds = new ArrayList<>(positions.keySet());
             Collections.sort(heldIds);
+            for (Long securityId : heldIds) {
+                PositionState position = positions.get(securityId);
+                if (position == null) continue;
+                QuantCorporateActionBacktestService.Adjustment adjustment = corporateActionBacktestService.apply(
+                        date, position.quantity, position.positionCost, position.averagePrice, position.stopLoss,
+                        position.targetPrice, cash, corporateActions == null ? null : corporateActions.get(securityId));
+                if (adjustment.isApplied()) {
+                    cash = cash.add(adjustment.getCashDelta());
+                    position.quantity = adjustment.getQuantity();
+                    position.positionCost = adjustment.getPositionCost();
+                    position.averagePrice = adjustment.getAveragePrice();
+                    position.stopLoss = adjustment.getStopLoss();
+                    position.targetPrice = adjustment.getTargetPrice();
+                    corporateActionCashAmount = corporateActionCashAmount.add(adjustment.getCashDelta());
+                    corporateActionShareDelta = corporateActionShareDelta.add(adjustment.getShareDelta());
+                    corporateActionCount += adjustment.getActionCount();
+                    appendCorporateActionNote(corporateActionNote, date, position.data.security, adjustment.getNote());
+                }
+            }
             Map<Long, Boolean> soldToday = new HashMap<>();
 
             for (Long securityId : heldIds) {
@@ -220,15 +253,76 @@ public class QuantPortfolioBacktestEngine {
                 : realizedGrossProfit.divide(realizedGrossLoss, 2, RoundingMode.HALF_UP));
         result.setTradeCount(tradeCount);
         result.setFailedOrderCount((int) result.getOrders().stream().filter(item -> "FAILED".equals(item.getStatus())).count());
+        result.setPartialOrderCount((int) result.getOrders().stream().filter(item -> "PARTIAL_FILLED".equals(item.getStatus())).count());
+        result.setCancelledOrderCount((int) result.getOrders().stream().filter(item -> "CANCELLED".equals(item.getStatus())).count());
+        result.setFailedOrderStats(orderReasonStats(result.getOrders(), "FAILED"));
+        result.setPartialOrderStats(orderReasonStats(result.getOrders(), "PARTIAL_FILLED"));
         result.setMaxObservedPositionCount(maxObservedPositions);
         result.setBenchmarkStatus(benchmark.available ? "AVAILABLE" : "MISSING");
         result.setBenchmarkNote(benchmark.available ? "使用真实指数日线，并按组合回测交易日对齐" : "未取得真实指数日线，不使用任何标的收益冒充市场基准");
         result.setBenchmarkReturnPct(benchmark.returnPct());
         result.setExcessReturnPct(benchmark.available ? result.getTotalReturnPct().subtract(result.getBenchmarkReturnPct()) : null);
-        result.setExecutionAuditNote("前一交易日信号、下一交易日开盘撮合；执行T+1、停牌、涨跌停、100股整手、佣金最低值、印花税、过户费、滑点、现金与仓位上限。");
+        result.setCorporateActionCount(corporateActionCount);
+        result.setCorporateActionCashAmount(money(corporateActionCashAmount));
+        result.setCorporateActionShareDelta(corporateActionShareDelta);
+        result.setCorporateActionNote(resolveCorporateActionNote(adjustType, corporateActionNote));
+        result.setExecutionAuditNote("前一交易日信号、下一交易日开盘撮合；执行T+1、停牌、涨跌停、100股整手、佣金最低值、印花税、过户费、滑点、成交额参与率、现金与仓位上限；复权口径：" + adjustTypeName(adjustType) + "。");
         return result;
     }
 
+
+    private String normalizeAdjustType(String adjustType) {
+        if ("forward_additive".equalsIgnoreCase(adjustType) || "none".equalsIgnoreCase(adjustType)) return adjustType.toLowerCase();
+        return "forward";
+    }
+
+    private String adjustTypeName(String adjustType) {
+        if ("none".equalsIgnoreCase(adjustType)) return "不复权+企业行为";
+        if ("forward_additive".equalsIgnoreCase(adjustType)) return "差值前复权";
+        return "前复权";
+    }
+
+    private String resolveCorporateActionNote(String adjustType, StringBuilder note) {
+        if (!corporateActionBacktestService.enabledForAdjustType(adjustType)) {
+            return "当前使用" + adjustTypeName(adjustType) + "价格序列，分红送转已体现在价格口径中，组合回测不重复叠加企业行为。";
+        }
+        if (note.length() == 0) return "当前使用不复权价格序列，回测区间内未匹配到企业行为事件。";
+        return note.length() > 500 ? note.substring(0, 500) : note.toString();
+    }
+
+    private void appendCorporateActionNote(StringBuilder builder, LocalDate tradeDate, QuantSecurityEntity security, String note) {
+        if (note == null || note.trim().isEmpty()) return;
+        if (builder.length() > 0) builder.append("；");
+        builder.append(tradeDate).append(" ").append(security.getSymbol()).append(" ").append(note);
+    }
+
+    private List<OrderReasonStatVO> orderReasonStats(List<PortfolioBacktestOrderVO> orders, String status) {
+        Map<String, Integer> grouped = new HashMap<>();
+        for (PortfolioBacktestOrderVO order : orders) {
+            if (!status.equals(order.getStatus())) continue;
+            String reason = normalizeOrderReason(order.getReason());
+            grouped.put(reason, grouped.getOrDefault(reason, 0) + 1);
+        }
+        List<OrderReasonStatVO> result = new ArrayList<>();
+        grouped.entrySet().stream()
+                .sorted((left, right) -> right.getValue().compareTo(left.getValue()))
+                .forEach(entry -> {
+                    OrderReasonStatVO item = new OrderReasonStatVO();
+                    item.setStatus(status); item.setReason(entry.getKey()); item.setCount(entry.getValue());
+                    result.add(item);
+                });
+        return result;
+    }
+
+    private String normalizeOrderReason(String reason) {
+        if (reason == null || reason.trim().isEmpty()) return "未记录原因";
+        String normalized = reason.trim();
+        int separator = normalized.indexOf("，");
+        if (separator > 0) normalized = normalized.substring(0, separator);
+        separator = normalized.indexOf(";");
+        if (separator > 0) normalized = normalized.substring(0, separator);
+        return normalized.length() > 80 ? normalized.substring(0, 80) : normalized;
+    }
     private List<SecurityData> prepareInputs(List<SecurityData> inputs) {
         List<SecurityData> result = new ArrayList<>();
         if (inputs != null) result.addAll(inputs);
@@ -276,7 +370,7 @@ public class QuantPortfolioBacktestEngine {
         form.setMaxSinglePositionPct(source.getMaxSinglePositionPct()); form.setRiskBudgetPct(source.getRiskBudgetPct());
         form.setCommissionRate(source.getCommissionRate()); form.setMinimumCommission(source.getMinimumCommission());
         form.setStampDutyRate(source.getStampDutyRate()); form.setTransferFeeRate(source.getTransferFeeRate());
-        form.setSlippageRate(source.getSlippageRate()); return form;
+        form.setSlippageRate(source.getSlippageRate()); form.setMaxParticipationPct(source.getMaxParticipationPct()); return form;
     }
 
     private PortfolioBacktestOrderVO toOrder(QuantSecurityEntity security, QuantTradeExecutionEngine.Execution execution,
@@ -284,7 +378,7 @@ public class QuantPortfolioBacktestEngine {
         PortfolioBacktestOrderVO order = new PortfolioBacktestOrderVO();
         order.setSignalDate(execution.getSignalDate()); order.setTradeDate(execution.getOrderDate());
         order.setSecurityId(security.getSecurityId()); order.setSymbol(security.getSymbol()); order.setSecurityName(security.getSecurityName());
-        order.setSide(execution.getSide()); order.setStatus(execution.isAccepted() ? "FILLED" : "FAILED");
+        order.setSide(execution.getSide()); order.setStatus(execution.isAccepted() ? (execution.isPartial() ? "PARTIAL_FILLED" : "FILLED") : "FAILED");
         order.setRequestedQuantity(requested); order.setFilledQuantity(execution.isAccepted() ? execution.getQuantity() : BigDecimal.ZERO);
         order.setFillPrice(execution.isAccepted() ? price(execution.getPrice()) : null);
         order.setAmount(execution.isAccepted() ? money(execution.getPrice().multiply(execution.getQuantity())) : BigDecimal.ZERO);

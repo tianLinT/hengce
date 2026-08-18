@@ -21,6 +21,7 @@
       <span>达标 <strong>{{ pool.qualifiedCount }}</strong> 只</span>
       <span>最高分 <strong>{{ pool.highestScore ?? '--' }}</strong></span>
       <span>资金共振 <strong>{{ pool.fundFlowAvailable ? '已启用' : '暂不可用' }}</strong></span>
+      <span>买入门禁 <strong :class="pool.buyAllowed === false ? 'price-down' : ''">{{ pool.buyAllowed === false ? '仅观察' : '允许' }}</strong><small v-if="pool.buyBlockReason">{{ pool.buyBlockReason }}</small></span>
       <span>{{ pool.scanScope }}</span>
     </div>
 
@@ -54,6 +55,11 @@
           </a-tooltip>
         </template>
         <template v-else-if="column.dataIndex === 'riskLevel'"><a-tag :color="riskColor(record.riskLevel)">{{ record.riskLevel }}</a-tag></template>
+        <template v-else-if="column.dataIndex === 'buyAllowed'">
+          <a-tooltip :title="record.buyAllowed === false ? record.buyBlockReason : '新增买入门禁通过，可继续进入详细分析'">
+            <a-tag :color="record.buyAllowed === false ? 'orange' : 'green'">{{ record.buyAllowed === false ? '仅观察' : '可分析' }}</a-tag>
+          </a-tooltip>
+        </template>
         <template v-else-if="column.dataIndex === 'action'"><a-button type="link" size="small" @click="$emit('analyze', record)"><LineChartOutlined />详细分析</a-button></template>
       </template>
       <template #emptyText><a-empty :description="emptyDescription" /></template>
@@ -72,7 +78,7 @@
   const loading = ref(false);
   const minAverageAmountWan = ref(0);
   const form = reactive({ mode: 'CLOSE', securityType: 'STOCK', minScore: 50, limit: 20 });
-  const pool = reactive({ mode: 'CLOSE', quoteDate: '', realtimeQuoteTime: '', generatedTime: '', totalUniverseCount: 0, localDataSecurityCount: 0, coveragePct: 0, fullMarketComparable: false, scannedCount: 0, qualifiedCount: 0, closeQualifiedCount: 0, realtimeRequestedCount: 0, realtimeAvailableCount: 0, realtimeDelayedCount: 0, intradayAvailable: false, insufficientHistoryCount: 0, staleQuoteCount: 0, excludedNameCount: 0, lowLiquidityCount: 0, insufficientMetricCount: 0, belowScoreCount: 0, highestScore: undefined, fundFlowAvailable: false, scanScope: '', dataNote: '', diagnostics: [], candidates: [] });
+  const pool = reactive({ mode: 'CLOSE', quoteDate: '', realtimeQuoteTime: '', generatedTime: '', totalUniverseCount: 0, localDataSecurityCount: 0, coveragePct: 0, fullMarketComparable: false, scannedCount: 0, qualifiedCount: 0, closeQualifiedCount: 0, realtimeRequestedCount: 0, realtimeAvailableCount: 0, realtimeDelayedCount: 0, intradayAvailable: false, insufficientHistoryCount: 0, staleQuoteCount: 0, excludedNameCount: 0, lowLiquidityCount: 0, insufficientMetricCount: 0, belowScoreCount: 0, highestScore: undefined, fundFlowAvailable: false, scanScope: '', dataNote: '', diagnostics: [], buyAllowed: true, buyBlockReason: '', candidates: [] });
   const modeOptions = [{ label: '收盘筛选', value: 'CLOSE' }, { label: '盘中判断', value: 'INTRADAY' }];
   const typeOptions = [{ label: 'A股', value: 'STOCK' }, { label: 'ETF', value: 'ETF' }, { label: '全部', value: 'ALL' }];
   const columns = [
@@ -83,7 +89,7 @@
     { title: '参考买入区间', dataIndex: 'entryRange', width: 150, align: 'right' }, { title: '止损', dataIndex: 'stopLoss', width: 90, align: 'right' },
     { title: '目标', dataIndex: 'targetPrice', width: 90, align: 'right' }, { title: '20日日均额', dataIndex: 'averageAmount20', width: 115, align: 'right' },
     { title: '资金板块共振', dataIndex: 'capitalFlowStatus', width: 140 }, { title: '波动风险', dataIndex: 'riskLevel', width: 90 },
-    { title: '操作', dataIndex: 'action', width: 110, fixed: 'right' },
+    { title: '买入状态', dataIndex: 'buyAllowed', width: 110 }, { title: '操作', dataIndex: 'action', width: 110, fixed: 'right' },
   ];
   const diagnosticMessage = computed(() => (pool.diagnostics || []).join('；'));
   const emptyDescription = computed(() => {
@@ -104,6 +110,8 @@
       股票名称: item.securityName,
       代码: item.symbol,
       候选结论: item.candidateLevel,
+      买入状态: item.buyAllowed === false ? '仅观察' : '可进入分析',
+      风控原因: item.buyBlockReason || '',
       评分: item.totalScore,
       扫描模式: item.intraday ? '盘中临时' : '收盘确认',
       当前价格: formatPrice(item.intraday ? item.currentPrice : item.closePrice),
@@ -153,7 +161,7 @@
   function signedPct(value) { return value == null ? '--' : `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%`; }
   function formatAmount(value) { if (value == null) return '--'; const n = Math.abs(Number(value)); return n >= 1e8 ? `${(Number(value) / 1e8).toFixed(2)}亿` : `${(Number(value) / 1e4).toFixed(2)}万`; }
   function priceClass(value) { return Number(value) > 0 ? 'price-up' : Number(value) < 0 ? 'price-down' : ''; }
-  function levelColor(level) { return level === '重点关注' ? 'red' : level === '参考买入' ? 'volcano' : 'orange'; }
+  function levelColor(level) { return level === '重点关注' ? 'red' : level === '参考买入' ? 'volcano' : level === '仅观察' ? 'default' : 'orange'; }
   function riskColor(level) { return level === '较低' ? 'green' : level === '较高' ? 'red' : 'orange'; }
 </script>
 

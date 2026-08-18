@@ -16,21 +16,28 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PositionS
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BacktestPointVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BacktestOrderVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BacktestResultVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BacktestFactorAttributionVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BacktestTradeVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BatchBacktestItemVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BatchBacktestResultVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorScoreVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.OrderReasonStatVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioOverviewVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioSettingVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PositionVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.StockDecisionVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.SegmentedBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.StrategyAdjustmentSuggestionVO;
+import net.lab1024.sa.admin.module.business.quant.intraday.service.QuantMarketSession;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantCorporateActionDao;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantCorporateActionEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeQuoteVO;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
+import net.lab1024.sa.admin.module.business.quant.monitor.domain.vo.QuantRiskGateResult;
 import net.lab1024.sa.admin.module.business.quant.monitor.service.QuantRiskGateService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
 import net.lab1024.sa.admin.util.AdminRequestUtil;
@@ -95,6 +102,14 @@ public class QuantDecisionService {
     private QuantRiskGateService riskGateService;
     @Resource
     private QuantBacktestUniverseService backtestUniverseService;
+    @Resource
+    private QuantCorporateActionDao corporateActionDao;
+    @Resource
+    private QuantCorporateActionBacktestService corporateActionBacktestService;
+    @Resource
+    private QuantFactorScoreSnapshotService factorScoreSnapshotService;
+    @Resource
+    private QuantFactorPercentileService factorPercentileService;
 
     public ResponseDTO<PortfolioOverviewVO> getOverview(boolean forceRefresh) {
         Long employeeId = currentEmployeeId();
@@ -234,8 +249,9 @@ public class QuantDecisionService {
             return ResponseDTO.ok(result);
         }
 
+        QuantFactorConfigEntity activeConfig = factorConfigService.getConfig();
         QuantDecisionEngine.Metrics metrics = decisionEngine.evaluate(quotes, quotes.size() - 1,
-                factorConfigService.getConfig(), security.getSecurityType());
+                activeConfig, security.getSecurityType());
         if (!metrics.isSufficient()) {
             result.setDataSufficient(false);
             result.setAction("WAIT");
@@ -245,19 +261,69 @@ public class QuantDecisionService {
         }
         QuantPositionEntity position = findPosition(employeeId, form.getSecurityId());
         QuantPortfolioSettingEntity setting = getOrCreateSetting(employeeId);
-        BigDecimal currentPrice = resolveCurrentPrice(security, quotes, Boolean.TRUE.equals(form.getForceRefresh()));
-        populateDecision(result, security, quotes.get(quotes.size() - 1).getTradeDate(), metrics, position, setting, currentPrice);
-        applyBuyGate(employeeId, result);
+        PriceFreshnessResult priceResult = resolveCurrentPrice(security, quotes, Boolean.TRUE.equals(form.getForceRefresh()));
+        populateDecision(result, security, quotes.get(quotes.size() - 1).getTradeDate(), metrics, position, setting, priceResult.getPrice());
+        applyDataFreshnessBuyGate(result, priceResult);
+        applyBuyGate(employeeId, result, setting);
+        populateFactorPercentiles(security, quotes.get(quotes.size() - 1).getTradeDate(), metrics, activeConfig, result);
+        persistFactorSnapshot(employeeId, security, quotes.get(quotes.size() - 1).getTradeDate(), metrics, activeConfig, result);
         return ResponseDTO.ok(result);
     }
 
-    private void applyBuyGate(Long employeeId, StockDecisionVO result) {
-        if (riskGateService == null || !("BUY".equals(result.getAction()) || "ADD".equals(result.getAction()))) return;
+
+    private void populateFactorPercentiles(QuantSecurityEntity security, LocalDate quoteDate,
+                                           QuantDecisionEngine.Metrics metrics, QuantFactorConfigEntity activeConfig,
+                                           StockDecisionVO result) {
+        if (factorPercentileService == null) return;
+        result.setFactorPercentiles(factorPercentileService.calculateMarketPercentiles(security, quoteDate, activeConfig, metrics));
+    }
+    private void persistFactorSnapshot(Long employeeId, QuantSecurityEntity security, LocalDate quoteDate,
+                                       QuantDecisionEngine.Metrics metrics, QuantFactorConfigEntity activeConfig,
+                                       StockDecisionVO result) {
+        if (factorScoreSnapshotService == null) return;
+        QuantFactorScoreSnapshotService.SnapshotSaveResult snapshot = factorScoreSnapshotService
+                .saveStockDecisionSnapshot(employeeId, security, quoteDate, metrics, activeConfig, result);
+        result.setScoreSnapshotId(snapshot.getSnapshotId());
+        result.setFactorSnapshotNote(snapshot.getNote());
+        result.setFactorDataCutoffDate(snapshot.getDataCutoffDate() == null ? quoteDate : snapshot.getDataCutoffDate());
+        result.setFinancialDisclosureDate(snapshot.getFinancialDisclosureDate());
+        result.setStrategyVersionName(snapshot.getStrategyVersionName());
+    }
+
+    private void applyBuyGate(Long employeeId, StockDecisionVO result, QuantPortfolioSettingEntity setting) {
+        if (riskGateService == null) return;
+        if (!("BUY".equals(result.getAction()) || "ADD".equals(result.getAction()))) {
+            result.setBuyAllowed(true);
+            result.setRiskGateStatus("OPEN");
+            result.getRiskGateReasons().add("当前不是新增买入动作，减仓/止损/退出不受新增买入门禁阻断");
+            return;
+        }
         Long activeVersionId = quantStrategyVersionService.list().stream()
                 .filter(item -> Boolean.TRUE.equals(item.getActiveFlag())).map(item -> item.getVersionId()).findFirst().orElse(null);
-        QuantRiskGateService.EvaluationSnapshot snapshot = riskGateService.evaluate(employeeId, "FACTOR_VERSION", activeVersionId, true);
-        if (snapshot.getResult().isBuyAllowed()) return;
-        String reason = "统一买入门禁已关闭：" + snapshot.getResult().reasonText();
+        QuantRiskGateService.BuyRequest request = new QuantRiskGateService.BuyRequest();
+        request.setEmployeeId(employeeId);
+        request.setStrategyScope("FACTOR_VERSION");
+        request.setStrategyRefId(activeVersionId);
+        request.setPlannedBuyAmount(result.getRecommendedTradeAmount());
+        request.setPlannedRiskAmount(resolvePlannedRiskAmount(result));
+        request.setCurrentSecurityPositionAmount(resolveSecurityPositionAmount(result));
+        request.setCurrentTotalPositionAmount(resolveCurrentTotalPositionAmount(employeeId, result.getSecurityId(), result.getCurrentPrice()));
+        request.setTotalEquity(setting.getTotalCapital());
+        request.setAvailableCash(setting.getTotalCapital().subtract(request.getCurrentTotalPositionAmount()).max(BigDecimal.ZERO));
+        request.setMaxTotalPositionPct(setting.getMaxTotalPositionPct());
+        request.setMaxSinglePositionPct(setting.getMaxSinglePositionPct());
+        request.setRiskBudgetPct(setting.getRiskBudgetPct());
+        QuantRiskGateResult gateResult = riskGateService.evaluateBuyRequest(request);
+        result.setBuyAllowed(gateResult.isBuyAllowed());
+        result.setRiskGateStatus(gateResult.getGateStatus());
+        result.getRiskGateReasons().addAll(gateResult.getReasons().stream()
+                .map(QuantRiskGateResult.Reason::getMessage).collect(Collectors.toList()));
+        if (gateResult.isBuyAllowed()) {
+            result.getRiskGateReasons().add("新增买入门禁通过：现金、总仓位、单只仓位和单笔风险预算未触发拦截");
+            return;
+        }
+        String reason = "统一买入门禁已拦截：" + gateResult.reasonText();
+        result.setBuyBlockReason(reason);
         result.setAction(Boolean.TRUE.equals(result.getHeldFlag()) ? "HOLD" : "WAIT");
         result.setActionLabel(Boolean.TRUE.equals(result.getHeldFlag()) ? "持有观察" : "暂时观望");
         result.setTradeSide("NONE");
@@ -268,19 +334,21 @@ public class QuantDecisionService {
         result.setEstimatedRemainingQuantity(result.getQuantity() == null ? BigDecimal.ZERO : result.getQuantity());
         result.setEstimatedRemainingAmount(result.getCurrentPrice().multiply(result.getEstimatedRemainingQuantity()).setScale(2, RoundingMode.HALF_UP));
         result.setPositionPlanDescription(reason + "；本次不新增仓位，风险退出动作始终允许");
-        result.setDataNote(result.getDataNote() + "；" + reason);
+        result.setDataNote(appendNote(result.getDataNote(), reason));
         result.getRisks().add(0, reason);
     }
 
     public ResponseDTO<BacktestResultVO> backtest(BacktestForm form) {
         QuantSecurityEntity security = marketService.getSecurity(form.getSecurityId());
         quantDataQualityService.requireComplete(form.getSecurityId(), "回测");
-        List<QuantDailyQuoteEntity> quotes = loadDailyQuotes(form.getSecurityId());
+        String adjustType = normalizeAdjustType(form.getAdjustType());
+        form.setAdjustType(adjustType);
+        List<QuantDailyQuoteEntity> quotes = loadDailyQuotes(form.getSecurityId(), adjustType);
         if (quotes.size() < 61) {
-            return ResponseDTO.userErrorParam("回测至少需要61个交易日的前复权日K数据");
+            return ResponseDTO.userErrorParam("回测至少需要61个交易日的" + adjustTypeName(adjustType) + "日K数据");
         }
         LocalDate requestedStart = form.getStartDate();
-        LocalDate requestedEnd = form.getEndDate();
+        LocalDate requestedEnd = normalizeCompletedDailyEndDate(form.getEndDate());
         if (requestedStart != null && requestedEnd != null && requestedStart.isAfter(requestedEnd)) {
             return ResponseDTO.userErrorParam("开始日期不能晚于结束日期");
         }
@@ -297,7 +365,8 @@ public class QuantDecisionService {
     }
 
     public ResponseDTO<BatchBacktestResultVO> batchBacktest(BatchBacktestForm form) {
-        if (form.getStartDate() != null && form.getEndDate() != null && form.getStartDate().isAfter(form.getEndDate())) {
+        LocalDate requestedEnd = normalizeCompletedDailyEndDate(form.getEndDate());
+        if (form.getStartDate() != null && requestedEnd != null && form.getStartDate().isAfter(requestedEnd)) {
             return ResponseDTO.userErrorParam("开始日期不能晚于结束日期");
         }
         QuantFactorConfigEntity backtestConfig = quantStrategyVersionService.getConfig(form.getStrategyVersionId());
@@ -327,7 +396,7 @@ public class QuantDecisionService {
 
         BacktestForm singleForm = new BacktestForm();
         singleForm.setStartDate(form.getStartDate());
-        singleForm.setEndDate(form.getEndDate());
+        singleForm.setEndDate(requestedEnd);
         singleForm.setInitialCapital(form.getInitialCapital());
         singleForm.setMaxTotalPositionPct(form.getMaxTotalPositionPct());
         singleForm.setMaxSinglePositionPct(form.getMaxSinglePositionPct());
@@ -337,14 +406,16 @@ public class QuantDecisionService {
         singleForm.setStampDutyRate(form.getStampDutyRate());
         singleForm.setTransferFeeRate(form.getTransferFeeRate());
         singleForm.setSlippageRate(form.getSlippageRate());
+        singleForm.setMaxParticipationPct(form.getMaxParticipationPct());
+        singleForm.setAdjustType(normalizeAdjustType(form.getAdjustType()));
         for (QuantSecurityEntity security : securities) {
             try {
-                List<QuantDailyQuoteEntity> quotes = loadDailyQuotes(security.getSecurityId());
+                List<QuantDailyQuoteEntity> quotes = loadDailyQuotes(security.getSecurityId(), singleForm.getAdjustType());
                 int startIndex = Math.max(60, findStartIndex(quotes, form.getStartDate()));
                 if (form.getStartDate() == null) {
                     startIndex = Math.max(60, quotes.size() - 250);
                 }
-                int endIndex = findEndIndex(quotes, form.getEndDate());
+                int endIndex = findEndIndex(quotes, requestedEnd);
                 if (quotes.size() < 61 || startIndex > endIndex) {
                     continue;
                 }
@@ -459,6 +530,7 @@ public class QuantDecisionService {
         target.setStampDutyRate(source.getStampDutyRate());
         target.setTransferFeeRate(source.getTransferFeeRate());
         target.setSlippageRate(source.getSlippageRate());
+        target.setMaxParticipationPct(source.getMaxParticipationPct());
         target.setLimit(source.getLimit());
         return target;
     }
@@ -601,9 +673,10 @@ public class QuantDecisionService {
         int noTradeCount = 0;
         List<BigDecimal> returns = new ArrayList<>();
         List<BigDecimal> drawdowns = new ArrayList<>();
+        LocalDate requestedEnd = normalizeCompletedDailyEndDate(form.getEndDate());
         BacktestForm singleForm = new BacktestForm();
         singleForm.setStartDate(form.getStartDate());
-        singleForm.setEndDate(form.getEndDate());
+        singleForm.setEndDate(requestedEnd);
         singleForm.setInitialCapital(form.getInitialCapital());
         singleForm.setMaxTotalPositionPct(form.getMaxTotalPositionPct());
         singleForm.setMaxSinglePositionPct(form.getMaxSinglePositionPct());
@@ -613,6 +686,7 @@ public class QuantDecisionService {
         singleForm.setStampDutyRate(form.getStampDutyRate());
         singleForm.setTransferFeeRate(form.getTransferFeeRate());
         singleForm.setSlippageRate(form.getSlippageRate());
+        singleForm.setMaxParticipationPct(form.getMaxParticipationPct());
 
         for (BatchBacktestSample sample : samples) {
             if (sample.validationStartIndex < 0) continue;
@@ -701,7 +775,9 @@ public class QuantDecisionService {
         result.setSecurityId(security.getSecurityId()); result.setSymbol(security.getSymbol());
         result.setSecurityName(security.getSecurityName()); result.setStartDate(quotes.get(startIndex).getTradeDate());
         result.setEndDate(quotes.get(endIndex).getTradeDate()); result.setInitialCapital(money(form.getInitialCapital()));
-        result.setStrategyDescription("T日收盘评分、T+1交易日成交；按风险预算和仓位上限计算100股整数手，并执行最低佣金、税费、滑点、停牌、涨跌停、部分减仓和冷静期");
+        String adjustType = normalizeAdjustType(form.getAdjustType());
+        result.setAdjustType(adjustType);
+        result.setStrategyDescription("T日收盘评分、T+1交易日成交；按风险预算和仓位上限计算100股整数手，并执行最低佣金、税费、滑点、停牌、涨跌停、部分减仓和冷静期；复权口径：" + adjustTypeName(adjustType));
 
         BigDecimal cash = form.getInitialCapital();
         BigDecimal quantity = BigDecimal.ZERO;
@@ -715,8 +791,16 @@ public class QuantDecisionService {
         BigDecimal peakEquity = form.getInitialCapital();
         BigDecimal maxDrawdown = BigDecimal.ZERO;
         BigDecimal totalFee = BigDecimal.ZERO;
+        Map<String, FactorExposure> openFactorExposureMap = new HashMap<>();
+        Map<String, FactorAttributionAccumulator> factorAttributionMap = new HashMap<>();
         int buyIndex = -1;
         int lastExitIndex = Integer.MIN_VALUE / 2;
+        List<QuantCorporateActionEntity> corporateActions = loadCorporateActions(security.getSecurityId(), result.getStartDate(),
+                result.getEndDate(), adjustType);
+        int corporateActionCount = 0;
+        BigDecimal corporateActionCashAmount = BigDecimal.ZERO;
+        BigDecimal corporateActionShareDelta = BigDecimal.ZERO;
+        StringBuilder corporateActionNote = new StringBuilder();
 
         for (int i = startIndex; i <= endIndex; i++) {
             QuantDailyQuoteEntity today = quotes.get(i);
@@ -725,6 +809,23 @@ public class QuantDecisionService {
             LocalDate signalDate = quotes.get(i - 1).getTradeDate();
             BigDecimal open = today.getOpenPrice();
             boolean soldToday = false;
+
+            if (quantity.signum() > 0) {
+                QuantCorporateActionBacktestService.Adjustment adjustment = corporateActionBacktestService.apply(
+                        today.getTradeDate(), quantity, positionCost, averageEntryPrice, stopLoss, targetPrice, cash, corporateActions);
+                if (adjustment.isApplied()) {
+                    cash = cash.add(adjustment.getCashDelta());
+                    quantity = adjustment.getQuantity();
+                    positionCost = adjustment.getPositionCost();
+                    averageEntryPrice = adjustment.getAveragePrice();
+                    stopLoss = adjustment.getStopLoss();
+                    targetPrice = adjustment.getTargetPrice();
+                    corporateActionCount += adjustment.getActionCount();
+                    corporateActionCashAmount = corporateActionCashAmount.add(adjustment.getCashDelta());
+                    corporateActionShareDelta = corporateActionShareDelta.add(adjustment.getShareDelta());
+                    appendCorporateActionNote(corporateActionNote, today.getTradeDate(), adjustment.getNote());
+                }
+            }
 
             if (quantity.signum() > 0) {
                 String exitReason = null;
@@ -758,6 +859,7 @@ public class QuantDecisionService {
                         BigDecimal buyFeePart = costBasis.subtract(averageEntryPrice.multiply(soldQuantity)).max(BigDecimal.ZERO);
                         BigDecimal gross = execution.getPrice().multiply(soldQuantity);
                         BigDecimal profit = gross.subtract(execution.getFee()).subtract(costBasis);
+                        recordFactorAttribution(factorAttributionMap, openFactorExposureMap, costBasis, positionCost, profit);
                         cash = cash.add(gross.subtract(execution.getFee()));
                         positionCost = positionCost.subtract(costBasis).max(BigDecimal.ZERO);
                         quantity = quantity.subtract(soldQuantity);
@@ -767,6 +869,7 @@ public class QuantDecisionService {
                         soldToday = true;
                         if (quantity.signum() == 0) {
                             positionCost = BigDecimal.ZERO; averageEntryPrice = BigDecimal.ZERO; stopLoss = null; targetPrice = null;
+                            openFactorExposureMap.clear();
                             firstBuyDate = null; lastBuyDate = null; lastExitIndex = i; buyIndex = -1;
                         }
                     }
@@ -786,6 +889,7 @@ public class QuantDecisionService {
                     BigDecimal oldGross = averageEntryPrice.multiply(quantity);
                     BigDecimal amount = execution.getPrice().multiply(execution.getQuantity());
                     BigDecimal newQuantity = quantity.add(execution.getQuantity());
+                    mergeFactorExposure(openFactorExposureMap, signal, amount);
                     averageEntryPrice = oldGross.add(amount).divide(newQuantity, 8, RoundingMode.HALF_UP);
                     positionCost = positionCost.add(amount).add(execution.getFee());
                     cash = cash.subtract(amount.add(execution.getFee()));
@@ -816,6 +920,7 @@ public class QuantDecisionService {
             if (execution.isAccepted()) {
                 BigDecimal gross = execution.getPrice().multiply(quantity);
                 BigDecimal profit = gross.subtract(execution.getFee()).subtract(positionCost);
+                recordFactorAttribution(factorAttributionMap, openFactorExposureMap, positionCost, positionCost, profit);
                 BigDecimal buyFeePart = positionCost.subtract(averageEntryPrice.multiply(quantity)).max(BigDecimal.ZERO);
                 cash = cash.add(gross.subtract(execution.getFee())); totalFee = totalFee.add(execution.getFee());
                 result.getTrades().add(buildTrade(signalDate, firstBuyDate, last.getTradeDate(), averageEntryPrice,
@@ -838,14 +943,74 @@ public class QuantDecisionService {
         double annualized = Math.pow(finalEquity.divide(form.getInitialCapital(), 10, RoundingMode.HALF_UP).doubleValue(), 365.0 / calendarDays) - 1;
         result.setAnnualizedReturnPct(BigDecimal.valueOf(annualized * 100).setScale(2, RoundingMode.HALF_UP));
         result.setTotalFee(money(totalFee));
+        result.setCorporateActionCount(corporateActionCount);
+        result.setCorporateActionCashAmount(money(corporateActionCashAmount));
+        result.setCorporateActionShareDelta(corporateActionShareDelta);
+        result.setCorporateActionNote(resolveCorporateActionNote(adjustType, corporateActionNote));
         populateBacktestRiskMetrics(result);
+        result.getFactorAttributions().addAll(buildFactorAttributions(factorAttributionMap, finalEquity.subtract(form.getInitialCapital())));
         return result;
     }
 
+    private void mergeFactorExposure(Map<String, FactorExposure> openMap, QuantDecisionEngine.Metrics signal, BigDecimal entryAmount) {
+        if (signal == null || signal.getFactors() == null || entryAmount == null || entryAmount.signum() <= 0) return;
+        for (FactorScoreVO factor : signal.getFactors()) {
+            if (factor.getScore() == null || factor.getScore() <= 0 || factor.getMaxScore() == null || factor.getMaxScore() <= 0) continue;
+            FactorExposure exposure = openMap.computeIfAbsent(factor.getFactorCode(), key -> new FactorExposure(factor.getFactorCode(), factor.getFactorName()));
+            exposure.entryAmount = exposure.entryAmount.add(entryAmount);
+            exposure.scoreAmount = exposure.scoreAmount.add(BigDecimal.valueOf(factor.getScore()).multiply(entryAmount));
+        }
+    }
+
+    private void recordFactorAttribution(Map<String, FactorAttributionAccumulator> attributionMap,
+                                         Map<String, FactorExposure> openMap,
+                                         BigDecimal soldCostBasis,
+                                         BigDecimal positionCostBeforeSale,
+                                         BigDecimal profit) {
+        if (openMap.isEmpty() || soldCostBasis == null || soldCostBasis.signum() <= 0 || profit == null) return;
+        Map<String, BigDecimal> avgScoreMap = new HashMap<>();
+        BigDecimal scoreSum = BigDecimal.ZERO;
+        for (FactorExposure exposure : openMap.values()) {
+            BigDecimal avgScore = exposure.averageScore();
+            if (avgScore.signum() <= 0) continue;
+            avgScoreMap.put(exposure.factorCode, avgScore);
+            scoreSum = scoreSum.add(avgScore);
+        }
+        if (avgScoreMap.isEmpty()) return;
+        BigDecimal reduceRatio = positionCostBeforeSale == null || positionCostBeforeSale.signum() <= 0
+                ? BigDecimal.ONE : soldCostBasis.divide(positionCostBeforeSale, 8, RoundingMode.HALF_UP).min(BigDecimal.ONE).max(BigDecimal.ZERO);
+        int activeCount = avgScoreMap.size();
+        for (FactorExposure exposure : openMap.values()) {
+            BigDecimal avgScore = avgScoreMap.get(exposure.factorCode);
+            if (avgScore == null) continue;
+            BigDecimal share = scoreSum.signum() == 0 ? BigDecimal.ONE.divide(BigDecimal.valueOf(activeCount), 8, RoundingMode.HALF_UP)
+                    : avgScore.divide(scoreSum, 8, RoundingMode.HALF_UP);
+            BigDecimal partProfit = profit.multiply(share);
+            BigDecimal partCost = soldCostBasis.multiply(share);
+            FactorAttributionAccumulator accumulator = attributionMap.computeIfAbsent(exposure.factorCode,
+                    key -> new FactorAttributionAccumulator(exposure.factorCode, exposure.factorName));
+            accumulator.record(avgScore, partCost, partProfit);
+        }
+        for (FactorExposure exposure : openMap.values()) {
+            exposure.entryAmount = exposure.entryAmount.subtract(exposure.entryAmount.multiply(reduceRatio)).max(BigDecimal.ZERO);
+            exposure.scoreAmount = exposure.scoreAmount.subtract(exposure.scoreAmount.multiply(reduceRatio)).max(BigDecimal.ZERO);
+        }
+        openMap.entrySet().removeIf(entry -> entry.getValue().entryAmount.compareTo(new BigDecimal("0.0001")) <= 0);
+    }
+
+    private List<BacktestFactorAttributionVO> buildFactorAttributions(Map<String, FactorAttributionAccumulator> attributionMap,
+                                                                      BigDecimal totalProfit) {
+        if (attributionMap.isEmpty()) return Collections.emptyList();
+        BigDecimal denominator = totalProfit == null ? BigDecimal.ZERO : totalProfit.abs();
+        return attributionMap.values().stream()
+                .sorted((left, right) -> right.profitAmount.abs().compareTo(left.profitAmount.abs()))
+                .map(item -> item.toVO(denominator))
+                .collect(Collectors.toList());
+    }
     private void addOrder(BacktestResultVO result, QuantTradeExecutionEngine.Execution execution, BigDecimal requested) {
         BacktestOrderVO order = new BacktestOrderVO();
         order.setSignalDate(execution.getSignalDate()); order.setOrderDate(execution.getOrderDate()); order.setSide(execution.getSide());
-        order.setStatus(execution.isAccepted() ? "FILLED" : "FAILED");
+        order.setStatus(execution.isAccepted() ? (execution.isPartial() ? "PARTIAL_FILLED" : "FILLED") : "FAILED");
         order.setRequestedQuantity(requested == null ? execution.getQuantity() : requested);
         order.setFilledQuantity(execution.isAccepted() ? execution.getQuantity() : BigDecimal.ZERO);
         order.setFillPrice(execution.isAccepted() ? price(execution.getPrice()) : null);
@@ -898,12 +1063,42 @@ public class QuantDecisionService {
                 : BigDecimal.valueOf(holdingDays).divide(BigDecimal.valueOf(tradeCount), 2, RoundingMode.HALF_UP));
         result.setConsecutiveLossCount(maxLosses);
         result.setFailedOrderCount((int) result.getOrders().stream().filter(item -> "FAILED".equals(item.getStatus())).count());
+        result.setPartialOrderCount((int) result.getOrders().stream().filter(item -> "PARTIAL_FILLED".equals(item.getStatus())).count());
+        result.setCancelledOrderCount((int) result.getOrders().stream().filter(item -> "CANCELLED".equals(item.getStatus())).count());
+        result.setFailedOrderStats(orderReasonStats(result.getOrders(), "FAILED"));
+        result.setPartialOrderStats(orderReasonStats(result.getOrders(), "PARTIAL_FILLED"));
         result.setSharpeRatio(calculateSharpe(result.getEquityCurve()));
         BigDecimal drawdown = result.getMaxDrawdownPct() == null ? BigDecimal.ZERO : result.getMaxDrawdownPct().abs();
         result.setCalmarRatio(drawdown.signum() == 0 ? BigDecimal.ZERO
                 : result.getAnnualizedReturnPct().divide(drawdown, 2, RoundingMode.HALF_UP));
     }
 
+
+    private List<OrderReasonStatVO> orderReasonStats(List<BacktestOrderVO> orders, String status) {
+        Map<String, Integer> grouped = new HashMap<>();
+        for (BacktestOrderVO order : orders) {
+            if (!status.equals(order.getStatus())) continue;
+            String reason = normalizeOrderReason(order.getReason());
+            grouped.put(reason, grouped.getOrDefault(reason, 0) + 1);
+        }
+        return grouped.entrySet().stream()
+                .sorted((left, right) -> right.getValue().compareTo(left.getValue()))
+                .map(entry -> {
+                    OrderReasonStatVO item = new OrderReasonStatVO();
+                    item.setStatus(status); item.setReason(entry.getKey()); item.setCount(entry.getValue());
+                    return item;
+                }).collect(Collectors.toList());
+    }
+
+    private String normalizeOrderReason(String reason) {
+        if (reason == null || reason.trim().isEmpty()) return "未记录原因";
+        String normalized = reason.trim();
+        int separator = normalized.indexOf("，");
+        if (separator > 0) normalized = normalized.substring(0, separator);
+        separator = normalized.indexOf(";");
+        if (separator > 0) normalized = normalized.substring(0, separator);
+        return normalized.length() > 80 ? normalized.substring(0, 80) : normalized;
+    }
     private BigDecimal calculateSharpe(List<BacktestPointVO> curve) {
         if (curve.size() < 3) return BigDecimal.ZERO;
         List<Double> returns = new ArrayList<>();
@@ -929,6 +1124,8 @@ public class QuantDecisionService {
         result.setCurrentPrice(price(currentPrice));
         result.setDataSufficient(metrics.isSufficient());
         result.setDataNote("基于前复权日K的5-20个交易日波段研究，不构成投资建议");
+        result.setBuyAllowed(true);
+        result.setRiskGateStatus("OPEN");
         result.setTotalScore(metrics.getScore());
         result.setFactors(metrics.getFactors());
         result.setHorizon("5-20个交易日");
@@ -1123,18 +1320,121 @@ public class QuantDecisionService {
         }
     }
 
-    private BigDecimal resolveCurrentPrice(QuantSecurityEntity security, List<QuantDailyQuoteEntity> quotes, boolean forceRefresh) {
+    private PriceFreshnessResult resolveCurrentPrice(QuantSecurityEntity security, List<QuantDailyQuoteEntity> quotes, boolean forceRefresh) {
+        BigDecimal latestClose = validClose(quotes.get(quotes.size() - 1));
         Map<Long, RealtimeQuoteVO> quoteMap = loadRealtimeQuoteMap(Collections.singletonList(security), forceRefresh);
         RealtimeQuoteVO realtime = quoteMap.get(security.getSecurityId());
-        return realtime == null || realtime.getLastPrice() == null ? validClose(quotes.get(quotes.size() - 1)) : realtime.getLastPrice();
+        if (realtime == null) {
+            return new PriceFreshnessResult(latestClose, forceRefresh,
+                    forceRefresh ? "实时行情暂不可用，已回退最近正式收盘价，禁止新增买入参考" : null);
+        }
+        boolean marketOpen = QuantMarketSession.isContinuousTrading(realtime.getSession());
+        boolean strictFreshness = forceRefresh || marketOpen;
+        if (realtime.getLastPrice() == null || realtime.getLastPrice().signum() <= 0) {
+            return new PriceFreshnessResult(latestClose, strictFreshness, "实时行情价格无效，已回退最近正式收盘价，禁止新增买入参考");
+        }
+        if (Boolean.TRUE.equals(realtime.getDelayedFlag())) {
+            return new PriceFreshnessResult(realtime.getLastPrice(), strictFreshness, "实时行情已延迟，禁止新增买入参考；减仓、止损和退出信号仍保留");
+        }
+        return new PriceFreshnessResult(realtime.getLastPrice(), false, null);
+    }
+
+    private void applyDataFreshnessBuyGate(StockDecisionVO result, PriceFreshnessResult priceResult) {
+        if (priceResult == null || !priceResult.isBuyGateBlocked() || !("BUY".equals(result.getAction()) || "ADD".equals(result.getAction()))) return;
+        String reason = priceResult.getNote() == null ? "行情新鲜度不合格，禁止新增买入参考" : priceResult.getNote();
+        boolean held = Boolean.TRUE.equals(result.getHeldFlag());
+        result.setAction(held ? "HOLD" : "WAIT");
+        result.setActionLabel(held ? "继续持有" : "暂时观望");
+        result.setTradeSide("NONE");
+        result.setRecommendedTradeQuantity(BigDecimal.ZERO);
+        result.setRecommendedTradeAmount(BigDecimal.ZERO);
+        result.setOperationRatioPct(BigDecimal.ZERO);
+        result.setTargetPositionPct(result.getPositionPct() == null ? BigDecimal.ZERO : result.getPositionPct());
+        BigDecimal currentQuantity = result.getQuantity() == null ? BigDecimal.ZERO : result.getQuantity();
+        result.setEstimatedRemainingQuantity(currentQuantity.stripTrailingZeros());
+        result.setEstimatedRemainingAmount(money((result.getCurrentPrice() == null ? BigDecimal.ZERO : result.getCurrentPrice()).multiply(currentQuantity)));
+        result.setPositionPlanDescription(reason + "；本次不新增仓位，风险退出动作不受该门禁影响");
+        result.setDataNote(appendNote(result.getDataNote(), reason));
+        result.setBuyAllowed(false);
+        result.setRiskGateStatus("BLOCKED");
+        result.setBuyBlockReason(reason);
+        result.getRiskGateReasons().add(reason);
+        result.getRisks().add(0, reason);
+    }
+
+    private BigDecimal resolveCurrentTotalPositionAmount(Long employeeId, Long currentSecurityId, BigDecimal currentPrice) {
+        BigDecimal total = BigDecimal.ZERO;
+        for (QuantPositionEntity position : listOwnedPositions(employeeId)) {
+            BigDecimal price = currentSecurityId != null && currentSecurityId.equals(position.getSecurityId())
+                    ? currentPrice : latestClose(position.getSecurityId());
+            if (price == null || price.signum() <= 0) {
+                total = total.add(resolvePositionAmount(position));
+            } else {
+                total = total.add(price.multiply(position.getQuantity()));
+            }
+        }
+        return money(total);
+    }
+
+    private BigDecimal resolveSecurityPositionAmount(StockDecisionVO result) {
+        if (result == null || result.getCurrentPrice() == null || result.getQuantity() == null) return BigDecimal.ZERO;
+        return money(result.getCurrentPrice().multiply(result.getQuantity()));
+    }
+
+    private BigDecimal resolvePlannedRiskAmount(StockDecisionVO result) {
+        if (result == null || result.getCurrentPrice() == null || result.getStopLoss() == null
+                || result.getRecommendedTradeQuantity() == null) return BigDecimal.ZERO;
+        return money(result.getCurrentPrice().subtract(result.getStopLoss()).max(BigDecimal.ZERO)
+                .multiply(result.getRecommendedTradeQuantity()));
+    }
+    private String appendNote(String original, String note) {
+        if (note == null || note.trim().isEmpty()) return original;
+        if (original == null || original.trim().isEmpty()) return note;
+        if (original.contains(note)) return original;
+        return original + "；" + note;
     }
 
     private List<QuantDailyQuoteEntity> loadDailyQuotes(Long securityId) {
+        return loadDailyQuotes(securityId, ADJUST_FORWARD);
+    }
+
+    private List<QuantDailyQuoteEntity> loadDailyQuotes(Long securityId, String adjustType) {
         return dailyQuoteDao.selectList(new LambdaQueryWrapper<QuantDailyQuoteEntity>()
                 .eq(QuantDailyQuoteEntity::getSecurityId, securityId)
-                .eq(QuantDailyQuoteEntity::getAdjustType, ADJUST_FORWARD)
+                .eq(QuantDailyQuoteEntity::getAdjustType, normalizeAdjustType(adjustType))
                 .le(QuantDailyQuoteEntity::getTradeDate, quantDataQualityService.completedDailyKCutoffDate())
                 .orderByAsc(QuantDailyQuoteEntity::getTradeDate));
+    }
+
+    private List<QuantCorporateActionEntity> loadCorporateActions(Long securityId, LocalDate startDate, LocalDate endDate,
+                                                                  String adjustType) {
+        if (!corporateActionBacktestService.enabledForAdjustType(adjustType)) return Collections.emptyList();
+        return corporateActionDao.selectBySecurityIdsAndExDateRange(Collections.singletonList(securityId), startDate, endDate);
+    }
+
+    private String normalizeAdjustType(String adjustType) {
+        if ("forward_additive".equalsIgnoreCase(adjustType) || "none".equalsIgnoreCase(adjustType)) return adjustType.toLowerCase();
+        return ADJUST_FORWARD;
+    }
+
+    private String adjustTypeName(String adjustType) {
+        if ("none".equalsIgnoreCase(adjustType)) return "不复权+企业行为";
+        if ("forward_additive".equalsIgnoreCase(adjustType)) return "差值前复权";
+        return "前复权";
+    }
+
+    private String resolveCorporateActionNote(String adjustType, StringBuilder note) {
+        if (!corporateActionBacktestService.enabledForAdjustType(adjustType)) {
+            return "当前使用" + adjustTypeName(adjustType) + "价格序列，分红送转已体现在价格口径中，回测不重复叠加企业行为。";
+        }
+        if (note.length() == 0) return "当前使用不复权价格序列，回测区间内未匹配到企业行为事件。";
+        return note.length() > 500 ? note.substring(0, 500) : note.toString();
+    }
+
+    private void appendCorporateActionNote(StringBuilder builder, LocalDate tradeDate, String note) {
+        if (note == null || note.trim().isEmpty()) return;
+        if (builder.length() > 0) builder.append("；");
+        builder.append(tradeDate).append(" ").append(note);
     }
 
     private BigDecimal latestClose(Long securityId) {
@@ -1210,6 +1510,11 @@ public class QuantDecisionService {
         return quotes.size();
     }
 
+    private LocalDate normalizeCompletedDailyEndDate(LocalDate requestedEnd) {
+        LocalDate cutoffDate = quantDataQualityService.completedDailyKCutoffDate();
+        if (requestedEnd == null || requestedEnd.isAfter(cutoffDate)) return cutoffDate;
+        return requestedEnd;
+    }
     private int findEndIndex(List<QuantDailyQuoteEntity> quotes, LocalDate endDate) {
         if (endDate == null) return quotes.size() - 1;
         for (int i = quotes.size() - 1; i >= 0; i--) {
@@ -1241,6 +1546,73 @@ public class QuantDecisionService {
 
     private BigDecimal price(BigDecimal value) {
         return value == null ? null : value.max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private static class FactorExposure {
+        private final String factorCode;
+        private final String factorName;
+        private BigDecimal entryAmount = BigDecimal.ZERO;
+        private BigDecimal scoreAmount = BigDecimal.ZERO;
+
+        private FactorExposure(String factorCode, String factorName) {
+            this.factorCode = factorCode;
+            this.factorName = factorName;
+        }
+
+        private BigDecimal averageScore() {
+            if (entryAmount == null || entryAmount.signum() <= 0) return BigDecimal.ZERO;
+            return scoreAmount.divide(entryAmount, 6, RoundingMode.HALF_UP);
+        }
+    }
+
+    private class FactorAttributionAccumulator {
+        private final String factorCode;
+        private final String factorName;
+        private int tradeCount;
+        private BigDecimal scoreSum = BigDecimal.ZERO;
+        private BigDecimal costBasis = BigDecimal.ZERO;
+        private BigDecimal profitAmount = BigDecimal.ZERO;
+
+        private FactorAttributionAccumulator(String factorCode, String factorName) {
+            this.factorCode = factorCode;
+            this.factorName = factorName;
+        }
+
+        private void record(BigDecimal avgScore, BigDecimal cost, BigDecimal profit) {
+            tradeCount++;
+            scoreSum = scoreSum.add(avgScore == null ? BigDecimal.ZERO : avgScore);
+            costBasis = costBasis.add(cost == null ? BigDecimal.ZERO : cost);
+            profitAmount = profitAmount.add(profit == null ? BigDecimal.ZERO : profit);
+        }
+
+        private BacktestFactorAttributionVO toVO(BigDecimal totalProfitAbs) {
+            BacktestFactorAttributionVO vo = new BacktestFactorAttributionVO();
+            vo.setFactorCode(factorCode);
+            vo.setFactorName(factorName);
+            vo.setTradeCount(tradeCount);
+            vo.setAvgEntryScore(tradeCount == 0 ? BigDecimal.ZERO : scoreSum.divide(BigDecimal.valueOf(tradeCount), 2, RoundingMode.HALF_UP));
+            vo.setProfitAmount(money(profitAmount));
+            vo.setProfitPct(percentRatio(profitAmount, costBasis));
+            vo.setContributionPct(totalProfitAbs == null || totalProfitAbs.signum() == 0 ? BigDecimal.ZERO
+                    : profitAmount.multiply(ONE_HUNDRED).divide(totalProfitAbs, 2, RoundingMode.HALF_UP));
+            vo.setConclusion(profitAmount.signum() > 0 ? "正贡献" : profitAmount.signum() < 0 ? "负贡献" : "贡献中性");
+            return vo;
+        }
+    }
+    private static class PriceFreshnessResult {
+        private final BigDecimal price;
+        private final boolean buyGateBlocked;
+        private final String note;
+
+        private PriceFreshnessResult(BigDecimal price, boolean buyGateBlocked, String note) {
+            this.price = price;
+            this.buyGateBlocked = buyGateBlocked;
+            this.note = note;
+        }
+
+        private BigDecimal getPrice() { return price; }
+        private boolean isBuyGateBlocked() { return buyGateBlocked; }
+        private String getNote() { return note; }
     }
 
     private Long currentEmployeeId() {

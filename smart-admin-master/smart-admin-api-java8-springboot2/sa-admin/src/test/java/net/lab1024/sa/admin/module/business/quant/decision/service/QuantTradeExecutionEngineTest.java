@@ -4,6 +4,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.form.BacktestF
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantLimitPriceLookup;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketRuleService;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -66,7 +67,9 @@ class QuantTradeExecutionEngineTest {
     void shouldPreferCachedExactLimitPriceOverRuleEstimate() {
         QuantTradeExecutionEngine exactEngine = new QuantTradeExecutionEngine();
         QuantLimitPriceLookup lookup = mock(QuantLimitPriceLookup.class);
-        ReflectionTestUtils.setField(exactEngine, "limitPriceLookup", lookup);
+        QuantMarketRuleService ruleService = new QuantMarketRuleService();
+        ReflectionTestUtils.setField(ruleService, "limitPriceLookup", lookup);
+        exactEngine.setMarketRuleService(ruleService);
         QuantSecurityEntity security = stock();
         security.setSecurityId(1L);
         LocalDate tradeDate = LocalDate.of(2026, 1, 5);
@@ -98,6 +101,65 @@ class QuantTradeExecutionEngineTest {
     }
 
     @Test
+    void convertibleBondShouldAllowT0AndSkipStockLimitRule() {
+        LocalDate date = LocalDate.of(2026, 1, 5);
+        QuantSecurityEntity bond = stock();
+        bond.setSecurityType("CBOND"); bond.setCode("127114"); bond.setSecurityName("宜化转债");
+        QuantDailyQuoteEntity quote = quote("130", "130", "130", 10000);
+        quote.setPrevClose(new BigDecimal("100"));
+
+        QuantTradeExecutionEngine.Execution result = engine.sell(bond, quote, date, date,
+                new BigDecimal("10"), new BigDecimal("130"), form(), "转债T0测试");
+
+        assertTrue(result.isAccepted());
+        assertEquals(new BigDecimal("10"), result.getQuantity());
+    }
+
+    @Test
+    void etfShouldUseRuleEstimatedLimitWhenExactLimitAbsent() {
+        QuantSecurityEntity etf = stock();
+        etf.setSecurityType("ETF"); etf.setCode("510300"); etf.setSecurityName("沪深300ETF");
+        QuantDailyQuoteEntity quote = quote("1.10", "1.10", "1.10", 10000);
+        quote.setPrevClose(new BigDecimal("1.00"));
+
+        QuantTradeExecutionEngine.Execution result = engine.buy(etf, quote, LocalDate.of(2026, 1, 4),
+                new BigDecimal("100000"), BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("1.00"), form());
+
+        assertFalse(result.isAccepted());
+        assertTrue(result.getReason().contains("涨停"));
+    }
+
+    @Test
+    void shouldRejectBuyWhenDailyAmountCannotSupportOneLot() {
+        BacktestForm form = form();
+        form.setMaxParticipationPct(new BigDecimal("5"));
+        QuantDailyQuoteEntity thin = quote("10", "10.2", "9.8", 10000);
+        thin.setAmount(new BigDecimal("1000"));
+
+        QuantTradeExecutionEngine.Execution result = engine.buy(stock(), thin, LocalDate.of(2026, 1, 4),
+                new BigDecimal("100000"), BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("9"), form);
+
+        assertFalse(result.isAccepted());
+        assertTrue(result.getReason().contains("成交额不足"));
+    }
+
+    @Test
+    void sellShouldPartiallyFillWhenRequestedQuantityExceedsLiquidityCapacity() {
+        BacktestForm form = form();
+        form.setMaxParticipationPct(new BigDecimal("5"));
+        QuantDailyQuoteEntity thin = quote("10", "10.2", "9.8", 10000);
+        thin.setAmount(new BigDecimal("20000"));
+
+        QuantTradeExecutionEngine.Execution result = engine.sell(stock(), thin, LocalDate.of(2026, 1, 4),
+                LocalDate.of(2026, 1, 3), new BigDecimal("1000"), new BigDecimal("10"), form, "止盈");
+
+        assertTrue(result.isAccepted());
+        assertTrue(result.isPartial());
+        assertEquals(new BigDecimal("100"), result.getQuantity());
+        assertTrue(result.getReason().contains("部分成交"));
+    }
+
+    @Test
     void shouldRejectWhenRiskBudgetCannotBuyOneLot() {
         BacktestForm form = form(); form.setRiskBudgetPct(new BigDecimal("0.01"));
         QuantTradeExecutionEngine.Execution result = engine.buy(stock(), quote("10", "10.2", "9.8", 10000),
@@ -125,6 +187,7 @@ class QuantTradeExecutionEngineTest {
         quote.setTradeDate(LocalDate.of(2026, 1, 5));
         quote.setOpenPrice(new BigDecimal(open)); quote.setHighPrice(new BigDecimal(high));
         quote.setLowPrice(new BigDecimal(low)); quote.setClosePrice(new BigDecimal(open)); quote.setVolume(volume);
+        quote.setAmount(new BigDecimal(open).multiply(BigDecimal.valueOf(volume)));
         return quote;
     }
 }

@@ -34,6 +34,7 @@ import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
+import net.lab1024.sa.admin.module.business.quant.monitor.domain.vo.QuantRiskGateResult;
 import net.lab1024.sa.admin.module.business.quant.monitor.service.QuantRiskGateService;
 import net.lab1024.sa.admin.util.AdminRequestUtil;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
@@ -150,13 +151,25 @@ public class QuantPaperTradingService {
             return ResponseDTO.ok(result);
         }
         int availableSlots = Math.max(0, account.getMaxPositions() - held.size());
+        BigDecimal currentMarketValue = held.values().stream().map(PaperPositionVO::getMarketValue).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal todayBuyAmount = BigDecimal.ZERO;
         for (QuantCandidateVO candidate : pool.getCandidates()) {
             if (availableSlots <= 0) break;
             if (held.containsKey(candidate.getSecurityId())) continue;
             QuantSecurityEntity security = securityDao.selectById(candidate.getSecurityId());
             if (security == null) continue;
+            BigDecimal plannedBuyAmount = account.getTotalEquity().multiply(account.getMaxSinglePositionPct()).divide(ONE_HUNDRED, 2, RoundingMode.DOWN);
+            BigDecimal referencePrice = firstPositive(candidate.getCurrentPrice(), candidate.getClosePrice());
+            QuantRiskGateResult buyGate = evaluatePaperBuyGate(account, candidate.getSecurityId(), plannedBuyAmount,
+                    candidate.getStopLoss(), referencePrice, currentMarketValue, BigDecimal.ZERO, todayBuyAmount);
+            if (buyGate != null && !buyGate.isBuyAllowed()) {
+                result.getNotes().add(candidate.getSecurityName() + " " + candidate.getSymbol() + " 被买入风控拦截：" + buyGate.reasonText());
+                continue;
+            }
             createPlan(account, security, pool.getQuoteDate(), "BUY", candidate.getTotalScore(), candidate.getReasons(),
                     account.getMaxSinglePositionPct(), candidate.getStopLoss(), candidate.getTargetPrice(), result);
+            todayBuyAmount = todayBuyAmount.add(plannedBuyAmount);
+            currentMarketValue = currentMarketValue.add(plannedBuyAmount);
             availableSlots--;
         }
         result.getNotes().add("计划仅使用" + pool.getQuoteDate() + "及更早数据，必须等后续交易日日K出现后才能撮合");
@@ -250,6 +263,10 @@ public class QuantPaperTradingService {
         BigDecimal totalCap = account.getTotalEquity().multiply(account.getMaxTotalPositionPct()).divide(ONE_HUNDRED, 2, RoundingMode.DOWN);
         BigDecimal executionCash = account.getAvailableCash().min(totalCap.subtract(marketValue).max(BigDecimal.ZERO));
         if (executionCash.signum() <= 0) throw new IllegalArgumentException("总仓位已达到上限");
+        BigDecimal todayBuyAmount = filledBuyAmount(account.getAccountId(), quote.getTradeDate());
+        QuantRiskGateResult buyGate = evaluatePaperBuyGate(account, plan.getSecurityId(), executionCash, plan.getStopLoss(), quote.getOpenPrice(),
+                marketValue, position == null ? BigDecimal.ZERO : position.getMarketValue(), todayBuyAmount);
+        if (buyGate != null && !buyGate.isBuyAllowed()) throw new IllegalArgumentException("买入风控拦截：" + buyGate.reasonText());
         BacktestForm executionForm = executionForm(account, security.getSecurityId());
         QuantTradeExecutionEngine.Execution execution = executionEngine.buy(security, quote, plan.getSignalDate(), executionCash,
                 position == null ? BigDecimal.ZERO : position.getQuantity(), position == null ? BigDecimal.ZERO : position.getAverageCost(), plan.getStopLoss(), executionForm);
@@ -299,6 +316,48 @@ public class QuantPaperTradingService {
         if (mutation.isPartial()) result.setPartialOrderCount(result.getPartialOrderCount() + 1); else result.setFilledOrderCount(result.getFilledOrderCount() + 1);
     }
 
+    private QuantRiskGateResult evaluatePaperBuyGate(QuantPaperAccountEntity account, Long securityId, BigDecimal plannedBuyAmount,
+                                                     BigDecimal stopLoss, BigDecimal referencePrice,
+                                                     BigDecimal currentTotalPositionAmount, BigDecimal currentSecurityPositionAmount,
+                                                     BigDecimal todayBuyAmount) {
+        if (riskGateService == null || account == null) return null;
+        QuantRiskGateService.BuyRequest request = new QuantRiskGateService.BuyRequest();
+        request.setEmployeeId(account.getEmployeeId());
+        request.setStrategyScope("FACTOR_VERSION");
+        request.setStrategyRefId(account.getStrategyVersionId());
+        request.setPlannedBuyAmount(plannedBuyAmount);
+        request.setPlannedRiskAmount(resolvePaperPlannedRisk(plannedBuyAmount, stopLoss, referencePrice));
+        request.setCurrentTotalPositionAmount(currentTotalPositionAmount);
+        request.setCurrentSecurityPositionAmount(currentSecurityPositionAmount);
+        request.setTotalEquity(account.getTotalEquity());
+        request.setAvailableCash(account.getAvailableCash());
+        request.setMaxTotalPositionPct(account.getMaxTotalPositionPct());
+        request.setMaxSinglePositionPct(account.getMaxSinglePositionPct());
+        request.setRiskBudgetPct(account.getRiskBudgetPct());
+        request.setTodayBuyAmount(todayBuyAmount);
+        request.setSyncAlerts(false);
+        return riskGateService.evaluateBuyRequest(request);
+    }
+
+    private BigDecimal resolvePaperPlannedRisk(BigDecimal plannedBuyAmount, BigDecimal stopLoss, BigDecimal referencePrice) {
+        if (plannedBuyAmount == null || stopLoss == null || referencePrice == null || referencePrice.signum() <= 0) return BigDecimal.ZERO;
+        BigDecimal riskPerUnit = referencePrice.subtract(stopLoss).max(BigDecimal.ZERO);
+        if (riskPerUnit.signum() <= 0) return BigDecimal.ZERO;
+        return plannedBuyAmount.multiply(riskPerUnit).divide(referencePrice, 2, RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal filledBuyAmount(Long accountId, LocalDate tradeDate) {
+        if (accountId == null || tradeDate == null) return BigDecimal.ZERO;
+        return fillDao.selectList(new LambdaQueryWrapper<QuantPaperFillEntity>()
+                .eq(QuantPaperFillEntity::getAccountId, accountId)
+                .eq(QuantPaperFillEntity::getTradeDate, tradeDate)
+                .eq(QuantPaperFillEntity::getSide, "BUY"))
+                .stream().map(QuantPaperFillEntity::getAmount).map(this::value).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    private BigDecimal firstPositive(BigDecimal first, BigDecimal second) {
+        return first != null && first.signum() > 0 ? first : second;
+    }
     private void createPlan(QuantPaperAccountEntity account, QuantSecurityEntity security, LocalDate signalDate, String side, int score,
                             List<String> reasons, BigDecimal targetPct, BigDecimal stop, BigDecimal takeProfit, PaperOperationResultVO result) {
         Long exists = planDao.selectCount(new LambdaQueryWrapper<QuantPaperPlanEntity>().eq(QuantPaperPlanEntity::getAccountId, account.getAccountId())
