@@ -7,7 +7,10 @@ import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.analysis.domain.vo.IndexQuoteVO;
 import net.lab1024.sa.admin.module.business.quant.analysis.domain.vo.IndexTrendPointVO;
 import net.lab1024.sa.admin.module.business.quant.analysis.domain.vo.IndexTrendVO;
+import net.lab1024.sa.admin.module.business.quant.market.client.AkshareMarketDataClient;
 import net.lab1024.sa.admin.module.business.quant.market.config.AkshareMarketDataConfig;
+import net.lab1024.sa.admin.module.business.quant.market.exception.QuantDataSourceErrorClassifier;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceHealthService;
 import net.lab1024.sa.base.common.exception.BusinessException;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.http.HttpEntity;
@@ -41,6 +44,9 @@ public class AkshareIndexClient {
 
     @Resource
     private AkshareMarketDataConfig config;
+
+    @Resource
+    private QuantDataSourceHealthService dataSourceHealthService;
 
     private RestTemplate restTemplate;
 
@@ -127,6 +133,9 @@ public class AkshareIndexClient {
             builder.queryParam("limit", limit);
         }
         String url = builder.build().encode().toUriString();
+        String operation = path.contains("/trend/") ? "INDEX_TREND" : "INDEX_QUOTES";
+        dataSourceHealthService.assertRequestAllowed(AkshareMarketDataClient.SOURCE_CODE, "AKShare本地服务", baseUrl, operation);
+        long start = System.currentTimeMillis();
         HttpHeaders headers = new HttpHeaders();
         headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
         headers.set(HttpHeaders.USER_AGENT, "HengCe-Quant-Java/1.0");
@@ -137,28 +146,38 @@ public class AkshareIndexClient {
             if (root == null || !"AKShare".equalsIgnoreCase(root.getString("provider"))) {
                 throw new BusinessException("AKShare指数服务返回格式异常");
             }
+            dataSourceHealthService.recordSuccess(AkshareMarketDataClient.SOURCE_CODE, "AKShare本地服务", baseUrl,
+                    operation, System.currentTimeMillis() - start, "指数行情请求成功");
             return root;
         } catch (HttpStatusCodeException exception) {
             log.warn("AKShare指数服务返回HTTP状态：{}", exception.getRawStatusCode());
             String detail = parseDetail(exception.getResponseBodyAsString());
-            throw new BusinessException(StringUtils.defaultIfBlank(detail, "AKShare指数服务请求失败"));
+            dataSourceHealthService.recordFailure(AkshareMarketDataClient.SOURCE_CODE, "AKShare本地服务", baseUrl,
+                    operation, System.currentTimeMillis() - start, StringUtils.defaultIfBlank(detail, exception.getMessage()));
+            throw new BusinessException(QuantDataSourceErrorClassifier.format("AKShare本地服务", operation, StringUtils.defaultIfBlank(detail, "AKShare指数服务请求失败")));
         } catch (RestClientException exception) {
             log.warn("无法连接AKShare指数服务：{}", exception.getClass().getSimpleName());
-            throw new BusinessException("无法连接本地AKShare服务，请确认start.bat已经启动");
+            dataSourceHealthService.recordFailure(AkshareMarketDataClient.SOURCE_CODE, "AKShare本地服务", baseUrl,
+                    operation, System.currentTimeMillis() - start, exception.getClass().getSimpleName());
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.UNAVAILABLE, "AKShare本地服务", operation, "无法连接本地AKShare服务，请确认start.bat已经启动"));
         } catch (BusinessException exception) {
-            throw exception;
+            dataSourceHealthService.recordFailure(AkshareMarketDataClient.SOURCE_CODE, "AKShare本地服务", baseUrl,
+                    operation, System.currentTimeMillis() - start, exception.getMessage());
+            throw new BusinessException(QuantDataSourceErrorClassifier.format("AKShare本地服务", operation, exception.getMessage()));
         } catch (RuntimeException exception) {
             log.warn("AKShare指数服务响应解析失败", exception);
-            throw new BusinessException("AKShare指数行情返回格式无法识别");
+            dataSourceHealthService.recordFailure(AkshareMarketDataClient.SOURCE_CODE, "AKShare本地服务", baseUrl,
+                    operation, System.currentTimeMillis() - start, exception.getClass().getSimpleName());
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.SCHEMA_CHANGED, "AKShare本地服务", operation, "AKShare指数行情返回格式无法识别"));
         }
     }
 
     private void ensureConfigured() {
         if (!config.isEnabled()) {
-            throw new BusinessException("AKShare指数数据源未启用");
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.DISABLED, "AKShare本地服务", "INDEX", "AKShare指数数据源未启用"));
         }
         if (StringUtils.isBlank(config.getBaseUrl())) {
-            throw new BusinessException("请在后端YAML中配置akshare-market.base-url");
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.DISABLED, "AKShare本地服务", "INDEX", "请在后端YAML中配置akshare-market.base-url"));
         }
     }
 

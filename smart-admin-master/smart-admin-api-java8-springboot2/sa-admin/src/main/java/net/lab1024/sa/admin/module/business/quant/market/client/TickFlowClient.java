@@ -7,6 +7,8 @@ import net.lab1024.sa.admin.module.business.quant.market.config.TickFlowConfig;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowInstrumentDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeQuoteVO;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceHealthService;
+import net.lab1024.sa.admin.module.business.quant.market.exception.QuantDataSourceErrorClassifier;
 import net.lab1024.sa.base.common.exception.BusinessException;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.http.HttpEntity;
@@ -37,6 +39,8 @@ import java.util.Map;
 @Service
 public class TickFlowClient {
 
+    public static final String SOURCE_CODE = "TICKFLOW";
+    private static final String SOURCE_NAME = "TickFlow行情服务";
     private static final ZoneId CHINA_ZONE = ZoneId.of("Asia/Shanghai");
 
     @Resource
@@ -47,6 +51,9 @@ public class TickFlowClient {
 
     @Resource
     private TickFlowRateLimiter rateLimiter;
+
+    @Resource
+    private QuantDataSourceHealthService dataSourceHealthService;
 
     public List<String> getUniverseSymbols(String universeId) {
         JSONObject root = get("/v1/universes/" + universeId);
@@ -143,7 +150,7 @@ public class TickFlowClient {
                 .queryParam("count", Math.min(Math.max(count, 1), 10_000))
                 .queryParam("adjust", adjustType)
                 .toUriString();
-        JSONObject root = exchange(url, HttpMethod.GET, null);
+        JSONObject root = exchange(url, HttpMethod.GET, null, "DAILY_KLINE");
         JSONObject data = root.getJSONObject("data");
         if (data == null) {
             return Collections.emptyList();
@@ -182,47 +189,88 @@ public class TickFlowClient {
     }
 
     private JSONObject get(String path) {
-        return exchange(config.getBaseUrl() + path, HttpMethod.GET, null);
+        return exchange(config.getBaseUrl() + path, HttpMethod.GET, null, operation(path));
     }
 
     private JSONObject post(String path, Object body) {
-        return exchange(config.getBaseUrl() + path, HttpMethod.POST, body);
+        return exchange(config.getBaseUrl() + path, HttpMethod.POST, body, operation(path));
     }
 
-    private JSONObject exchange(String url, HttpMethod method, Object body) {
+    private JSONObject exchange(String url, HttpMethod method, Object body, String operation) {
         validateConfig();
+        String baseUrl = normalizedBaseUrl();
+        dataSourceHealthService.assertRequestAllowed(SOURCE_CODE, SOURCE_NAME, baseUrl, operation);
         rateLimiter.acquire();
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.set("x-api-key", config.getApiKey());
+        long start = System.currentTimeMillis();
         try {
             ResponseEntity<String> response = restTemplate.exchange(url, method, new HttpEntity<>(body, headers), String.class);
             JSONObject root = JSONObject.parseObject(response.getBody());
             if (root == null) {
                 throw new BusinessException("TickFlow返回空响应");
             }
+            recordSuccess(baseUrl, operation, start);
             return root;
         } catch (HttpStatusCodeException e) {
             log.error("TickFlow调用失败, status={}, body={}", e.getRawStatusCode(), e.getResponseBodyAsString());
+            String message;
             if (e.getRawStatusCode() == 429) {
-                throw new BusinessException("TickFlow调用频率超限，请稍后重试");
+                message = "TickFlow调用频率超限，请稍后重试";
+            } else if (e.getRawStatusCode() == 401 || e.getRawStatusCode() == 403) {
+                message = "TickFlow API Key无效或当前套餐无接口权限";
+            } else {
+                message = "TickFlow行情服务暂时不可用";
             }
-            if (e.getRawStatusCode() == 401 || e.getRawStatusCode() == 403) {
-                throw new BusinessException("TickFlow API Key无效或当前套餐无接口权限");
-            }
-            throw new BusinessException("TickFlow行情服务暂时不可用");
+            recordFailure(baseUrl, operation, start, "HTTP " + e.getRawStatusCode() + " " + message);
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(SOURCE_NAME, operation, message));
         } catch (RestClientException e) {
             log.error("TickFlow网络调用异常", e);
-            throw new BusinessException("无法连接TickFlow行情服务");
+            recordFailure(baseUrl, operation, start, e.getClass().getSimpleName());
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.UNAVAILABLE, SOURCE_NAME, operation, "无法连接TickFlow行情服务"));
+        } catch (BusinessException e) {
+            recordFailure(baseUrl, operation, start, e.getMessage());
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(SOURCE_NAME, operation, e.getMessage()));
+        } catch (RuntimeException e) {
+            log.error("TickFlow响应解析异常", e);
+            recordFailure(baseUrl, operation, start, e.getClass().getSimpleName());
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.SCHEMA_CHANGED, SOURCE_NAME, operation, "TickFlow返回格式无法识别"));
         }
     }
 
+    private String operation(String path) {
+        if (path == null) return "UNKNOWN";
+        if (path.contains("/quotes")) return "REALTIME_QUOTES";
+        if (path.contains("/instruments")) return "INSTRUMENTS";
+        if (path.contains("/universes")) return "UNIVERSE";
+        if (path.contains("/klines")) return "DAILY_KLINE";
+        return "REQUEST";
+    }
+
+    private void recordSuccess(String baseUrl, String operation, long start) {
+        dataSourceHealthService.recordSuccess(SOURCE_CODE, SOURCE_NAME, baseUrl,
+                operation, System.currentTimeMillis() - start, operation + "请求成功");
+    }
+
+    private void recordFailure(String baseUrl, String operation, long start, String error) {
+        dataSourceHealthService.recordFailure(SOURCE_CODE, SOURCE_NAME, baseUrl,
+                operation, System.currentTimeMillis() - start, error);
+    }
+
+    private String normalizedBaseUrl() {
+        return StringUtils.removeEnd(StringUtils.trimToEmpty(config.getBaseUrl()), "/");
+    }
+
     private void validateConfig() {
+        String baseUrl = normalizedBaseUrl();
         if (!config.isEnabled()) {
-            throw new BusinessException("TickFlow数据源未启用");
+            dataSourceHealthService.recordDisabled(SOURCE_CODE, SOURCE_NAME, baseUrl, "TickFlow数据源未启用");
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.DISABLED, SOURCE_NAME, "CONFIG", "TickFlow数据源未启用"));
         }
         if (StringUtils.isBlank(config.getApiKey())) {
-            throw new BusinessException("请先在后端YAML中配置tickflow.api-key");
+            dataSourceHealthService.recordDisabled(SOURCE_CODE, SOURCE_NAME, baseUrl, "tickflow.api-key未配置");
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.DISABLED, SOURCE_NAME, "CONFIG", "请先在后端YAML中配置tickflow.api-key"));
         }
     }
 }

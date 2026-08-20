@@ -302,6 +302,7 @@ public class QuantDecisionService {
                 .filter(item -> Boolean.TRUE.equals(item.getActiveFlag())).map(item -> item.getVersionId()).findFirst().orElse(null);
         QuantRiskGateService.BuyRequest request = new QuantRiskGateService.BuyRequest();
         request.setEmployeeId(employeeId);
+        request.setSecurityId(result.getSecurityId());
         request.setStrategyScope("FACTOR_VERSION");
         request.setStrategyRefId(activeVersionId);
         request.setPlannedBuyAmount(result.getRecommendedTradeAmount());

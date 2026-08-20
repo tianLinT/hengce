@@ -2,7 +2,11 @@
   <view v-if="visible" class="overlay">
     <scroll-view scroll-y enhanced :show-scrollbar="false" class="sheet kline-sheet">
       <view class="sheet-head"><text>{{ security?.securityName || '个股行情' }}</text><button class="text-button" @tap="close">关闭</button></view>
-      <view class="chips view-chips">
+      <view class="detail-health-card">
+        <view v-for="item in detailHealthItems" :key="item.label" :class="item.level">
+          <text>{{ item.label }}</text><text class="health-value">{{ item.value }}</text><text class="health-tip">{{ item.tip }}</text>
+        </view>
+      </view>      <view class="chips view-chips">
         <text v-for="item in views" :key="item.value" class="chip" :class="{ active: viewMode === item.value }" @tap="changeView(item.value)">{{ item.label }}</text>
       </view>
       <view class="chips">
@@ -23,7 +27,7 @@
         <button :class="chartType === 'candle' ? 'primary-button' : 'secondary-button'" @tap="switchChart('candle')">K线</button>
         <button class="secondary-button" :loading="loading" @tap="loadCurrent(true)">刷新</button>
       </view>
-      <canvas v-if="displayRows.length" canvas-id="minuteChart" id="minuteChart" class="chart-canvas" @touchstart="handleChartTouch" @touchmove.stop.prevent="handleChartTouch" />
+      <canvas v-if="displayRows.length" id="minuteChart" canvas-id="minuteChart" type="2d" class="chart-canvas" :style="chartCanvasStyle" @touchstart="handleChartTouch" @touchmove.stop.prevent="handleChartTouch" />
       <view v-else-if="!loading" class="empty">{{ viewMode === 'minute' ? '暂无当天分钟K数据' : '暂无历史K线，请先同步标的数据' }}</view>
       <view v-if="selectedRow" class="point-detail">
         <view class="point-detail-head"><text>{{ selectedTitle }}</text><text>{{ viewMode === 'minute' ? period + '分钟' : historyPeriodLabel }}</text></view>
@@ -45,8 +49,9 @@
 </template>
 
 <script setup>
-import { computed, getCurrentInstance, nextTick, ref } from 'vue';
+import { computed, getCurrentInstance, nextTick, onBeforeUnmount, ref } from 'vue';
 import { quantApi } from '@/api';
+import { getCurrentPagePath, isTabPage } from '@/lib/runtime-guard';
 import { amount, gainClass, price, signedPercent } from '@/utils/format';
 
 const views = [{ label: '分时K线', value: 'minute' }, { label: '历史K线', value: 'history' }];
@@ -63,16 +68,20 @@ const security = ref();
 const viewMode = ref('minute');
 const period = ref('1');
 const historyPeriod = ref('day');
-const chartType = ref('line');
+const chartType = ref('candle');
 const bars = ref([]);
 const historyData = ref([]);
 const quote = ref();
 const fetchedAt = ref('');
 const loading = ref(false);
+const chartHeight = 330;
+const chartCanvasStyle = computed(() => `height: ${chartHeight}px`);
 const instance = getCurrentInstance()?.proxy;
 let requestVersion = 0;
 let drawTimer;
 let chartGeometry;
+let tabBarHiddenByPanel = false;
+const KLINE_PANEL_STATE_KEY = 'hengce_miniprogram_kline_panel_state';
 const selectedIndex = ref(-1);
 const activePeriods = computed(() => viewMode.value === 'minute' ? minutePeriods : historyPeriods);
 const activePeriod = computed(() => viewMode.value === 'minute' ? period.value : historyPeriod.value);
@@ -103,6 +112,18 @@ const selectedMetrics = computed(() => {
       { label: '成交额', value: amount(row.amount) },
     ];
   }
+  if (viewMode.value === 'minute') {
+    const change = minuteChangePct(row);
+    return [
+      { label: '价格', value: price(row.closePrice), className: gainClass(change) },
+      { label: '涨跌幅', value: signedPercent(change), className: gainClass(change) },
+      { label: '开盘', value: price(row.openPrice) },
+      { label: '最高', value: price(row.highPrice) },
+      { label: '最低', value: price(row.lowPrice) },
+      { label: '成交量', value: formatVolume(row.volume) },
+      { label: '成交额', value: amount(row.amount) },
+    ];
+  }
   return [
     { label: '开盘', value: price(row.openPrice) },
     { label: '收盘', value: price(row.closePrice) },
@@ -114,21 +135,79 @@ const selectedMetrics = computed(() => {
 });
 const historyPeriodLabel = computed(() => ({ day: '日K', week: '周K', month: '月K', '5d': '五日走势' }[historyPeriod.value] || '历史'));
 const historyRange = computed(() => visibleHistoryRows.value.length ? visibleHistoryRows.value[0].tradeDate + ' 至 ' + visibleHistoryRows.value[visibleHistoryRows.value.length - 1].tradeDate : '--');
-const currentPrice = computed(() => quote.value?.lastPrice ?? bars.value[bars.value.length - 1]?.closePrice);
+const detailHealthItems = computed(() => {
+  const latestDaily = visibleHistoryRows.value[visibleHistoryRows.value.length - 1]?.tradeDate || security.value?.latestKlineDate || '--';
+  const minuteCount = bars.value.length;
+  const industryOk = Boolean(security.value?.industryName);
+  const styleOk = Boolean(security.value?.styleTag);
+  const masterStatus = security.value?.masterDataStatus || 'PENDING';
+  const problem = security.value?.qualityProblemReason || security.value?.masterDataMessage || '暂无同步异常';
+  return [
+    { label: '最近日K', value: latestDaily, tip: security.value?.expectedLatestKlineDate ? '应有 ' + security.value.expectedLatestKlineDate : '本地日K', level: latestDaily === '--' ? 'warn' : 'ok' },
+    { label: '分时', value: minuteCount ? '可用' : (viewMode.value === 'minute' ? '暂无' : '待刷新'), tip: minuteCount ? minuteCount + ' 根分钟K' : '切分时刷新', level: minuteCount ? 'ok' : 'warn' },
+    { label: '行业/风格', value: industryOk && styleOk ? '完整' : '待补齐', tip: (security.value?.industryName || '行业缺失') + ' · ' + (security.value?.styleTag || '风格缺失'), level: industryOk && styleOk ? 'ok' : 'warn' },
+    { label: '异常', value: problem === '暂无同步异常' ? '无' : '有提示', tip: problem, level: problem === '暂无同步异常' ? 'ok' : 'warn' },
+    { label: '主数据', value: masterStatusName(masterStatus), tip: security.value?.masterDataMessage || '主数据状态', level: masterStatus === 'AVAILABLE' ? 'ok' : masterStatus === 'PARTIAL' ? 'warn' : 'bad' },
+  ];
+});const currentPrice = computed(() => quote.value?.lastPrice ?? bars.value[bars.value.length - 1]?.closePrice);
 const changePct = computed(() => {
   const current = Number(currentPrice.value); const previous = Number(quote.value?.prevClose);
   return Number.isFinite(current) && Number.isFinite(previous) && previous ? (current - previous) / previous * 100 : quote.value?.changePct;
 });
 
-function open(item) {
+function masterStatusName(status) { return { AVAILABLE: '已覆盖', PARTIAL: '部分覆盖', NO_COVERAGE: '未覆盖', PENDING: '待补齐' }[status] || status || '待补齐'; }
+function currentPagePath() {
+  return getCurrentPagePath();
+}
+function hidePageTabBar() {
+  if (!isTabPage()) return;
+  tabBarHiddenByPanel = true;
   uni.hideTabBar({ animation: false, fail: () => {} });
-  security.value = item; visible.value = true; viewMode.value = 'minute'; period.value = '1'; historyPeriod.value = 'day'; chartType.value = 'line';
+}
+function restorePageTabBar() {
+  if (!tabBarHiddenByPanel && !isTabPage()) return;
+  tabBarHiddenByPanel = false;
+  uni.showTabBar({ animation: false, fail: () => {} });
+}
+function persistState() {
+  if (!visible.value || !security.value?.securityId) return;
+  uni.setStorageSync(KLINE_PANEL_STATE_KEY, {
+    page: currentPagePath(), security: security.value, viewMode: viewMode.value,
+    period: period.value, historyPeriod: historyPeriod.value, chartType: chartType.value,
+    updatedAt: Date.now(),
+  });
+}
+function clearPersistedState() {
+  const state = uni.getStorageSync(KLINE_PANEL_STATE_KEY) || {};
+  if (!state.page || state.page === currentPagePath()) uni.removeStorageSync(KLINE_PANEL_STATE_KEY);
+}
+function restoreLast() {
+  if (visible.value) return false;
+  const state = uni.getStorageSync(KLINE_PANEL_STATE_KEY) || {};
+  if (!state.security?.securityId || state.page !== currentPagePath()) return false;
+  hidePageTabBar();
+  security.value = state.security;
+  visible.value = true;
+  viewMode.value = state.viewMode === 'history' ? 'history' : 'minute';
+  period.value = state.period || '1';
+  historyPeriod.value = state.historyPeriod || 'day';
+  chartType.value = state.chartType || (historyPeriod.value === '5d' && viewMode.value === 'history' ? 'line' : 'candle');
   selectedIndex.value = -1; chartGeometry = undefined;
-  bars.value = []; historyData.value = []; quote.value = {}; fetchedAt.value = ''; loadMinute(false);
+  bars.value = []; historyData.value = []; quote.value = {}; fetchedAt.value = '';
+  if (viewMode.value === 'history') loadHistory(); else loadMinute(false);
+  return true;
+}
+
+function open(item) {
+  hidePageTabBar();
+  security.value = item; visible.value = true; viewMode.value = 'minute'; period.value = '1'; historyPeriod.value = 'day'; chartType.value = 'candle';
+  selectedIndex.value = -1; chartGeometry = undefined;
+  bars.value = []; historyData.value = []; quote.value = {}; fetchedAt.value = ''; persistState(); loadMinute(false);
 }
 function close() {
-  uni.showTabBar({ animation: false, fail: () => {} });
+  restorePageTabBar();
   visible.value = false;
+  clearPersistedState();
   selectedIndex.value = -1; chartGeometry = undefined;
   requestVersion += 1;
   if (drawTimer) clearTimeout(drawTimer);
@@ -150,6 +229,7 @@ async function loadMinute(forceRefresh = false) {
       fetchedAt.value = snapshot.fetchedAt || '';
     }
     await nextTick();
+    persistState();
     scheduleDraw();
   } catch (error) {
     if (version === requestVersion) showChartError(error, '分时行情加载失败');
@@ -166,6 +246,7 @@ async function loadHistory() {
     if (!visible.value || version !== requestVersion) return;
     historyData.value = [...(response.data || [])].sort((a, b) => String(a.tradeDate).localeCompare(String(b.tradeDate)));
     await nextTick();
+    persistState();
     scheduleDraw();
   } catch (error) {
     if (version === requestVersion) showChartError(error, '历史K线加载失败');
@@ -176,16 +257,18 @@ async function loadHistory() {
 function loadCurrent(forceRefresh = false) { return viewMode.value === 'minute' ? loadMinute(forceRefresh) : loadHistory(); }
 function changeView(value) {
   selectedIndex.value = -1; chartGeometry = undefined;
-  viewMode.value = value; chartType.value = 'line';
+  viewMode.value = value; chartType.value = 'candle';
+  persistState();
   if (value === 'history' && !historyData.value.length) loadHistory(); else nextTick(scheduleDraw);
 }
 function changePeriod(value) {
   selectedIndex.value = -1; chartGeometry = undefined;
-  if (viewMode.value === 'minute') { period.value = value; bars.value = []; loadMinute(false); }
-  else { historyPeriod.value = value; if (value === '5d') chartType.value = 'line'; nextTick(scheduleDraw); }
+  if (viewMode.value === 'minute') { period.value = value; bars.value = []; persistState(); loadMinute(false); }
+  else { historyPeriod.value = value; if (value === '5d') chartType.value = 'line'; else if (chartType.value === 'line') chartType.value = 'candle'; persistState(); nextTick(scheduleDraw); }
 }
 function switchChart(value) {
   chartType.value = historyPeriod.value === '5d' && viewMode.value === 'history' ? 'line' : value;
+  persistState();
   scheduleDraw();
 }
 
@@ -202,44 +285,166 @@ function showChartError(error, title) {
   uni.showToast({ title, icon: 'none', duration: 2200 });
 }
 
+onBeforeUnmount(() => {
+  requestVersion += 1;
+  if (drawTimer) clearTimeout(drawTimer);
+  drawTimer = undefined;
+  if (visible.value || tabBarHiddenByPanel) restorePageTabBar();
+});
+
 function draw() {
   const rows = displayRows.value;
   if (!rows.length || !visible.value) return;
-  const width = Math.max(280, uni.getSystemInfoSync().windowWidth - 32); const height = 250;
-  const padding = { left: 12, right: 46, top: 28, bottom: 30 };
+  const fallbackWidth = Math.max(300, uni.getSystemInfoSync().windowWidth - 32);
+  const height = chartHeight;
+  try {
+    uni.createSelectorQuery().in(instance).select('#minuteChart').fields({ node: true, size: true }, (res) => {
+      try {
+        const width = Math.max(300, Number(res?.width) || fallbackWidth);
+        if (res?.node?.getContext) {
+          const dpr = Math.min(3, Math.max(1, Number(uni.getSystemInfoSync().pixelRatio) || 1));
+          const canvas = res.node;
+          canvas.width = Math.round(width * dpr);
+          canvas.height = Math.round(height * dpr);
+          const rawContext = canvas.getContext('2d');
+          if (rawContext.setTransform) rawContext.setTransform(dpr, 0, 0, dpr, 0, 0);
+          else rawContext.scale(dpr, dpr);
+          renderChart(createNativeRenderer(rawContext), width, height);
+          return;
+        }
+        renderChart(createUniRenderer(uni.createCanvasContext('minuteChart', instance)), width, height);
+      } catch (error) {
+        showChartError(error, '图表绘制失败');
+      }
+    }).exec();
+  } catch (error) {
+    renderChart(createUniRenderer(uni.createCanvasContext('minuteChart', instance)), fallbackWidth, height);
+  }
+}
+
+function createNativeRenderer(ctx) {
+  return {
+    setFillStyle: (value) => { ctx.fillStyle = value; },
+    setStrokeStyle: (value) => { ctx.strokeStyle = value; },
+    setLineWidth: (value) => { ctx.lineWidth = value; },
+    setFontSize: (value) => { ctx.font = `${value}px sans-serif`; },
+    setLineCap: (value) => { ctx.lineCap = value; },
+    fillRect: (...args) => ctx.fillRect(...args),
+    clearRect: (...args) => ctx.clearRect(...args),
+    beginPath: () => ctx.beginPath(),
+    moveTo: (...args) => ctx.moveTo(...args),
+    lineTo: (...args) => ctx.lineTo(...args),
+    stroke: () => ctx.stroke(),
+    fill: () => ctx.fill(),
+    arc: (...args) => ctx.arc(...args),
+    fillText: (...args) => ctx.fillText(...args),
+    draw: () => {},
+  };
+}
+
+function createUniRenderer(ctx) {
+  return {
+    setFillStyle: (value) => ctx.setFillStyle(value),
+    setStrokeStyle: (value) => ctx.setStrokeStyle(value),
+    setLineWidth: (value) => ctx.setLineWidth(value),
+    setFontSize: (value) => ctx.setFontSize(value),
+    setLineCap: (value) => ctx.setLineCap?.(value),
+    fillRect: (...args) => ctx.fillRect(...args),
+    clearRect: (...args) => ctx.clearRect?.(...args),
+    beginPath: () => ctx.beginPath(),
+    moveTo: (...args) => ctx.moveTo(...args),
+    lineTo: (...args) => ctx.lineTo(...args),
+    stroke: () => ctx.stroke(),
+    fill: () => ctx.fill(),
+    arc: (...args) => ctx.arc(...args),
+    fillText: (...args) => ctx.fillText(...args),
+    draw: (...args) => ctx.draw(...args),
+  };
+}
+
+function renderChart(context, width, height) {
+  const rows = displayRows.value;
+  if (!rows.length || !visible.value) return;
+  const padding = { left: 14, right: 48, top: 24, bottom: 26 };
+  const priceBottom = Math.round(height * 0.68);
+  const volumeTop = priceBottom + 20;
+  const volumeBottom = height - padding.bottom;
   const bounds = resolvePriceBounds(rows);
   let min = bounds.min; let max = bounds.max;
   if (!Number.isFinite(min) || !Number.isFinite(max)) return;
   if (max === min) { max += 0.01; min -= 0.01; }
-  const gap = (max - min) * 0.04; min -= gap; max += gap;
+  const gap = Math.max(0.01, (max - min) * 0.06); min -= gap; max += gap;
   const plotWidth = width - padding.left - padding.right;
   const x = viewMode.value === 'minute'
     ? (index) => padding.left + tradingMinutePosition(rows[index]) / 240 * plotWidth
     : (index) => padding.left + index / Math.max(1, rows.length - 1) * plotWidth;
-  const y = (value) => padding.top + (max - Number(value)) / (max - min) * (height - padding.top - padding.bottom);
+  const y = (value) => padding.top + (max - Number(value)) / (max - min) * (priceBottom - padding.top);
+  const xPositions = rows.map((_, index) => x(index));
   chartGeometry = {
-    rows, width, height, padding, y,
-    xPositions: rows.map((_, index) => x(index)),
+    rows, width, height, padding: { ...padding, priceBottom, volumeTop, volumeBottom }, y, xPositions,
   };
   if (selectedIndex.value >= rows.length) selectedIndex.value = rows.length - 1;
-  const context = uni.createCanvasContext('minuteChart', instance);
+
+  context.clearRect?.(0, 0, width, height);
   context.setFillStyle('#ffffff'); context.fillRect(0, 0, width, height);
-  context.setStrokeStyle('#edf0f2'); context.setLineWidth(1);
-  [0, 0.5, 1].forEach((ratio) => { const py = padding.top + ratio * (height - padding.top - padding.bottom); context.beginPath(); context.moveTo(padding.left, py); context.lineTo(width - padding.right, py); context.stroke(); });
-  if (chartType.value === 'line') drawLine(context, rows, 'closePrice', x, y, '#b42330', 1.8);
-  else drawCandles(context, rows, x, y, width, padding);
-  if (viewMode.value === 'minute' && chartType.value === 'line') drawLine(context, rows, 'averagePrice', x, y, '#d48806', 1.2);
+  drawPriceGrid(context, width, padding, priceBottom, volumeTop, volumeBottom);
+  drawVolumeBars(context, rows, xPositions, width, padding, volumeTop, volumeBottom);
+  if (chartType.value === 'line') drawLine(context, rows, 'closePrice', x, y, '#b42330', 2.2);
+  else drawCandles(context, rows, x, y, width, { ...padding, priceBottom });
+  if (viewMode.value === 'minute' && chartType.value === 'line') drawLine(context, rows, 'averagePrice', x, y, '#d48806', 1.5);
   if (viewMode.value === 'history') {
-    drawLine(context, rows, 'ma5', x, y, '#7b61ff', 1);
-    drawLine(context, rows, 'ma10', x, y, '#1677ff', 1);
-    drawLine(context, rows, 'ma20', x, y, '#d48806', 1);
-    drawLine(context, rows, 'ma60', x, y, '#8c8c8c', 1);
+    drawLine(context, rows, 'ma5', x, y, '#7b61ff', 1.3);
+    drawLine(context, rows, 'ma10', x, y, '#1677ff', 1.3);
+    drawLine(context, rows, 'ma20', x, y, '#d48806', 1.3);
+    drawLine(context, rows, 'ma60', x, y, '#8c8c8c', 1.2);
   }
-  drawSelection(context, rows, selectedIndex.value, x, y, height, padding);
-  context.setFillStyle('#727b84'); context.setFontSize(9);
-  context.fillText(max.toFixed(2), width - 42, padding.top + 3); context.fillText(min.toFixed(2), width - 42, height - padding.bottom + 3);
-  drawAxisLabels(context, rows, x, width, height, padding);
+  drawSelection(context, rows, selectedIndex.value, x, y, height, { ...padding, priceBottom, volumeTop, volumeBottom });
+  context.setFillStyle('#5f6872'); context.setFontSize(10);
+  context.fillText(max.toFixed(2), width - 44, padding.top + 4);
+  context.fillText(min.toFixed(2), width - 44, priceBottom + 3);
+  context.fillText('量', width - 42, volumeTop + 10);
+  drawAxisLabels(context, rows, x, width, height, { ...padding, volumeBottom });
   context.draw(false);
+}
+
+function drawPriceGrid(context, width, padding, priceBottom, volumeTop, volumeBottom) {
+  context.setStrokeStyle('#eef1f4'); context.setLineWidth(1);
+  [0, 0.5, 1].forEach((ratio) => {
+    const py = Math.round(padding.top + ratio * (priceBottom - padding.top)) + 0.5;
+    context.beginPath(); context.moveTo(padding.left, py); context.lineTo(width - padding.right, py); context.stroke();
+  });
+  context.setStrokeStyle('#e2e6ea');
+  context.beginPath(); context.moveTo(padding.left, Math.round(volumeTop) + 0.5); context.lineTo(width - padding.right, Math.round(volumeTop) + 0.5); context.stroke();
+  context.beginPath(); context.moveTo(padding.left, Math.round(volumeBottom) + 0.5); context.lineTo(width - padding.right, Math.round(volumeBottom) + 0.5); context.stroke();
+}
+
+function drawVolumeBars(context, rows, xPositions, width, padding, volumeTop, volumeBottom) {
+  const maxVolume = rows.reduce((max, row) => Math.max(max, Number(row.volume) || 0), 0);
+  if (!maxVolume) return;
+  const barWidth = resolveBarWidth(xPositions, width, padding, rows.length, 0.72);
+  rows.forEach((row, index) => {
+    const volume = Number(row.volume) || 0;
+    if (!volume) return;
+    const open = Number(row.openPrice); const close = Number(row.closePrice);
+    const prevClose = Number(rows[index - 1]?.closePrice);
+    const up = Number.isFinite(open) && Number.isFinite(close) ? close >= open : Number.isFinite(prevClose) ? close >= prevClose : true;
+    const barHeight = Math.max(1, volume / maxVolume * (volumeBottom - volumeTop - 4));
+    const x = xPositions[index] - barWidth / 2;
+    const y = volumeBottom - barHeight;
+    context.setFillStyle(up ? '#f08a96' : '#7cc8a8');
+    context.fillRect(Math.round(x), y, Math.max(1, Math.round(barWidth)), barHeight);
+  });
+}
+
+function resolveBarWidth(xPositions, width, padding, count, ratio = 0.62) {
+  const distances = [];
+  for (let index = 1; index < xPositions.length; index += 1) {
+    const distance = xPositions[index] - xPositions[index - 1];
+    if (Number.isFinite(distance) && distance > 0.2) distances.push(distance);
+  }
+  const fallback = (width - padding.left - padding.right) / Math.max(1, count);
+  const base = distances.length ? Math.min(...distances) : fallback;
+  return Math.max(1, Math.min(9, base * ratio));
 }
 function tradingMinutePosition(row) {
   const raw = String(row?.barEnd || row?.time || '');
@@ -288,10 +493,10 @@ function drawSelection(context, rows, index, x, y, height, padding) {
   const value = Number(row.closePrice);
   if (!Number.isFinite(value)) return;
   const px = x(index); const py = y(value);
-  context.setStrokeStyle('#7f8790'); context.setLineWidth(0.8);
-  context.beginPath(); context.moveTo(px, padding.top); context.lineTo(px, height - padding.bottom); context.stroke();
+  context.setStrokeStyle('#6f7780'); context.setLineWidth(1);
+  context.beginPath(); context.moveTo(px, padding.top); context.lineTo(px, padding.volumeBottom || height - padding.bottom); context.stroke();
   context.beginPath(); context.moveTo(padding.left, py); context.lineTo(chartGeometry.width - padding.right, py); context.stroke();
-  context.setFillStyle('#b42330'); context.beginPath(); context.arc(px, py, 3, 0, Math.PI * 2); context.fill();
+  context.setFillStyle('#b42330'); context.beginPath(); context.arc(px, py, 3.5, 0, Math.PI * 2); context.fill();
 }
 
 function minuteChangePct(row) {
@@ -371,11 +576,18 @@ function sum(rows, key) { return rows.reduce((total, row) => total + (Number(row
 function withMovingAverages(rows) {
   return rows.map((row, index) => { const result = { ...row }; [5, 10, 20, 60].forEach((length) => { const values = rows.slice(index - length + 1, index + 1).map((item) => Number(item.closePrice)); result['ma' + length] = index + 1 >= length && values.every(Number.isFinite) ? values.reduce((total, value) => total + value, 0) / length : null; }); return result; });
 }
-defineExpose({ open, close });
+defineExpose({ open, close, restoreLast });
 </script>
 
 <style scoped>
-.kline-sheet { height: 92vh; max-height: 92vh; padding-bottom: calc(30rpx + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
+.detail-health-card { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12rpx; margin-bottom: 16rpx; }
+.detail-health-card view { min-width: 0; padding: 14rpx 16rpx; border: 1rpx solid #e2e7ec; border-radius: 12rpx; background: #fafbfc; }
+.detail-health-card text { display: block; color: #858d96; font-size: 19rpx; }
+.detail-health-card .health-value { margin-top: 5rpx; overflow: hidden; color: #28323c; font-size: 23rpx; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.detail-health-card .health-tip { margin-top: 5rpx; overflow: hidden; color: #929aa3; font-size: 19rpx; text-overflow: ellipsis; white-space: nowrap; }
+.detail-health-card .ok .health-value { color: #07885a; }
+.detail-health-card .warn .health-value { color: #ad6800; }
+.detail-health-card .bad .health-value { color: #cf1322; }.kline-sheet { height: 92vh; max-height: 92vh; padding-bottom: calc(30rpx + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
 .text-button { margin: 0; padding: 0 12rpx; background: transparent; color: #69727b; font-size: 24rpx; line-height: 56rpx; }
 .view-chips { padding-bottom: 12rpx; border-bottom: 1rpx solid #edf0f2; margin-bottom: 14rpx; }
 .quote-head, .history-head { margin: 20rpx 0; padding: 18rpx 20rpx; border: 1rpx solid #e2e6e9; border-radius: 10rpx; background: #fff; display: flex; justify-content: space-between; }
@@ -384,7 +596,7 @@ defineExpose({ open, close });
 .quote-meta { text-align: right; color: #69727b; font-size: 22rpx; gap: 8rpx; }
 .history-head { flex-direction: column; gap: 8rpx; color: #28333d; font-size: 24rpx; }
 .chart-switch button { min-height: 64rpx; line-height: 64rpx; font-size: 23rpx; }
-.chart-canvas { width: 100%; height: 500rpx; margin: 18rpx 0 8rpx; border: 1rpx solid #e7eaed; background: #fff; }
+.chart-canvas { width: 100%; min-height: 660rpx; margin: 18rpx 0 8rpx; border: 1rpx solid #e0e5ea; background: #fff; border-radius: 8rpx; }
 .point-detail { margin: 0 0 14rpx; padding: 16rpx 18rpx; border: 1rpx solid #e0e4e8; border-radius: 8rpx; background: #f8f9fa; }
 .point-detail-head { padding-bottom: 10rpx; border-bottom: 1rpx solid #e4e7ea; display: flex; justify-content: space-between; color: #2d3339; font-size: 21rpx; font-weight: 700; }
 .point-detail-head text:last-child { color: #8a929b; font-weight: 400; }

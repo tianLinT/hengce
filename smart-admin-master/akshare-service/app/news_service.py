@@ -71,7 +71,7 @@ class NewsDataService:
         if not force_refresh:
             cached = self._get_cache(cache_key)
             if cached is not None:
-                return cached
+                return cache_hit(cached)
 
         events: List[Dict[str, Any]] = []
         warnings: List[str] = []
@@ -143,6 +143,7 @@ class NewsDataService:
             "fetchedAt": datetime.now().isoformat(timespec="seconds"),
         }
         if items:
+            result["cacheStatus"] = "MISS"
             self._put_cache(cache_key, result)
         elif stale is not None:
             return stale_result(stale, "AKShare本次刷新未取得匹配资讯，当前展示上一次成功结果")
@@ -282,6 +283,11 @@ class NewsDataService:
             )
 
 
+
+def cache_hit(cached: Dict[str, Any]) -> Dict[str, Any]:
+    result = deepcopy(cached)
+    result["cacheStatus"] = "HIT"
+    return result
 def map_frame(
     frame: Optional[pd.DataFrame],
     target_date: date,

@@ -22,7 +22,7 @@
             <view class="picker-field compact-field"><text class="field-label">日期</text><text>{{ tradeDate }}</text></view>
           </picker>
         </view>
-        <input v-if="view === 'changes' && scope === 'stock'" v-model="changeType" class="input" placeholder="异动类型，例如大笔买入" />
+        <input v-if="view === 'changes' && scope === 'stock'" v-model="changeType" class="input" placeholder="异动类型，例如大单活跃" />
         <button class="primary-button filter-button" :loading="loading" @tap="load(true)">刷新行情</button>
       </view>
     </PageCard>
@@ -43,7 +43,7 @@
       <InsightList v-else :section="section" />
     </PageCard>
     <view v-if="!loading && !(result.sections || []).length" class="empty empty-panel">当前没有可用数据</view>
-    <text class="disclaimer">看盘数据不等于买入信号，需结合量化评分、风险门禁和持仓情况判断。</text>
+    <text class="disclaimer">看盘数据仅用于研究观察，不构成投资建议，需结合量化评分、风险门禁和个人持仓情况判断。</text>
   </view>
 </template>
 

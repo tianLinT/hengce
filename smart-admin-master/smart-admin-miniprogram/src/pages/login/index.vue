@@ -27,7 +27,8 @@ import { reactive, ref } from 'vue';
 import { onLoad } from '@dcloudio/uni-app';
 import { authApi } from '@/api';
 import { encryptData } from '@/lib/crypto';
-import { setLogin, token } from '@/lib/session';
+import { redirectAfterLogin, setLogin, token } from '@/lib/session';
+import { go, REGISTER_URL } from '@/lib/navigation';
 
 const loading = ref(false); const quickLoading = ref(false); const bootstrapping = ref(true); const bindTicket = ref('');
 const captchaEnabled = String(import.meta.env.VITE_LOGIN_CAPTCHA_ENABLED || 'false').toLowerCase() !== 'false';
@@ -36,9 +37,9 @@ const form = reactive({ loginName: '', password: '', captchaCode: captchaEnabled
 
 function enter(loginResult, silent = false) {
   setLogin(loginResult || {});
-  if (silent) return uni.switchTab({ url: '/pages/home/index' });
+  if (silent) return redirectAfterLogin();
   uni.showToast({ title: '登录成功', icon: 'success' });
-  setTimeout(() => uni.switchTab({ url: '/pages/home/index' }), 250);
+  setTimeout(() => redirectAfterLogin(), 250);
 }
 async function loadCaptcha() {
   if (!captchaEnabled) return;
@@ -76,10 +77,10 @@ async function submit() {
 }
 function goRegister() {
   const query = bindTicket.value ? `?bindTicket=${encodeURIComponent(bindTicket.value)}` : '';
-  uni.navigateTo({ url: `/pages/register/index${query}` });
+  go(`${REGISTER_URL}${query}`);
 }
 onLoad(() => {
-  if (token()) return uni.switchTab({ url: '/pages/home/index' });
+  if (token()) return redirectAfterLogin();
   wechatLogin(true);
 });
 </script>

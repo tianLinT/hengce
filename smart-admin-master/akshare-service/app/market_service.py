@@ -70,7 +70,7 @@ class MarketDataService:
                     self._start_background_refresh(
                         cache_key, normalized_symbol, normalized_type, period, trade_date
                     )
-                return cache_entry_before.value
+                return with_cache_status(cache_entry_before.value, "HIT")
             if -remaining <= CONFIG.market.stale_while_refresh_seconds:
                 self._start_background_refresh(
                     cache_key, normalized_symbol, normalized_type, period, trade_date
@@ -83,13 +83,13 @@ class MarketDataService:
             # Another request refreshed this key while this request waited.
             # Reuse it even for simultaneous forceRefresh requests.
             if cache_entry_after is not None and cache_entry_after is not cache_entry_before:
-                return cache_entry_after.value
+                return with_cache_status(cache_entry_after.value, "HIT")
             if (
                 not force_refresh
                 and cache_entry_after is not None
                 and cache_entry_after.expires_at > time.monotonic()
             ):
-                return cache_entry_after.value
+                return with_cache_status(cache_entry_after.value, "HIT")
 
             try:
                 # The two calls use independent upstreams, so run them concurrently.
@@ -128,9 +128,10 @@ class MarketDataService:
                     stale["warnings"] = list(stale.get("warnings") or []) + [
                         "AKShare upstream refresh failed; cached data is returned"
                     ]
-                    return stale
+                    return with_cache_status(stale, "STALE")
                 raise MarketDataError("分钟行情数据源暂时无法连接，请稍后重试") from exc
 
+            result["cacheStatus"] = "MISS"
             self._put_cache(cache_key, result)
             return result
 
@@ -184,6 +185,7 @@ class MarketDataService:
     def _as_refreshing_snapshot(value: Dict[str, Any]) -> Dict[str, Any]:
         result = dict(value)
         result["stale"] = True
+        result["cacheStatus"] = "REFRESHING"
         result["warnings"] = list(result.get("warnings") or []) + [
             "行情正在后台刷新，当前展示最近一次缓存"
         ]
@@ -637,6 +639,11 @@ class MarketDataService:
             )
 
 
+
+def with_cache_status(value: Dict[str, Any], status: str) -> Dict[str, Any]:
+    result = dict(value)
+    result["cacheStatus"] = status
+    return result
 def filter_trading_session_rows(frame: pd.DataFrame) -> pd.DataFrame:
     """Keep only official continuous-auction periods for A-shares and ETFs."""
     if frame.empty or "时间" not in frame.columns:

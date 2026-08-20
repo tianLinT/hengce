@@ -6,12 +6,7 @@
         "navigationStyle": "custom"
       }
     },
-    {
-      "path": "pages/register/index",
-      "style": {
-        "navigationBarTitleText": "申请注册"
-      }
-    },
+
     {
       "path": "pages/home/index",
       "style": {
@@ -27,7 +22,7 @@
     {
       "path": "pages/decision/index",
       "style": {
-        "navigationBarTitleText": "个股决策",
+        "navigationBarTitleText": "个股研判",
         "navigationBarBackgroundColor": "#b42330",
         "navigationBarTextStyle": "white"
       }
@@ -48,6 +43,17 @@
     }
   ],
   "subPackages": [
+    {
+      "root": "pages/user",
+      "pages": [
+        {
+          "path": "register",
+          "style": {
+            "navigationBarTitleText": "申请注册"
+          }
+        }
+      ]
+    },
     {
       "root": "pages/market",
       "pages": [
@@ -156,7 +162,7 @@
       },
       {
         "pagePath": "pages/decision/index",
-        "text": "决策",
+        "text": "研判",
         "iconPath": "static/tabbar/decision.png",
         "selectedIconPath": "static/tabbar/decision-active.png"
       },

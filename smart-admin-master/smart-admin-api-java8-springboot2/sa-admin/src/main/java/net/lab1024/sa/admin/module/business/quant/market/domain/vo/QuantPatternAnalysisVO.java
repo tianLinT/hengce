@@ -85,6 +85,24 @@ public class QuantPatternAnalysisVO {
     private String higherPeriodStatus;
     /** 大周期共振对形态强度的净调整分。 */
     private Integer higherPeriodAdjustment;
+    /** FACTOR_ALIGNED、FACTOR_CONFLICT、FACTOR_WEAK_SUPPORT、FACTOR_NEUTRAL、INSUFFICIENT、ERROR、NOT_APPLICABLE。 */
+    private String factorAlignmentStatus;
+    /** 日线多因子当前动作，例如BUY/ADD/HOLD/REDUCE/SELL/WAIT。 */
+    private String factorAction;
+    /** 日线多因子当前动作中文说明。 */
+    private String factorActionLabel;
+    /** 日线多因子综合评分。 */
+    private Integer factorScore;
+    /** 日线多因子置信说明。 */
+    private String factorConfidence;
+    /** 日线多因子数据截止日期。 */
+    private LocalDate factorQuoteDate;
+    /** 日线多因子使用的策略版本。 */
+    private String factorStrategyVersionName;
+    /** 形态强度受到日线因子联动后的调节分。 */
+    private Integer factorAlignmentAdjustment;
+    /** 形态和日线因子联动结论。 */
+    private String factorAlignmentNote;
     /** 大周期校验实际使用的最后一根已完成K线日期。 */
     private LocalDate higherPeriodLatestTradeDate;
     private BigDecimal riskRewardRatio;

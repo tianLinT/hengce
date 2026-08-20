@@ -32,7 +32,61 @@
       <img :src="status.qrCodeUrl" alt="PushPlus好友二维码" />
       <a-space><a-button @click="load">我已扫码，刷新状态</a-button><a-button danger type="text" @click="cancelInvite">取消二维码</a-button></a-space>
     </section>
+    <section class="notification-preference">
+      <div class="panel-head"><div><h2>提醒类型开关</h2><p>可以暂停某类提醒；止损/退出建议保持开启。</p></div><a-tag color="blue">默认全开</a-tag></div>
+      <div v-if="preferences.length" class="preference-grid">
+        <div v-for="item in preferences" :key="item.eventType" class="preference-row" :class="{ critical: item.severity === 'CRITICAL' }">
+          <div><strong>{{ item.label }}</strong><span>{{ item.description }}</span></div>
+          <a-switch :checked="item.enabledFlag" :loading="preferenceSaving === item.eventType" checked-children="开" un-checked-children="关" @change="checked => togglePreference(item, checked)" />
+        </div>
+      </div>
+      <a-alert class="preference-note" type="info" show-icon message="关闭某类提醒只影响PushPlus推送，不影响盘中决策、页面风险展示和历史记录。" />
+    </section>
 
+
+    <section v-if="status.owner" class="ops-panel">
+      <div class="panel-head">
+        <div><h2>管理员运营概览</h2><p>最近 {{ opsOverview.windowHours || 24 }} 小时 PushPlus 发送质量、用户绑定和失败原因。</p></div>
+        <a-button :loading="opsLoading" @click="loadOpsOverview"><ReloadOutlined />刷新运营数据</a-button>
+      </div>
+      <div class="ops-grid">
+        <div class="ops-card"><span>发送成功率</span><strong>{{ formatPct(opsOverview.successRatePct) }}</strong><em>{{ opsOverview.sentCount || 0 }} 成功 / {{ opsOverview.failedCount || 0 }} 失败</em></div>
+        <div class="ops-card"><span>待重试</span><strong>{{ opsOverview.pendingRetryCount || 0 }}</strong><em>临时失败会进入重试队列</em></div>
+        <div class="ops-card"><span>接收人</span><strong>{{ opsOverview.enabledBindingCount || 0 }}/{{ opsOverview.bindingCount || 0 }}</strong><em>{{ opsOverview.verifiedBindingCount || 0 }} 个已验证</em></div>
+        <div class="ops-card"><span>总通知</span><strong>{{ opsOverview.totalCount || 0 }}</strong><em>{{ opsOverview.pendingCount || 0 }} 待发送 / {{ opsOverview.expiredCount || 0 }} 失效</em></div>
+      </div>
+      <div class="ops-tables">
+        <div class="ops-table-card">
+          <h3>用户绑定列表</h3>
+          <a-table size="small" :columns="bindingColumns" :data-source="opsOverview.bindings || []" :pagination="{ pageSize: 6, showSizeChanger: false }" row-key="bindingId">
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'recipientType'">
+                <a-tag :color="record.recipientType === 'OWNER' ? 'purple' : 'blue'">{{ recipientTypeLabel(record.recipientType) }}</a-tag>
+              </template>
+              <template v-else-if="column.key === 'enabledFlag'">
+                <a-tag :color="record.enabledFlag ? 'green' : 'default'">{{ record.enabledFlag ? '启用' : '停用' }}</a-tag>
+              </template>
+              <template v-else-if="column.key === 'verifiedFlag'">
+                <a-tag :color="record.verifiedFlag ? 'green' : 'orange'">{{ record.verifiedFlag ? '已验证' : '待测试' }}</a-tag>
+              </template>
+              <template v-else-if="column.key === 'lastTestTime'">{{ formatTime(record.lastTestTime) }}</template>
+            </template>
+          </a-table>
+        </div>
+        <div class="ops-table-card">
+          <h3>失败原因 Top</h3>
+          <a-table size="small" :columns="failureColumns" :data-source="opsOverview.failureReasons || []" :pagination="false" row-key="reason">
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'providerMessage'">
+                <a-tooltip :title="record.providerMessage"><span class="ellipsis-text">{{ record.providerMessage || '--' }}</span></a-tooltip>
+              </template>
+              <template v-else-if="column.key === 'latestTime'">{{ formatTime(record.latestTime) }}</template>
+            </template>
+          </a-table>
+          <a-empty v-if="!(opsOverview.failureReasons || []).length" :image="simpleImage" description="最近没有失败原因" />
+        </div>
+      </div>
+    </section>
     <section class="notification-workspace">
       <div class="panel-head"><div><h2>今天暂不提醒</h2><p>仅停止PushPlus消息，次日自动恢复。</p></div><a-tag color="default">{{ silences.length }} 个标的</a-tag></div>
       <div v-if="silences.length" class="silence-list">
@@ -73,21 +127,39 @@ import { KeyOutlined, QrcodeOutlined, ReloadOutlined, SendOutlined } from '@ant-
 import { quantNotificationApi } from '/@/api/business/quant/quant-notification-api';
 
 const simpleImage = Empty.PRESENTED_IMAGE_SIMPLE;
-const loading = ref(false), dashboardLoading = ref(false), creating = ref(false), testing = ref(false), saving = ref(false), manualVisible = ref(false);
+const loading = ref(false), dashboardLoading = ref(false), opsLoading = ref(false), creating = ref(false), testing = ref(false), saving = ref(false), manualVisible = ref(false), preferenceSaving = ref(null);
 const status = reactive({ owner: false, openApiAvailable: false });
 const manual = reactive({ friendName: '', friendToken: '' });
-const history = ref([]), silences = ref([]);
+const history = ref([]), silences = ref([]), preferences = ref([]);
+const opsOverview = reactive({ bindings: [], failureReasons: [], windowHours: 24 });
 let pollTimer;
 const bindingStatusText = computed(() => status.owner ? '管理员通道' : status.enabledFlag ? '已绑定并启用' : status.verifiedFlag ? '已验证，当前暂停' : status.bindingId ? '已绑定，待测试' : status.inviteStatus === 'PENDING' ? '等待扫码' : '未开通');
+const bindingColumns = [
+  { title: '用户', dataIndex: 'actualName', width: 110 },
+  { title: '登录名', dataIndex: 'loginName', width: 120 },
+  { title: '接收方式', key: 'recipientType', width: 110 },
+  { title: '好友名称', dataIndex: 'friendName', width: 130 },
+  { title: '启用', key: 'enabledFlag', width: 80 },
+  { title: '验证', key: 'verifiedFlag', width: 90 },
+  { title: '最近测试', key: 'lastTestTime', width: 150 },
+];
+const failureColumns = [
+  { title: '失败原因', dataIndex: 'reason', width: 170 },
+  { title: '次数', dataIndex: 'count', width: 70 },
+  { title: '最近时间', key: 'latestTime', width: 140 },
+  { title: '返回信息', key: 'providerMessage' },
+];
 
 function schedulePoll() { clearInterval(pollTimer); if (status.inviteStatus === 'PENDING') pollTimer = setInterval(() => loadStatus(true), 3000); }
 async function loadStatus(silent = false) { if (!silent) loading.value = true; try { Object.assign(status, (await quantNotificationApi.selfStatus()).data || {}); schedulePoll(); } finally { if (!silent) loading.value = false; } }
-async function loadDashboard() { dashboardLoading.value = true; try { const [historyResult, silenceResult] = await Promise.all([quantNotificationApi.selfHistory(30), quantNotificationApi.todaySilences()]); history.value = historyResult.data || []; silences.value = silenceResult.data || []; } finally { dashboardLoading.value = false; } }
-async function load() { await Promise.all([loadStatus(), loadDashboard()]); }
+async function loadDashboard() { dashboardLoading.value = true; try { const [historyResult, silenceResult, preferenceResult] = await Promise.all([quantNotificationApi.selfHistory(30), quantNotificationApi.todaySilences(), quantNotificationApi.selfPreferences()]); history.value = historyResult.data || []; silences.value = silenceResult.data || []; preferences.value = preferenceResult.data || []; } finally { dashboardLoading.value = false; } }
+async function load() { await Promise.all([loadStatus(), loadDashboard()]); if (status.owner) await loadOpsOverview(); }
+async function loadOpsOverview() { if (!status.owner) return; opsLoading.value = true; try { Object.assign(opsOverview, (await quantNotificationApi.opsOverview(24)).data || {}); } finally { opsLoading.value = false; } }
 async function createInvite() { creating.value = true; try { Object.assign(status, (await quantNotificationApi.createSelfInvite()).data || {}); schedulePoll(); } finally { creating.value = false; } }
 async function cancelInvite() { Object.assign(status, (await quantNotificationApi.cancelSelfInvite()).data || {}); schedulePoll(); }
 async function saveManual() { if (!manual.friendName || !manual.friendToken) return message.warning('请完整填写好友名称和好友令牌'); saving.value = true; try { Object.assign(status, (await quantNotificationApi.saveSelfManual({ ...manual })).data || {}); manualVisible.value = false; manual.friendToken = ''; message.success('绑定已保存，请发送测试消息'); } finally { saving.value = false; } }
 async function testBinding() { testing.value = true; try { const result = (await quantNotificationApi.testSelf()).data; result?.success ? message.success('测试成功，提醒已启用') : message.error(result?.providerMessage || '测试失败'); await loadStatus(true); } finally { testing.value = false; } }
+async function togglePreference(item, enabledFlag) { preferenceSaving.value = item.eventType; try { const result = (await quantNotificationApi.toggleSelfPreference({ eventType: item.eventType, enabledFlag })).data; item.enabledFlag = result?.enabledFlag ?? enabledFlag; message.success(`${item.label}已${item.enabledFlag ? '启用' : '暂停'}`); } finally { preferenceSaving.value = null; } }
 async function toggle() { await quantNotificationApi.toggleSelf(!status.enabledFlag); message.success(status.enabledFlag ? '提醒已暂停' : '提醒已启用'); await loadStatus(true); }
 async function unbind() { await quantNotificationApi.unbindSelf(); message.success('绑定已解除'); await loadStatus(true); }
 function silence(item) { Modal.confirm({ title: '今天不再提醒此标的？', content: '今天将不再推送该标的，包括减仓和止损等风险消息；明天自动恢复。', okText: '暂不提醒', cancelText: '取消', onOk: async () => { await quantNotificationApi.silenceToday(item.notificationId); message.success('已静默至今日结束'); await loadDashboard(); } }); }
@@ -95,6 +167,8 @@ async function restore(item) { await quantNotificationApi.cancelTodaySilence(ite
 function isSilenced(securityId) { return silences.value.some(item => String(item.securityId) === String(securityId)); }
 function formatTime(value) { return value ? String(value).replace('T', ' ').slice(0, 16) : '--'; }
 function formatNumber(value) { const number = Number(value); return Number.isFinite(number) ? number.toFixed(2) : '--'; }
+function formatPct(value) { const number = Number(value); return Number.isFinite(number) ? `${number.toFixed(2)}%` : '0.00%'; }
+function recipientTypeLabel(value) { return value === 'OWNER' ? '管理员本人' : value === 'FRIEND' ? 'PushPlus好友' : value || '--'; }
 function statusLabel(value) { return ({ SENT: '已发送', FAILED: '失败', PENDING: '待发送', EXPIRED: '已失效' })[value] || value || '--'; }
 function statusColor(value) { return value === 'SENT' ? 'green' : value === 'FAILED' ? 'red' : value === 'PENDING' ? 'orange' : 'default'; }
 onMounted(load); onBeforeUnmount(() => clearInterval(pollTimer));
@@ -103,11 +177,18 @@ onMounted(load); onBeforeUnmount(() => clearInterval(pollTimer));
 <style scoped lang="less">
 .self-notification-page { min-height: 100%; padding: 20px 24px 36px; background: #f5f7f9; color: #20242a; }
 .page-head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 16px; }.page-head h1 { margin: 0; font-size: 22px; letter-spacing: 0; }.page-head p { margin: 4px 0 0; color: #707780; }
-.binding-panel,.qr-panel,.notification-workspace,.notification-history { padding: 20px; border: 1px solid #dfe5ea; background: #fff; }
+.binding-panel,.qr-panel,.notification-preference,.notification-workspace,.notification-history { padding: 20px; border: 1px solid #dfe5ea; background: #fff; }
 .status-head,.panel-head { display:flex; align-items:center; justify-content:space-between; gap:16px; }.status-head div { display:flex; flex-direction:column; }.status-head span,.status-grid span { color:#707780; font-size:12px; }.status-head strong { font-size:20px; }
 .status-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:1px; margin:18px 0; background:#edf0f3; border:1px solid #edf0f3; }.status-grid div { display:flex; min-height:74px; padding:13px 15px; flex-direction:column; justify-content:center; background:#fff; }.status-grid strong { margin-top:4px; overflow-wrap:anywhere; }
 .actions { margin-top:18px; }.config-alert { margin-top:16px; }.qr-panel { display:flex; align-items:center; gap:28px; margin-top:16px; }.qr-panel img { width:220px; height:220px; object-fit:contain; border:1px solid #edf0f3; }.qr-copy { flex:1; }.qr-copy span { color:#b42330; font-weight:600; }.qr-copy h2 { margin:5px 0; font-size:18px; }.qr-copy p { color:#707780; }
-.notification-workspace,.notification-history { margin-top:16px; }.panel-head h2 { margin:0; font-size:17px; }.panel-head p { margin:4px 0 0; color:#707780; }.silence-list,.history-list { margin-top:16px; border-top:1px solid #edf0f3; }
+.notification-preference,.ops-panel,.notification-workspace,.notification-history { margin-top:16px; }.preference-grid { margin-top:16px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }.preference-row { min-height:78px; padding:14px 16px; border:1px solid #edf0f3; background:#fafbfc; display:flex; align-items:center; justify-content:space-between; gap:16px; }.preference-row.critical { border-color:#f6caca; background:#fff7f7; }.preference-row div { min-width:0; display:flex; flex-direction:column; }.preference-row span { margin-top:4px; color:#707780; font-size:12px; line-height:1.45; }.preference-note { margin-top:14px; }.panel-head h2 { margin:0; font-size:17px; }.panel-head p { margin:4px 0 0; color:#707780; }.ops-panel { padding:20px; border:1px solid #dfe5ea; background:#fff; }
+.ops-grid { margin-top:16px; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
+.ops-card { min-height:96px; padding:16px; border:1px solid #edf0f3; background:linear-gradient(180deg,#fbfdff 0%,#fff 100%); display:flex; flex-direction:column; justify-content:center; }
+.ops-card span { color:#707780; font-size:12px; }.ops-card strong { margin-top:4px; font-size:24px; line-height:1.2; }.ops-card em { margin-top:6px; color:#8a929b; font-size:12px; font-style:normal; }
+.ops-tables { margin-top:16px; display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); gap:14px; }
+.ops-table-card { min-width:0; padding:14px; border:1px solid #edf0f3; background:#fafbfc; }.ops-table-card h3 { margin:0 0 12px; font-size:15px; }
+.ellipsis-text { display:inline-block; max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:bottom; }
+.silence-list,.history-list { margin-top:16px; border-top:1px solid #edf0f3; }
 .silence-row,.history-row { min-height:68px; padding:12px 0; border-bottom:1px solid #edf0f3; display:flex; align-items:center; justify-content:space-between; gap:18px; }.silence-row div,.history-main { min-width:0; display:flex; flex:1; flex-direction:column; }.silence-row span,.history-main > span { margin-top:4px; color:#707780; font-size:12px; }.history-title { display:flex; align-items:center; gap:10px; }.history-title strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.silence-warning { margin-top:16px; }
-@media(max-width:900px){.status-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.qr-panel{align-items:flex-start;flex-direction:column}.history-row{align-items:flex-start;flex-direction:column}.history-title{align-items:flex-start;flex-direction:column}}
+@media(max-width:900px){.status-grid,.preference-grid,.ops-grid,.ops-tables{grid-template-columns:repeat(2,minmax(0,1fr))}.ops-tables{grid-template-columns:1fr}.qr-panel{align-items:flex-start;flex-direction:column}.history-row{align-items:flex-start;flex-direction:column}.history-title{align-items:flex-start;flex-direction:column}}
 </style>

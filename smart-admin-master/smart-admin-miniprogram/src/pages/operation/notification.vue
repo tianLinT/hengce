@@ -2,7 +2,7 @@
   <view class="page stack">
     <view class="section-intro">
       <text class="title">持仓提醒</text>
-      <text class="note">微信接收自己的持仓交易与风险信号</text>
+      <text class="note">微信接收自己的持仓研究提示与风险提醒</text>
     </view>
 
     <PageCard title="我的绑定" :note="statusText">
@@ -27,6 +27,15 @@
       <button class="secondary-button" @tap="load">我已扫码，刷新状态</button>
       <button class="link-button" @tap="cancelInvite">取消二维码</button>
     </PageCard>
+    <PageCard title="提醒类型开关" note="可暂停某类 PushPlus 推送，风险线和退出观察提示建议保持开启" :flush="preferences.length > 0">
+      <view v-if="preferences.length" class="preference-list">
+        <view v-for="item in preferences" :key="item.eventType" class="preference-row" :class="{ critical: item.severity === 'CRITICAL' }">
+          <view class="row-main"><text class="name">{{ item.label }}</text><text class="muted">{{ item.description }}</text></view>
+          <switch :checked="item.enabledFlag" color="#b42330" @change="togglePreference(item, $event.detail.value)" />
+        </view>
+      </view>
+      <view v-else class="empty compact-empty">提醒类型加载中</view>
+    </PageCard>
 
     <PageCard title="今天暂不提醒" :note="silences.length ? '以下标的今天不再发送PushPlus，明天自动恢复' : '可从最近通知中选择一个标的，静默至今天结束'" :flush="silences.length > 0">
       <view v-if="silences.length" class="silence-list">
@@ -38,14 +47,14 @@
       <view v-else class="empty compact-empty">今天没有静默标的</view>
     </PageCard>
 
-    <PageCard title="最近通知" note="同一动作当天只推一次；动作变化或风险升级时仍会再次提醒" :flush="history.length > 0">
+    <PageCard title="最近通知" note="同一提示当天只推一次；提示变化或风险升级时仍会再次提醒" :flush="history.length > 0">
       <view v-if="history.length" class="history-list">
         <view v-for="item in history" :key="item.notificationId" class="notification-item">
           <view class="notification-head">
             <view class="row-main"><text class="name">{{ item.title || item.signalLabel || '持仓提醒' }}</text><text class="muted">{{ formatTime(item.sentTime || item.createTime) }}</text></view>
             <text class="status" :class="statusClass(item.status)">{{ statusLabel(item.status) }}</text>
           </view>
-          <view class="notification-meta"><text>价格 {{ formatNumber(item.currentPrice) }}</text><text>{{ item.signalLabel || item.signalAction || '--' }}</text></view>
+          <view class="notification-meta"><text>价格 {{ formatNumber(item.currentPrice) }}</text><text>{{ auditLabel(item.signalLabel || item.signalAction) || '--' }}</text></view>
           <button v-if="item.securityId && !isSilenced(item.securityId)" class="silence-button" @tap="silence(item)">今天不再提醒此标的</button>
           <view v-else-if="item.securityId" class="silenced-mark">今日已静默</view>
         </view>
@@ -53,7 +62,7 @@
       <view v-else class="empty compact-empty">暂无持仓提醒记录</view>
     </PageCard>
 
-    <text class="disclaimer">静默只影响PushPlus消息，不影响盘中决策计算和风险页面展示。止损等高风险信号也会被静默，请谨慎使用。</text>
+    <text class="disclaimer">静默只影响 PushPlus 消息，不影响盘中研判计算和风险页面展示。风险线等高风险提示也会被静默，请谨慎使用。</text>
 
     <view v-if="manualVisible" class="overlay" @tap.self="manualVisible = false">
       <view class="sheet">
@@ -72,11 +81,13 @@ import { onHide, onShow } from '@dcloudio/uni-app';
 import PageCard from '@/components/PageCard.vue';
 import { quantApi } from '@/api';
 import { requireAuth } from '@/lib/session';
+import { safeRun } from '@/lib/runtime-guard';
 
 const status = reactive({});
 const manual = reactive({ friendName: '', friendToken: '' });
 const history = ref([]);
 const silences = ref([]);
+const preferences = ref([]);
 const creating = ref(false);
 const testing = ref(false);
 const saving = ref(false);
@@ -87,7 +98,7 @@ const statusText = computed(() => status.enabledFlag ? '已绑定并启用' : st
 
 function polling() {
   clearInterval(timer);
-  if (status.inviteStatus === 'PENDING') timer = setInterval(loadStatus, 3000);
+  if (status.inviteStatus === 'PENDING') timer = setInterval(() => safeRun(() => loadStatus(), '提醒绑定状态刷新失败'), 3000);
 }
 
 async function loadStatus() {
@@ -96,12 +107,14 @@ async function loadStatus() {
 }
 
 async function loadDashboard() {
-  const [historyResult, silenceResult] = await Promise.all([
+  const [historyResult, silenceResult, preferenceResult] = await Promise.all([
     quantApi.notificationHistory(20),
     quantApi.notificationTodaySilences(),
+    quantApi.notificationPreferences(),
   ]);
   history.value = historyResult.data || [];
   silences.value = silenceResult.data || [];
+  preferences.value = preferenceResult.data || [];
 }
 
 async function load() {
@@ -114,7 +127,7 @@ async function createInvite() {
   finally { creating.value = false; }
 }
 
-async function cancelInvite() { Object.assign(status, (await quantApi.notificationCancelInvite()).data || {}); polling(); }
+async function cancelInvite() { await safeRun(async () => { Object.assign(status, (await quantApi.notificationCancelInvite()).data || {}); polling(); }, '取消绑定邀请失败'); }
 
 async function saveManual() {
   if (!manual.friendName || !manual.friendToken) return uni.showToast({ title: '请完整填写', icon: 'none' });
@@ -136,16 +149,28 @@ async function test() {
   } finally { testing.value = false; }
 }
 
-async function toggle() { await quantApi.notificationToggle(!status.enabledFlag); await loadStatus(); }
+async function togglePreference(item, enabledFlag) {
+  const previous = item.enabledFlag;
+  item.enabledFlag = enabledFlag;
+  try {
+    const result = (await quantApi.notificationTogglePreference({ eventType: item.eventType, enabledFlag })).data;
+    item.enabledFlag = result?.enabledFlag ?? enabledFlag;
+    uni.showToast({ title: `${item.label}已${item.enabledFlag ? '启用' : '暂停'}`, icon: 'none' });
+  } catch (error) {
+    item.enabledFlag = previous;
+    await safeRun(Promise.reject(error), '提醒偏好切换失败');
+  }
+}
+async function toggle() { await safeRun(async () => { await quantApi.notificationToggle(!status.enabledFlag); await loadStatus(); }, '提醒开关切换失败'); }
 
 function unbind() {
-  uni.showModal({ title: '解除持仓提醒绑定？', success: async result => { if (result.confirm) { await quantApi.notificationUnbind(); await loadStatus(); } } });
+  uni.showModal({ title: '解除持仓提醒绑定？', success: result => { if (result.confirm) safeRun(async () => { await quantApi.notificationUnbind(); await loadStatus(); }, '解除提醒绑定失败'); } });
 }
 
 function silence(item) {
   uni.showModal({
     title: '今天不再提醒？',
-    content: '今天将不再推送该标的，包括减仓和止损等风险消息；明天自动恢复。',
+    content: '今天将不再推送该标的，包括降风险观察和风险线等消息；明天自动恢复。',
     confirmText: '暂不提醒',
     success: async result => {
       if (!result.confirm) return;
@@ -165,10 +190,11 @@ async function restore(item) {
 function isSilenced(securityId) { return silences.value.some(item => String(item.securityId) === String(securityId)); }
 function formatTime(value) { return value ? String(value).replace('T', ' ').slice(0, 16) : '--'; }
 function formatNumber(value) { const number = Number(value); return Number.isFinite(number) ? number.toFixed(2) : '--'; }
+function auditLabel(value) { return String(value || '').replace(/买入/g, '关注').replace(/卖出/g, '退出观察').replace(/加仓/g, '增强观察').replace(/减仓/g, '降低风险观察').replace(/止损/g, '风险线').replace(/清仓/g, '退出观察').replace(/交易/g, '研究'); }
 function statusLabel(value) { return ({ SENT: '已发送', FAILED: '失败', PENDING: '待发送', EXPIRED: '已失效' })[value] || value || '--'; }
 function statusClass(value) { return value === 'SENT' ? 'green' : value === 'FAILED' ? 'red' : value === 'PENDING' ? 'orange' : ''; }
 
-onShow(() => { if (requireAuth()) load(); });
+onShow(() => { if (requireAuth()) safeRun(() => load(), '持仓提醒页面加载失败'); });
 onHide(() => clearInterval(timer));
 </script>
 
@@ -180,6 +206,10 @@ onHide(() => clearInterval(timer));
 .qr { width: 360rpx; height: 360rpx; margin: 0 auto 20rpx; display: block; }
 .link-button { margin-top: 10rpx; background: transparent; color: #777f88; font-size: 24rpx; }
 .compact-empty { padding: 40rpx 20rpx; }
+.preference-list { border-top: 1rpx solid #edf0f2; }
+.preference-row { min-height: 104rpx; padding: 20rpx 24rpx; border-bottom: 1rpx solid #edf0f2; display: flex; align-items: center; gap: 20rpx; }
+.preference-row.critical { background: #fff7f7; }
+.preference-row .muted { margin-top: 6rpx; line-height: 1.45; }
 .silence-row { min-height: 92rpx; }
 .mini-button { width: auto; min-width: 108rpx; height: 58rpx; margin: 0; padding: 0 20rpx; border-radius: 10rpx; font-size: 23rpx; line-height: 58rpx; }
 .restore { border: 1rpx solid #cad1d8; background: #fff; color: #30373e; }

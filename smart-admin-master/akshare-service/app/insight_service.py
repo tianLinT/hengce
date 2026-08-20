@@ -75,7 +75,7 @@ class InsightDataService:
         if not force_refresh:
             cached = self._get_cache(key)
             if cached is not None:
-                return cached
+                return cache_hit(cached)
 
         sections: List[Dict[str, Any]] = []
         warnings: List[str] = []
@@ -101,6 +101,7 @@ class InsightDataService:
             warnings=warnings,
         )
         if has_data(result):
+            result["cacheStatus"] = "MISS"
             self._put_cache(key, result)
         elif stale is not None:
             return stale_result(stale, "AKShare本次刷新未取得有效数据，当前展示上一次成功结果")
@@ -121,7 +122,7 @@ class InsightDataService:
         if not force_refresh:
             cached = self._get_cache(key)
             if cached is not None:
-                return cached
+                return cache_hit(cached)
 
         sections: List[Dict[str, Any]] = []
         warnings: List[str] = []
@@ -186,6 +187,7 @@ class InsightDataService:
         )
         result["symbol"] = normalized_symbol
         if has_data(result):
+            result["cacheStatus"] = "MISS"
             self._put_cache(key, result)
         elif stale is not None:
             return stale_result(stale, "AKShare本次刷新未取得有效资料，当前展示上一次成功结果")
@@ -398,6 +400,11 @@ class InsightDataService:
             )
 
 
+
+def cache_hit(cached: Dict[str, Any]) -> Dict[str, Any]:
+    result = deepcopy(cached)
+    result["cacheStatus"] = "HIT"
+    return result
 def response(
     module: str,
     trade_date: date,

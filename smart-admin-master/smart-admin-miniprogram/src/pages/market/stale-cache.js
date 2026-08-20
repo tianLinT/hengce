@@ -1,0 +1,28 @@
+const CACHE_PREFIX = 'hengce_cache:';
+const DEFAULT_MAX_AGE = 6 * 60 * 60 * 1000;
+
+export function readCache(key, maxAge = DEFAULT_MAX_AGE) {
+  try {
+    const wrapper = uni.getStorageSync(CACHE_PREFIX + key);
+    if (!wrapper?.data || !wrapper.savedAt) return null;
+    return { data: wrapper.data, savedAt: wrapper.savedAt, stale: Date.now() - wrapper.savedAt > maxAge };
+  } catch { return null; }
+}
+
+export function writeCache(key, data) {
+  try {
+    uni.setStorageSync(CACHE_PREFIX + key, { data, savedAt: Date.now() });
+  } catch {}
+}
+
+export function hasRows(data, keys = ['sections', 'items', 'events']) {
+  if (!data) return false;
+  return keys.some((key) => Array.isArray(data[key]) && data[key].length > 0);
+}
+
+export function cacheTime(savedAt) {
+  if (!savedAt) return '';
+  const date = new Date(savedAt);
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}

@@ -12,7 +12,7 @@
       />
     </section>
 
-    <a-alert v-if="analysis.dataNote" show-icon :type="analysis.realtimeFlag ? 'info' : 'warning'" :message="analysis.dataNote" />
+    <a-alert v-if="analysis.dataNote || cacheMeta.savedAt" show-icon :type="analysis.realtimeFlag ? 'info' : 'warning'" :message="analysisCacheMessage" />
     <a-alert v-for="warning in analysis.warnings || []" :key="warning" show-icon type="warning" :message="warning" />
 
     <PageSection title="热门主题" :description="`${analysis.tradeDate || '--'} · ${analysis.marketSource || '等待行情'}`">
@@ -79,11 +79,13 @@ import { message } from 'ant-design-vue';
 import { ExportOutlined, RightOutlined } from '@ant-design/icons-vue';
 import PageSection from '@/components/PageSection.vue';
 import { quantApi } from '@/api';
+import { cacheTime, hasRows, readCache, writeCache } from '@/utils/stale-cache';
 import { amount, gainClass, price, signedPercent } from '@/utils/format';
 
 const route = useRoute();
 const router = useRouter();
 const loading = ref(false);
+const cacheMeta = ref({ savedAt: 0, stale: false });
 const decisionLoading = ref(false);
 const keyword = ref(String(route.query.keyword || '全市场'));
 const sectorType = ref(normalizeSectorType(route.query.sectorType || 'ALL'));
@@ -95,21 +97,37 @@ const emptyAnalysis = () => ({ hotSectors: [], relatedSectors: [], relatedSecuri
 const analysis = reactive(emptyAnalysis());
 const events = computed(() => analysis.events || []);
 const sectorRows = computed(() => (analysis.relatedSectors?.length ? analysis.relatedSectors : analysis.hotSectors || []).slice(0, 20));
+const analysisCacheMessage = computed(() => {
+  const base = analysis.dataNote || '公开资讯与市场主题';
+  return cacheMeta.value.savedAt ? `${base} · 先显示缓存 ${cacheTime(cacheMeta.value.savedAt)}${cacheMeta.value.stale ? '，后台刷新中' : ''}` : base;
+});
 const topicOptions = computed(() => {
   const source = sectorType.value === 'INDUSTRY' ? analysis.industryOptions : sectorType.value === 'CONCEPT' ? analysis.conceptOptions : defaults;
   return Array.from(new Set(['全市场', ...(source || []), ...defaults])).slice(0, 18);
 });
 
-async function load() {
+function cacheKey() { return ['mobile:news', sectorType.value, keyword.value.trim() || '全市场'].join(':'); }
+async function load(forceRefresh = false) {
   const query = keyword.value.trim() || '全市场';
   keyword.value = query;
-  loading.value = true;
+  const key = cacheKey();
+  const hasContent = hasRows(analysis, ['hotSectors', 'relatedSectors', 'relatedSecurities', 'events']);
+  const cached = !forceRefresh && !hasContent ? readCache(key) : null;
+  if (cached?.data) {
+    Object.assign(analysis, emptyAnalysis(), cached.data);
+    cacheMeta.value = { savedAt: cached.savedAt, stale: cached.stale };
+  }
+  const showLoading = forceRefresh || !hasRows(analysis, ['hotSectors', 'relatedSectors', 'relatedSecurities', 'events']);
+  if (showLoading) loading.value = true;
   try {
-    const result = await quantApi.analysisOverview({ keyword: query, sectorType: sectorType.value, pageNum: 1, pageSize: 30 });
-    Object.assign(analysis, emptyAnalysis(), result.data || {});
+    const result = await quantApi.analysisOverview({ keyword: query, sectorType: sectorType.value, pageNum: 1, pageSize: 30, forceRefresh });
+    const data = result.data || {};
+    Object.assign(analysis, emptyAnalysis(), data);
+    cacheMeta.value = { savedAt: 0, stale: false };
+    if (hasRows(data, ['hotSectors', 'relatedSectors', 'relatedSecurities', 'events'])) writeCache(key, data);
     router.replace({ path: '/news', query: { keyword: query, sectorType: sectorType.value } });
   } finally {
-    loading.value = false;
+    if (showLoading) loading.value = false;
   }
 }
 function resetKeyword() { keyword.value = '全市场'; load(); }

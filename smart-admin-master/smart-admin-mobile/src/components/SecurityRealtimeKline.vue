@@ -15,6 +15,13 @@
     </template>
 
     <a-segmented v-model:value="viewMode" block :options="viewOptions" class="view-switch" @change="changeView" />
+    <div class="detail-health-card">
+      <div v-for="item in detailHealthItems" :key="item.label" :class="item.level">
+        <span>{{ item.label }}</span>
+        <strong>{{ item.value }}</strong>
+        <small>{{ item.tip }}</small>
+      </div>
+    </div>
 
     <template v-if="viewMode === 'minute'">
       <div class="minute-toolbar">
@@ -44,6 +51,18 @@
           <a-segmented v-model:value="chartType" size="small" :options="chartTypeOptions" @change="renderChart" />
         </div>
         <div v-if="bars.length" class="quote-time">行情时间 {{ quote?.quoteTime || fetchedAt || '--' }}</div>
+        <div v-if="selectedMinuteRow" class="selected-point-card">
+          <div class="selected-point-head">
+            <strong>{{ selectedMinuteTitle }}</strong>
+            <span>{{ selectedMinuteIndex >= 0 ? '已锁定点位' : '最新点位，点击图表可锁定' }}</span>
+          </div>
+          <div class="selected-point-grid">
+            <div v-for="item in selectedMinuteMetrics" :key="item.label">
+              <span>{{ item.label }}</span>
+              <strong :class="item.className">{{ item.value }}</strong>
+            </div>
+          </div>
+        </div>
         <div v-show="bars.length" ref="chartRef" class="minute-chart"></div>
         <a-empty v-if="!loading && !bars.length" description="暂无当天分钟K数据" />
       </a-spin>
@@ -98,13 +117,14 @@ const visible = ref(false);
 const security = ref();
 const viewMode = ref('minute');
 const period = ref('1');
-const chartType = ref('line');
+const chartType = ref('candlestick');
 const bars = ref([]);
 const quote = ref();
 const marketStatus = ref('NO_DATA');
 const historyPeriod = ref('day');
-const historyChartType = ref('line');
+const historyChartType = ref('candlestick');
 const historyData = ref([]);
+const selectedMinuteIndex = ref(-1);
 
 const fetchedAt = ref();
 const loading = ref(false);
@@ -117,7 +137,42 @@ let historyChart;
 let timer;
 const pendingRequests = new Set();
 
-const latestBar = computed(() => bars.value[bars.value.length - 1]);
+const detailHealthItems = computed(() => {
+  const latestDaily = historyRows.value[historyRows.value.length - 1]?.tradeDate || security.value?.latestKlineDate || '--';
+  const minuteCount = bars.value.length;
+  const industryOk = Boolean(security.value?.industryName);
+  const styleOk = Boolean(security.value?.styleTag);
+  const masterStatus = security.value?.masterDataStatus || 'PENDING';
+  const problem = security.value?.qualityProblemReason || security.value?.masterDataMessage || '暂无同步异常';
+  return [
+    { label: '最近日K', value: latestDaily, tip: security.value?.expectedLatestKlineDate ? '应有最新 ' + security.value.expectedLatestKlineDate : '本地历史日K', level: latestDaily === '--' ? 'warn' : 'ok' },
+    { label: '分时', value: minuteCount ? '可用' : (viewMode.value === 'minute' ? '暂无' : '待刷新'), tip: minuteCount ? '已返回 ' + minuteCount + ' 根分钟K' : '进入分时后刷新', level: minuteCount ? 'ok' : 'warn' },
+    { label: '行业/风格', value: industryOk && styleOk ? '完整' : '待补齐', tip: (security.value?.industryName || '行业缺失') + ' · ' + (security.value?.styleTag || '风格缺失'), level: industryOk && styleOk ? 'ok' : 'warn' },
+    { label: '异常', value: problem === '暂无同步异常' ? '无' : '有提示', tip: problem, level: problem === '暂无同步异常' ? 'ok' : 'warn' },
+    { label: '主数据', value: masterStatusName(masterStatus), tip: security.value?.masterDataMessage || '基础主数据覆盖状态', level: masterStatus === 'AVAILABLE' ? 'ok' : masterStatus === 'PARTIAL' ? 'warn' : 'bad' },
+  ];
+});const latestBar = computed(() => bars.value[bars.value.length - 1]);
+const minuteMetricRows = computed(() => addLineMetrics(bars.value, quote.value?.prevClose));
+const selectedMinuteRow = computed(() => {
+  const rows = minuteMetricRows.value;
+  if (!rows.length) return undefined;
+  return selectedMinuteIndex.value >= 0 ? rows[selectedMinuteIndex.value] : rows[rows.length - 1];
+});
+const selectedMinuteTitle = computed(() => String(selectedMinuteRow.value?.barEnd || selectedMinuteRow.value?.time || '--').replace('T', ' '));
+const selectedMinuteMetrics = computed(() => {
+  const row = selectedMinuteRow.value;
+  if (!row) return [];
+  return [
+    { label: '价格', value: formatPrice(row.closePrice), className: priceClass(row.changeAmount) },
+    { label: '涨跌', value: formatSigned(row.changeAmount), className: priceClass(row.changeAmount) },
+    { label: '涨幅', value: formatPercent(row.changePct), className: priceClass(row.changeAmount) },
+    { label: '开盘', value: formatPrice(row.openPrice) },
+    { label: '最高', value: formatPrice(row.highPrice) },
+    { label: '最低', value: formatPrice(row.lowPrice) },
+    { label: '成交量', value: formatVolume(row.volume) },
+    { label: '成交额', value: formatAmount(row.amount) },
+  ];
+});
 const historyRows = computed(() => buildHistoryRows(historyData.value, historyPeriod.value));
 const historyPeriodLabel = computed(() => ({ day: '日K', week: '周K', month: '月K', '5d': '五日走势' }[historyPeriod.value] || '历史'));
 const changeValue = computed(() => {
@@ -139,6 +194,7 @@ const statusMeta = computed(() => ({
   NO_DATA: { label: '暂无数据', color: 'default' },
 }[marketStatus.value] || { label: '暂无数据', color: 'default' }));
 
+function masterStatusName(status) { return { AVAILABLE: '已覆盖', PARTIAL: '部分覆盖', NO_COVERAGE: '未覆盖', PENDING: '待补齐' }[status] || status || '待补齐'; }
 function open(item) {
   if (!['STOCK', 'ETF'].includes(item?.securityType)) {
     message.info('当前分时K线支持A股和ETF，普通场外基金暂无可靠分钟行情');
@@ -147,12 +203,13 @@ function open(item) {
   security.value = item;
   viewMode.value = 'minute';
   period.value = '1';
-  chartType.value = 'line';
+  chartType.value = 'candlestick';
   bars.value = [];
   quote.value = undefined;
   historyPeriod.value = 'day';
-  historyChartType.value = 'line';
+  historyChartType.value = 'candlestick';
   historyData.value = [];
+  selectedMinuteIndex.value = -1;
 
   marketStatus.value = 'NO_DATA';
   fetchedAt.value = undefined;
@@ -177,6 +234,7 @@ async function loadData(forceRefresh = false) {
     const hasSnapshotData = nextBars.length > 0 || snapshot.quote?.lastPrice != null;
     if (hasSnapshotData || (!bars.value.length && quote.value?.lastPrice == null)) {
       bars.value = nextBars;
+      if (selectedMinuteIndex.value >= nextBars.length) selectedMinuteIndex.value = nextBars.length - 1;
       quote.value = snapshot.quote;
       marketStatus.value = snapshot.marketStatus || 'NO_DATA';
       fetchedAt.value = snapshot.fetchedAt;
@@ -216,10 +274,12 @@ async function refresh() {
 }
 
 async function changePeriod() {
+  selectedMinuteIndex.value = -1;
   await loadData(false);
 }
 
 async function changeView() {
+  selectedMinuteIndex.value = -1;
   await nextTick();
   if (viewMode.value === 'history') {
     if (!historyData.value.length) await loadHistory();
@@ -333,7 +393,22 @@ function renderChart() {
       },
     ],
   }, true);
+  if (selectedMinuteIndex.value >= rows.length) selectedMinuteIndex.value = rows.length - 1;
+  bindChartSelection();
   chart.resize();
+}
+
+function handleChartClick(params) {
+  if (viewMode.value !== 'minute') return;
+  const index = Number(params?.dataIndex);
+  if (!Number.isInteger(index) || index < 0 || index >= minuteMetricRows.value.length) return;
+  selectedMinuteIndex.value = index;
+}
+
+function bindChartSelection() {
+  if (!chart) return;
+  chart.off('click', handleChartClick);
+  chart.on('click', handleChartClick);
 }
 
 function addLineMetrics(rows, previousCloseValue) {
@@ -586,7 +661,14 @@ defineExpose({ open });
 </script>
 
 <style scoped>
-.drawer-title { min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+.detail-health-card { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: -2px 0 12px; }
+.detail-health-card > div { min-width: 0; padding: 9px 10px; border: 1px solid #e2e7ec; border-radius: 8px; background: #fafbfc; }
+.detail-health-card span { display: block; color: #858d96; font-size: 10px; }
+.detail-health-card strong { display: block; margin-top: 3px; overflow: hidden; color: #28323c; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.detail-health-card small { display: block; margin-top: 3px; overflow: hidden; color: #929aa3; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.detail-health-card .ok strong { color: #07885a; }
+.detail-health-card .warn strong { color: #ad6800; }
+.detail-health-card .bad strong { color: #cf1322; }.drawer-title { min-width: 0; display: flex; align-items: baseline; gap: 8px; }
 .drawer-title strong { overflow: hidden; font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }
 .drawer-title span { color: #858d96; font-size: 11px; }
 .view-switch { margin-bottom: 12px; }
@@ -609,6 +691,14 @@ defineExpose({ open });
 .chart-heading :deep(.ant-tag) { margin-inline-end: 0; }
 .chart-heading :deep(.ant-segmented) { flex: none; }
 .quote-time { margin: -5px 0 4px; color: #858d96; font-size: 10px; text-align: right; }
+.selected-point-card { margin: 7px 0 8px; padding: 10px 11px; border: 1px solid #e2e7ec; border-radius: 9px; background: linear-gradient(135deg, #fff7f0, #f8fbff); }
+.selected-point-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid #e9edf1; }
+.selected-point-head strong { min-width: 0; color: #26323d; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.selected-point-head span { flex: none; color: #8a929b; font-size: 10px; }
+.selected-point-grid { padding-top: 8px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 10px; }
+.selected-point-grid div { min-width: 0; }
+.selected-point-grid span { display: block; color: #858d96; font-size: 10px; }
+.selected-point-grid strong { display: block; margin-top: 2px; color: #28323c; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .minute-chart { width: 100%; height: min(370px, 46vh); min-height: 290px; }
 .data-note { margin: 8px 0 0; color: #8a929b; font-size: 10px; line-height: 1.5; text-align: center; }

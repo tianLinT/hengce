@@ -150,9 +150,22 @@
               <div v-if="decision.factorPercentiles?.length" class="factor-percentile-list">
                 <a-tooltip v-for="item in decision.factorPercentiles" :key="item.factorCode" :title="item.note">
                   <div class="factor-percentile-pill">
-                    <span>{{ item.factorName }}</span>
-                    <strong :class="percentileClass(item.marketPercentile)">{{ formatNullablePct(item.marketPercentile) }}</strong>
-                    <small>{{ item.scopeName }} · 样本{{ item.sampleCount || 0 }}</small>
+                    <span class="percentile-factor-name">{{ item.factorName }}</span>
+                    <div class="percentile-scope-row">
+                      <small>市场</small>
+                      <strong :class="percentileClass(item.marketPercentile)">{{ formatNullablePct(item.marketPercentile) }}</strong>
+                      <em>{{ item.sampleCount || 0 }}样本</em>
+                    </div>
+                    <div class="percentile-scope-row">
+                      <small>{{ item.industryScopeName || '行业' }}</small>
+                      <strong :class="percentileClass(item.industryPercentile)">{{ formatNullablePct(item.industryPercentile) }}</strong>
+                      <em>{{ item.industrySampleCount || 0 }}样本</em>
+                    </div>
+                    <div class="percentile-scope-row">
+                      <small>{{ item.styleScopeName || '风格' }}</small>
+                      <strong :class="percentileClass(item.stylePercentile)">{{ formatNullablePct(item.stylePercentile) }}</strong>
+                      <em>{{ item.styleSampleCount || 0 }}样本</em>
+                    </div>
                   </div>
                 </a-tooltip>
               </div>
@@ -1498,10 +1511,12 @@
   .factor-row span { color: #7a8089; font-size: 12px; }
   .factor-row b { text-align: right; }
   .factor-percentile-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
-  .factor-percentile-pill { min-height: 64px; padding: 10px 12px; border: 1px solid #e8eef6; border-radius: 8px; background: #fbfdff; display: flex; flex-direction: column; justify-content: center; cursor: help; }
-  .factor-percentile-pill span { color: #667085; font-size: 12px; }
-  .factor-percentile-pill strong { margin-top: 2px; font-size: 18px; }
-  .factor-percentile-pill small { color: #98a2b3; }
+  .factor-percentile-pill { min-height: 116px; padding: 10px 12px; border: 1px solid #e8eef6; border-radius: 8px; background: #fbfdff; display: flex; flex-direction: column; justify-content: center; gap: 6px; cursor: help; }
+  .factor-percentile-pill .percentile-factor-name { color: #344054; font-size: 13px; font-weight: 600; }
+  .percentile-scope-row { display: grid; grid-template-columns: minmax(62px, 1fr) 52px 48px; align-items: center; gap: 6px; }
+  .percentile-scope-row small { color: #98a2b3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .percentile-scope-row strong { font-size: 15px; text-align: right; }
+  .percentile-scope-row em { color: #98a2b3; font-size: 11px; font-style: normal; text-align: right; }
   .explanation-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 30px; border-top: 1px solid #edf0f3; margin-top: 20px; padding-top: 18px; }
   .explanation-grid h3 { display: flex; align-items: center; gap: 7px; }
   .explanation-grid ul { padding-left: 20px; margin: 0; line-height: 1.9; color: #565c65; }

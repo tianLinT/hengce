@@ -37,6 +37,8 @@ if ($Component -in @('all', 'akshare')) {
     $akshareTarget = Join-Path $stage 'akshare'
     New-Item -ItemType Directory -Path $akshareTarget -Force | Out-Null
     Copy-Item (Join-Path $root 'akshare-service\app') (Join-Path $akshareTarget 'app') -Recurse
+    Get-ChildItem -Path (Join-Path $akshareTarget 'app') -Directory -Recurse -Filter '__pycache__' |
+        Remove-Item -Recurse -Force
     foreach ($name in @('requirements.txt', 'application.yaml', 'Dockerfile')) {
         Copy-Item (Join-Path $root "akshare-service\$name") $akshareTarget
     }

@@ -23,7 +23,9 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.form.SecurityQue
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeQuoteVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityCoverageVO;
 import net.lab1024.sa.base.common.domain.PageResult;
+import net.lab1024.sa.admin.module.business.quant.market.exception.QuantDataSourceErrorClassifier;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import net.lab1024.sa.base.common.exception.BusinessException;
 import net.lab1024.sa.base.common.util.SmartBeanUtil;
@@ -81,6 +83,8 @@ public class QuantMarketService {
     private QuantDataQualityService dataQualityService;
     @Resource
     private QuantKlinePersistenceService klinePersistenceService;
+    @Resource
+    private QuantSecurityMasterDataService securityMasterDataService;
 
     public ResponseDTO<PageResult<SecurityVO>> query(SecurityQueryForm form) {
         Page<QuantSecurityEntity> page = new Page<>(form.getPageNum(), form.getPageSize());
@@ -92,6 +96,8 @@ public class QuantMarketService {
                         .or().like(QuantSecurityEntity::getSecurityName, form.getSearchWord()))
                 .eq(StringUtils.isNotBlank(form.getSecurityType()), QuantSecurityEntity::getSecurityType, form.getSecurityType())
                 .eq(StringUtils.isNotBlank(form.getMarket()), QuantSecurityEntity::getMarket, form.getMarket())
+                .eq(StringUtils.isNotBlank(form.getIndustryName()), QuantSecurityEntity::getIndustryName, form.getIndustryName())
+                .eq(StringUtils.isNotBlank(form.getStyleTag()), QuantSecurityEntity::getStyleTag, form.getStyleTag())
                 .orderByAsc(QuantSecurityEntity::getSymbol);
         if ("UNCHECKED".equals(form.getQualityStatus())) {
             wrapper.apply("NOT EXISTS (SELECT 1 FROM t_quant_data_quality q WHERE q.security_id = t_quant_security.security_id AND q.adjust_type = 'forward')");
@@ -108,6 +114,7 @@ public class QuantMarketService {
                     .eq(QuantDataQualityEntity::getAdjustType, ADJUST_FORWARD)).stream()
                     .collect(Collectors.toMap(QuantDataQualityEntity::getSecurityId, Function.identity(), (a, b) -> a));
             for (SecurityVO security : result.getList()) {
+                applyMasterDataStatusLabel(security);
                 QuantDataQualityEntity quality = qualityMap.get(security.getSecurityId());
                 if (quality == null) {
                     security.setQualityStatus("UNCHECKED");
@@ -136,14 +143,22 @@ public class QuantMarketService {
 
     @Transactional(rollbackFor = Exception.class)
     public ResponseDTO<String> syncSecurities() {
-        List<TickFlowInstrumentDTO> instruments = securityDataClient.getAllInstruments();
+        List<TickFlowInstrumentDTO> instruments = new ArrayList<>(securityDataClient.getAllInstruments());
+        List<TickFlowInstrumentDTO> convertibleBonds = securityDataClient.getConvertibleBonds();
+        if (CollectionUtils.isNotEmpty(convertibleBonds)) {
+            instruments.addAll(convertibleBonds);
+        }
         if (instruments.isEmpty()) {
-            return ResponseDTO.userErrorParam("AKShare和TickFlow均未返回A股或ETF标的");
+            return ResponseDTO.userErrorParam("AKShare和TickFlow均未返回A股、ETF或可转债标的");
         }
         Map<String, QuantSecurityEntity> existingMap = securityDao.selectList(null).stream()
                 .collect(Collectors.toMap(QuantSecurityEntity::getSymbol, Function.identity(), (a, b) -> a));
         int successCount = 0;
+        int convertibleCount = 0;
         for (TickFlowInstrumentDTO dto : instruments) {
+            if (StringUtils.isBlank(dto.getSymbol())) {
+                continue;
+            }
             QuantSecurityEntity entity = existingMap.get(dto.getSymbol());
             boolean insertFlag = entity == null;
             if (insertFlag) {
@@ -160,15 +175,50 @@ public class QuantMarketService {
                 entity.setListingDate(dto.getListingDate());
             }
             entity.setListedFlag(true);
+            applySecurityMasterData(entity, dto);
+            securityMasterDataService.fillDefaultMasterData(entity);
             if (insertFlag) {
                 securityDao.insert(entity);
                 existingMap.put(entity.getSymbol(), entity);
             } else {
                 securityDao.updateById(entity);
             }
+            if ("CONVERTIBLE_BOND".equals(entity.getSecurityType())) {
+                convertibleCount++;
+            }
             successCount++;
         }
-        return ResponseDTO.okMsg("已通过AKShare优先数据源同步" + successCount + "只A股及ETF标的");
+        String masterDataMessage = securityMasterDataService.refreshIndustryStyleFromExistingData();
+        int stockEtfCount = Math.max(0, successCount - convertibleCount);
+        return ResponseDTO.okMsg("已通过AKShare优先数据源同步" + stockEtfCount + "只A股/ETF、" + convertibleCount + "只可转债；" + masterDataMessage);
+    }
+
+    public ResponseDTO<SecurityCoverageVO> coverage() {
+        List<QuantSecurityEntity> securities = securityDao.selectList(new LambdaQueryWrapper<QuantSecurityEntity>()
+                .eq(QuantSecurityEntity::getDeletedFlag, false)
+                .eq(QuantSecurityEntity::getListedFlag, true));
+        SecurityCoverageVO result = new SecurityCoverageVO();
+        Map<String, SecurityCoverageVO.TypeCoverage> typeMap = new HashMap<>();
+        for (QuantSecurityEntity security : securities) {
+            accumulateCoverage(result, security);
+            String type = normalizeSecurityType(security.getSecurityType());
+            SecurityCoverageVO.TypeCoverage typeCoverage = typeMap.computeIfAbsent(type, key -> {
+                SecurityCoverageVO.TypeCoverage item = new SecurityCoverageVO.TypeCoverage();
+                item.setSecurityType(key);
+                item.setSecurityTypeLabel(securityTypeLabel(key));
+                item.setNote(typeCoverageNote(key));
+                return item;
+            });
+            accumulateCoverage(typeCoverage, security);
+        }
+        result.setCoveragePct(calculateCoveragePct(result.getAvailableCount(), result.getPartialCount(), result.getTotalCount()));
+        List<SecurityCoverageVO.TypeCoverage> typeCoverages = new ArrayList<>(typeMap.values());
+        typeCoverages.sort((a, b) -> StringUtils.defaultString(a.getSecurityType()).compareTo(StringUtils.defaultString(b.getSecurityType())));
+        for (SecurityCoverageVO.TypeCoverage typeCoverage : typeCoverages) {
+            typeCoverage.setCoveragePct(calculateCoveragePct(typeCoverage.getAvailableCount(), typeCoverage.getPartialCount(), typeCoverage.getTotalCount()));
+        }
+        result.setTypeCoverages(typeCoverages);
+        return ResponseDTO.ok(result);
     }
 
     public ResponseDTO<String> syncDailyKlines(KlineQueryForm form) {
@@ -216,7 +266,7 @@ public class QuantMarketService {
             throw ex;
         }
         if (klines.isEmpty()) {
-            BusinessException ex = new BusinessException("数据源未返回" + security.getSecurityName() + "的日K数据");
+            BusinessException ex = new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.EMPTY_DATA, "AKShare/TickFlow", "DAILY_KLINE", "数据源未返回" + security.getSecurityName() + "的日K数据"));
             markSyncFailureSafely(security.getSecurityId(), ex);
             throw ex;
         }
@@ -447,8 +497,100 @@ public class QuantMarketService {
         }
     }
 
+    private void applySecurityMasterData(QuantSecurityEntity entity, TickFlowInstrumentDTO dto) {
+        String type = normalizeSecurityType(dto.getType());
+        if ("CONVERTIBLE_BOND".equals(type)) {
+            entity.setUnderlyingCode(dto.getUnderlyingCode());
+            entity.setUnderlyingName(dto.getUnderlyingName());
+            entity.setConversionPrice(dto.getConversionPrice());
+            entity.setMaturityDate(dto.getMaturityDate());
+            entity.setRedemptionStatus(dto.getRedemptionStatus());
+            entity.setMasterDataStatus(StringUtils.defaultIfBlank(dto.getMasterDataStatus(), "PENDING"));
+            entity.setMasterDataMessage(StringUtils.defaultIfBlank(dto.getMasterDataMessage(), "可转债主数据已同步；日K/分时行情待接入"));
+            entity.setMasterDataUpdateTime(dto.getMasterDataUpdateTime() == null ? LocalDateTime.now() : dto.getMasterDataUpdateTime());
+            entity.setStyleTag("CONVERTIBLE_BOND");
+            return;
+        }
+        entity.setMasterDataStatus("AVAILABLE");
+        entity.setMasterDataMessage("基础主数据已同步");
+        entity.setMasterDataUpdateTime(LocalDateTime.now());
+    }
+
+    private void applyMasterDataStatusLabel(SecurityVO security) {
+        security.setMasterDataStatusLabel(masterDataStatusLabel(security.getMasterDataStatus()));
+    }
+
+    private String masterDataStatusLabel(String status) {
+        String normalized = StringUtils.defaultIfBlank(status, "PENDING").toUpperCase(Locale.ROOT);
+        switch (normalized) {
+            case "AVAILABLE": return "已覆盖";
+            case "PARTIAL": return "部分覆盖";
+            case "NO_COVERAGE": return "未覆盖";
+            case "PENDING": return "待补齐";
+            default: return normalized;
+        }
+    }
+
+    private void accumulateCoverage(SecurityCoverageVO result, QuantSecurityEntity security) {
+        result.setTotalCount(result.getTotalCount() + 1);
+        String status = StringUtils.defaultIfBlank(security.getMasterDataStatus(), "PENDING").toUpperCase(Locale.ROOT);
+        if ("AVAILABLE".equals(status)) result.setAvailableCount(result.getAvailableCount() + 1);
+        else if ("PARTIAL".equals(status)) result.setPartialCount(result.getPartialCount() + 1);
+        else if ("NO_COVERAGE".equals(status)) result.setNoCoverageCount(result.getNoCoverageCount() + 1);
+        else result.setPendingCount(result.getPendingCount() + 1);
+        LocalDateTime updateTime = security.getMasterDataUpdateTime();
+        if (updateTime != null && (result.getLatestMasterDataUpdateTime() == null || updateTime.isAfter(result.getLatestMasterDataUpdateTime()))) {
+            result.setLatestMasterDataUpdateTime(updateTime);
+        }
+    }
+
+    private void accumulateCoverage(SecurityCoverageVO.TypeCoverage result, QuantSecurityEntity security) {
+        result.setTotalCount(result.getTotalCount() + 1);
+        String status = StringUtils.defaultIfBlank(security.getMasterDataStatus(), "PENDING").toUpperCase(Locale.ROOT);
+        if ("AVAILABLE".equals(status)) result.setAvailableCount(result.getAvailableCount() + 1);
+        else if ("PARTIAL".equals(status)) result.setPartialCount(result.getPartialCount() + 1);
+        else if ("NO_COVERAGE".equals(status)) result.setNoCoverageCount(result.getNoCoverageCount() + 1);
+        else result.setPendingCount(result.getPendingCount() + 1);
+        LocalDateTime updateTime = security.getMasterDataUpdateTime();
+        if (updateTime != null && (result.getLatestMasterDataUpdateTime() == null || updateTime.isAfter(result.getLatestMasterDataUpdateTime()))) {
+            result.setLatestMasterDataUpdateTime(updateTime);
+        }
+    }
+
+    private BigDecimal calculateCoveragePct(Integer available, Integer partial, Integer total) {
+        if (total == null || total <= 0) {
+            return BigDecimal.ZERO;
+        }
+        int covered = Math.max(0, available == null ? 0 : available) + Math.max(0, partial == null ? 0 : partial);
+        return BigDecimal.valueOf(covered).multiply(BigDecimal.valueOf(100)).divide(BigDecimal.valueOf(total), 2, RoundingMode.HALF_UP);
+    }
+
+    private String securityTypeLabel(String type) {
+        switch (StringUtils.defaultIfBlank(type, "OTHER").toUpperCase(Locale.ROOT)) {
+            case "STOCK": return "A股";
+            case "ETF": return "ETF";
+            case "CONVERTIBLE_BOND": return "可转债";
+            case "INDEX": return "指数";
+            case "FUND": return "基金";
+            default: return "其他";
+        }
+    }
+
+    private String typeCoverageNote(String type) {
+        if ("CONVERTIBLE_BOND".equals(type)) {
+            return "已接入债券简称、正股、转股价、到期日等主数据；日K/分时行情待单独接入";
+        }
+        if ("INDEX".equals(type)) {
+            return "指数行情已在实时看盘独立探针监控，暂未纳入标的中心完整日K同步";
+        }
+        return "基础主数据、日K和质量检查按现有链路覆盖";
+    }
     private String normalizeSecurityType(String sourceType) {
-        return StringUtils.defaultIfBlank(sourceType, "OTHER").toUpperCase();
+        String normalized = StringUtils.defaultIfBlank(sourceType, "OTHER").toUpperCase(Locale.ROOT);
+        if ("CBOND".equals(normalized) || "BOND".equals(normalized)) {
+            return "CONVERTIBLE_BOND";
+        }
+        return normalized;
     }
 
     private String quoteCacheKey(String symbol) {

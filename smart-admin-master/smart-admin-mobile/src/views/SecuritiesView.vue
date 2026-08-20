@@ -6,7 +6,10 @@
         <a-select v-model:value="form.securityType" allow-clear placeholder="全部类型" :options="typeOptions" @change="reset" />
       </div>
     </PageSection>
-    <div class="quality-actions">
+    <div v-if="coverage.totalCount" class="coverage-strip">
+      <div><span>主数据覆盖</span><strong>{{ coverage.coveragePct || 0 }}%</strong></div>
+      <p>总 {{ coverage.totalCount }} · 已覆盖 {{ coverage.availableCount }} · 部分 {{ coverage.partialCount }} · 待补齐 {{ coverage.pendingCount }}</p>
+    </div>    <div class="quality-actions">
       <a-button :loading="qualityLoading" @click="checkQuality"><SafetyCertificateOutlined />检查数据质量</a-button>
       <span>盘中正式日K检查到上一交易日</span>
     </div>
@@ -30,6 +33,8 @@
               <strong>{{ item.latestKlineDate || item.latestTradeDate || item.latestDate || '--' }} / {{ item.expectedLatestKlineDate || '--' }}</strong>
             </div>
           </div>
+          <div class="master-row"><span>主数据</span><strong>{{ masterName(item.masterDataStatus) }}</strong><em>{{ item.masterDataMessage || '基础主数据覆盖状态' }}</em></div>
+          <div v-if="item.securityType === 'CONVERTIBLE_BOND'" class="bond-row">正股 {{ item.underlyingName || '-' }} {{ item.underlyingCode || '' }} · 转股价 {{ item.conversionPrice || '-' }} · 到期 {{ item.maturityDate || '-' }}</div>
           <div class="quality-grid">
             <span v-for="metric in qualityMetrics(item)" :key="metric.label" :class="metric.className">{{ metric.label }} {{ metric.value }}</span>
           </div>
@@ -66,14 +71,15 @@ const qualityLoading = ref(false);
 const syncingId = ref();
 const kline = ref();
 const form = reactive({ searchWord: '', securityType: undefined, pageNum: 1, pageSize: 20 });
-const typeOptions = [{ label: 'A股', value: 'STOCK' }, { label: 'ETF', value: 'ETF' }, { label: '基金', value: 'FUND' }];
+const coverage = reactive({ totalCount: 0, availableCount: 0, partialCount: 0, pendingCount: 0, coveragePct: 0 });
+const typeOptions = [{ label: 'A股', value: 'STOCK' }, { label: 'ETF', value: 'ETF' }, { label: '可转债', value: 'CONVERTIBLE_BOND' }, { label: '基金', value: 'FUND' }];
 
-async function query(append = false) {
+async function loadCoverage() { try { Object.assign(coverage, (await quantApi.securityCoverage()).data || {}); } catch (e) {} }async function query(append = false) {
   append ? loadingMore.value = true : loading.value = true;
   try {
     const r = await quantApi.securities(form), d = r.data || {};
     rows.value = append ? [...rows.value, ...(d.list || [])] : d.list || [];
-    total.value = d.total || rows.value.length;
+    total.value = d.total || rows.value.length; await loadCoverage();
   } finally {
     loading.value = false;
     loadingMore.value = false;
@@ -84,7 +90,8 @@ function loadMore() { form.pageNum += 1; query(true); }
 async function checkQuality() { qualityLoading.value = true; try { await quantApi.checkQuality(); message.success('质量检查完成'); await reset(); } finally { qualityLoading.value = false; } }
 async function sync(item) { syncingId.value = item.securityId; try { await quantApi.syncKline({ securityId: item.securityId, adjustType: 'forward', limit: 1500 }); message.success(`${item.securityName}日K已更新`); await reset(); } finally { syncingId.value = undefined; } }
 function selectDecision(item) { localStorage.setItem('hengce_mobile_security', JSON.stringify(item)); router.push('/decision'); }
-function typeName(v) { return ({ STOCK: '股票', ETF: 'ETF', FUND: '基金', CBOND: '可转债' }[v] || v); }
+function typeName(v) { return ({ STOCK: '股票', ETF: 'ETF', FUND: '基金', CBOND: '可转债', CONVERTIBLE_BOND: '可转债' }[v] || v); }
+function masterName(v) { return ({ AVAILABLE: '已覆盖', PARTIAL: '部分覆盖', NO_COVERAGE: '未覆盖', PENDING: '待补齐' }[v] || '待补齐'); }
 function qualityName(v) { return ({ COMPLETE: '完整', INSUFFICIENT_HISTORY: '历史不足', MISSING_LATEST: '缺少最新数据', MIDDLE_GAP: '中间缺口', PRICE_ANOMALY: '价格异常', VOLUME_ANOMALY: '成交量异常', DUPLICATE_KLINE: '重复K线', ADJUST_ANOMALY: '复权异常', NO_TRADING_CALENDAR: '交易日历缺失', SYNC_FAILED: '同步失败' }[v] || '未检查'); }
 function qualityColor(v) { return v === 'COMPLETE' ? 'green' : v === 'MISSING_LATEST' ? 'gold' : v === 'MIDDLE_GAP' || v === 'INSUFFICIENT_HISTORY' ? 'orange' : v === 'NO_TRADING_CALENDAR' ? 'magenta' : v ? 'red' : 'default'; }
 function qualityMetrics(item) {
@@ -102,5 +109,5 @@ onMounted(query);
 </script>
 
 <style scoped>
-.quality-actions{display:flex;align-items:center;gap:10px}.quality-actions span{color:#838b94;font-size:10px}.security-list{display:flex;flex-direction:column;gap:10px}.security-list article{overflow:hidden;border:1px solid #e0e4e8;border-radius:8px;background:#fff}.security-list header{padding:12px 14px;display:flex;align-items:flex-start;justify-content:space-between;gap:8px}.security-list header>div{min-width:0;display:flex;flex-direction:column}.security-list header span{margin-top:3px;color:#8a929b;font-size:10px}.quality-grid{display:flex;flex-wrap:wrap;gap:6px;padding:0 14px 8px}.quality-grid span{border-radius:999px;padding:2px 8px;background:#f5f7fa;color:#6b7280;font-size:10px}.quality-grid .ok{background:#edf9f2;color:#14804a}.quality-grid .warn{background:#fff7e6;color:#ad6800}.quality-grid .bad{background:#fff1f0;color:#cf1322}.security-list p{margin:0;padding:8px 14px 10px;color:#747c85;font-size:11px;line-height:1.5}.security-list footer{padding:4px 7px;border-top:1px solid #edf0f2;text-align:right}
+.coverage-strip{padding:12px 14px;border:1px solid #e6edf5;border-radius:10px;background:#f8fbff}.coverage-strip div{display:flex;align-items:baseline;gap:8px}.coverage-strip span,.coverage-strip p{color:#7a8089;font-size:11px}.coverage-strip strong{color:#172b3a;font-size:22px}.coverage-strip p{margin:4px 0 0}.master-row{display:flex;align-items:center;gap:8px;padding:0 14px 8px;color:#747c85;font-size:11px}.master-row strong{color:#ad6800}.master-row em{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-style:normal}.bond-row{padding:0 14px 8px;color:#8a6d1d;font-size:11px}.quality-actions{display:flex;align-items:center;gap:10px}.quality-actions span{color:#838b94;font-size:10px}.security-list{display:flex;flex-direction:column;gap:10px}.security-list article{overflow:hidden;border:1px solid #e0e4e8;border-radius:8px;background:#fff}.security-list header{padding:12px 14px;display:flex;align-items:flex-start;justify-content:space-between;gap:8px}.security-list header>div{min-width:0;display:flex;flex-direction:column}.security-list header span{margin-top:3px;color:#8a929b;font-size:10px}.quality-grid{display:flex;flex-wrap:wrap;gap:6px;padding:0 14px 8px}.quality-grid span{border-radius:999px;padding:2px 8px;background:#f5f7fa;color:#6b7280;font-size:10px}.quality-grid .ok{background:#edf9f2;color:#14804a}.quality-grid .warn{background:#fff7e6;color:#ad6800}.quality-grid .bad{background:#fff1f0;color:#cf1322}.security-list p{margin:0;padding:8px 14px 10px;color:#747c85;font-size:11px;line-height:1.5}.security-list footer{padding:4px 7px;border-top:1px solid #edf0f2;text-align:right}
 </style>

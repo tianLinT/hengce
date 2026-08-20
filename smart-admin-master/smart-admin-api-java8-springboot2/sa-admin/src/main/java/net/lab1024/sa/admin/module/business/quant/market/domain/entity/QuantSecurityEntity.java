@@ -7,6 +7,7 @@ import lombok.Data;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.math.BigDecimal;
 
 @Data
 @TableName("t_quant_security")
@@ -32,6 +33,18 @@ public class QuantSecurityEntity {
     private String market;
     /** 国家或地区代码。 */
     private String region;
+    /** 行业代码或板块代码，来源可能是第三方行业分类或后续人工映射。 */
+    private String industryCode;
+    /** 所属行业名称，用于行业仓位、行业内分位和行业基准匹配。 */
+    private String industryName;
+    /** 相关概念，多个概念用逗号分隔。 */
+    private String conceptNames;
+    /** 风格标签，例如MAIN_BOARD、CHINEXT、STAR、BSE、ETF、CONVERTIBLE_BOND。 */
+    private String styleTag;
+    /** 行业来源，例如ZHITU、AKSHARE、EASTMONEY、FINANCIAL、MANUAL、RULE。 */
+    private String industrySource;
+    /** 行业/风格最近补齐时间。 */
+    private LocalDateTime industryUpdateTime;
     /** 上市日期。 */
     private LocalDate listingDate;
     /** 是否仍处于上市状态。 */
@@ -44,6 +57,22 @@ public class QuantSecurityEntity {
     private LocalDateTime fullKlineSyncTime;
     /** 最近一次成功完整同步所请求的日K根数。 */
     private Integer fullKlineSyncCount;
+    /** 可转债正股代码，例如000422.SZ。 */
+    private String underlyingCode;
+    /** 可转债正股简称。 */
+    private String underlyingName;
+    /** 可转债转股价。 */
+    private BigDecimal conversionPrice;
+    /** 可转债到期日。 */
+    private LocalDate maturityDate;
+    /** 强赎/赎回状态等可转债特殊状态。 */
+    private String redemptionStatus;
+    /** 主数据覆盖状态：AVAILABLE/PARTIAL/NO_COVERAGE/PENDING。 */
+    private String masterDataStatus;
+    /** 主数据覆盖说明或最近异常原因。 */
+    private String masterDataMessage;
+    /** 主数据最近补齐/同步时间。 */
+    private LocalDateTime masterDataUpdateTime;
     /** 是否允许当日回转；股票固定为false，ETF按产品能力配置。 */
     private Boolean t0AllowedFlag;
     /** 记录创建时间。 */

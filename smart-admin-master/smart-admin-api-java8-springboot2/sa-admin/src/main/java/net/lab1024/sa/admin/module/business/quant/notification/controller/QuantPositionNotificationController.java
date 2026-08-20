@@ -7,7 +7,9 @@ import net.lab1024.sa.admin.module.business.quant.notification.client.PushPlusCl
 import net.lab1024.sa.admin.module.business.quant.notification.domain.entity.QuantPushNotificationEntity;
 import net.lab1024.sa.admin.module.business.quant.notification.domain.vo.PushPlusNotificationStatusVO;
 import net.lab1024.sa.admin.module.business.quant.notification.domain.vo.QuantNotificationScanSummaryVO;
+import net.lab1024.sa.admin.module.business.quant.notification.domain.vo.QuantPushPlusOpsOverviewVO;
 import net.lab1024.sa.admin.module.business.quant.notification.service.QuantPositionNotificationService;
+import net.lab1024.sa.admin.module.business.quant.notification.service.QuantPushPlusOpsOverviewService;
 import net.lab1024.sa.admin.util.AdminRequestUtil;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import net.lab1024.sa.base.common.exception.BusinessException;
@@ -27,6 +29,7 @@ import java.util.List;
 public class QuantPositionNotificationController {
 
     @Resource private QuantPositionNotificationService notificationService;
+    @Resource private QuantPushPlusOpsOverviewService opsOverviewService;
 
     @GetMapping("/status")
     @Operation(summary = "查询PushPlus提醒状态", description = "仅返回是否配置，不返回Token明文。")
@@ -40,6 +43,13 @@ public class QuantPositionNotificationController {
     @SaCheckPermission("quant:decision:query")
     public ResponseDTO<List<QuantPushNotificationEntity>> history(@RequestParam(defaultValue = "50") int limit) {
         return ResponseDTO.ok(notificationService.history(currentEmployeeId(), limit));
+    }
+
+    @GetMapping("/ops/overview")
+    @Operation(summary = "查询PushPlus管理员运营概览")
+    @SaCheckPermission("quant:notification:query")
+    public ResponseDTO<QuantPushPlusOpsOverviewVO> opsOverview(@RequestParam(defaultValue = "24") int hours) {
+        return ResponseDTO.ok(opsOverviewService.overview(currentEmployeeId(), hours));
     }
 
     @PostMapping("/scan")

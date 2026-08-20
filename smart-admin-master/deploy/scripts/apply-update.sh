@@ -22,6 +22,8 @@ tar -xzf "$archive" -C "$work_dir"
 payload="$work_dir/hengce-update"
 [[ -d "$payload" ]] || { echo 'Invalid update package.'; exit 1; }
 mkdir -p "$backup_dir"
+mkdir -p "$DEPLOY_DIR/backups/releases"
+echo "$backup_dir" > "$DEPLOY_DIR/backups/releases/LAST_BACKUP"
 
 backend_changed=0
 frontend_changed=0
@@ -76,4 +78,12 @@ fi
 
 docker compose ps
 echo "Update applied. Backup: $backup_dir"
-echo "Run health check: bash scripts/health-check.sh"
+echo
+echo "Running post-deploy verification..."
+if bash scripts/post-deploy-verify.sh; then
+  echo "✅ Post-deploy verification passed."
+else
+  echo "❌ Post-deploy verification reported problems."
+  echo "如确认需要回滚，执行：bash scripts/rollback-release.sh '$backup_dir'"
+  exit 2
+fi

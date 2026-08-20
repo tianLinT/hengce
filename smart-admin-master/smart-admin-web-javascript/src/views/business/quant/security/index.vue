@@ -10,6 +10,12 @@
       <a-form-item label="市场" class="smart-query-form-item">
         <a-select v-model:value="queryForm.market" allow-clear :options="MARKET_OPTIONS" style="width: 120px" />
       </a-form-item>
+      <a-form-item label="行业" class="smart-query-form-item">
+        <a-input v-model:value="queryForm.industryName" allow-clear placeholder="如：化工/银行" style="width: 140px" @pressEnter="search" />
+      </a-form-item>
+      <a-form-item label="风格" class="smart-query-form-item">
+        <a-select v-model:value="queryForm.styleTag" allow-clear :options="STYLE_TAG_OPTIONS" style="width: 140px" />
+      </a-form-item>
       <a-form-item label="数据质量" class="smart-query-form-item">
         <a-select v-model:value="queryForm.qualityStatus" allow-clear :options="QUALITY_STATUS_OPTIONS" style="width: 150px" />
       </a-form-item>
@@ -21,9 +27,27 @@
   </a-form>
 
   <a-card size="small" :bordered="false">
+    <div v-if="coverage.totalCount" class="coverage-panel">
+      <div class="coverage-main">
+        <span>主数据覆盖率</span>
+        <strong>{{ coverage.coveragePct || 0 }}%</strong>
+        <em>总标的 {{ coverage.totalCount }}，已覆盖 {{ coverage.availableCount }}，部分覆盖 {{ coverage.partialCount }}，待补齐 {{ coverage.pendingCount }}</em>
+      </div>
+      <div class="coverage-types">
+        <a-tooltip v-for="item in coverage.typeCoverages" :key="item.securityType" :title="item.note || '基础主数据覆盖情况'">
+          <a-tag :color="masterStatusColor(item.partialCount ? 'PARTIAL' : 'AVAILABLE')">
+            {{ item.securityTypeLabel }} {{ item.coveragePct }}%（{{ item.totalCount }}）
+          </a-tag>
+        </a-tooltip>
+      </div>
+      <span class="coverage-time">最近同步 {{ coverage.latestMasterDataUpdateTime || '-' }}</span>
+    </div>
     <div class="table-toolbar">
       <a-button type="primary" :loading="syncing" v-privilege="'quant:security:sync'" @click="syncSecurities">
-        <template #icon><CloudSyncOutlined /></template>同步A股与ETF
+        <template #icon><CloudSyncOutlined /></template>同步主数据
+      </a-button>
+      <a-button :loading="masterDataRefreshing" v-privilege="'quant:security:sync'" @click="refreshMasterData">
+        <template #icon><FundProjectionScreenOutlined /></template>补齐行业/风格
       </a-button>
       <a-popconfirm title="本次使用1次知兔免费额度，只补充沪深A股代码和名称。确认同步吗？" ok-text="同步" cancel-text="取消" @confirm="syncZhituSecurities">
         <a-button :loading="syncingZhitu" v-privilege="'quant:security:sync'">
@@ -67,6 +91,30 @@
         <template v-if="column.dataIndex === 'securityType'">
           <a-tag :color="record.securityType === 'ETF' ? 'cyan' : 'blue'">{{ typeLabel(record.securityType) }}</a-tag>
         </template>
+        <template v-else-if="column.dataIndex === 'industryName'">
+          <a-tooltip :title="record.conceptNames ? `概念：${record.conceptNames}` : '暂无概念数据'">
+            <span>{{ record.industryName || '待补充' }}</span>
+          </a-tooltip>
+        </template>
+        <template v-else-if="column.dataIndex === 'masterDataStatus'">
+          <a-tooltip :title="record.masterDataMessage || '主数据覆盖状态'">
+            <a-tag :color="masterStatusColor(record.masterDataStatus)">{{ record.masterDataStatusLabel || masterStatusLabel(record.masterDataStatus) }}</a-tag>
+          </a-tooltip>
+        </template>
+        <template v-else-if="column.dataIndex === 'convertibleInfo'">
+          <div v-if="record.securityType === 'CONVERTIBLE_BOND'" class="convertible-info">
+            <span>{{ record.underlyingName || '-' }} {{ record.underlyingCode || '' }}</span>
+            <em>转股价 {{ formatNumber(record.conversionPrice) }} · 到期 {{ record.maturityDate || '-' }}</em>
+          </div>
+          <span v-else class="muted">-</span>
+        </template>
+        <template v-else-if="column.dataIndex === 'styleTag'">
+          <a-tag :color="styleColor(record.styleTag)">{{ styleLabel(record.styleTag) }}</a-tag>
+        </template>
+        <template v-else-if="column.dataIndex === 'industrySource'">
+          <a-tag v-if="record.industrySource" color="geekblue">{{ sourceLabel(record.industrySource) }}</a-tag>
+          <span v-else class="muted">-</span>
+        </template>
         <template v-else-if="column.dataIndex === 'listedFlag'">
           <a-badge :status="record.listedFlag ? 'success' : 'default'" :text="record.listedFlag ? '上市' : '停牌/退市'" />
         </template>
@@ -107,21 +155,45 @@
     </a-form>
   </a-modal>
 
-  <a-modal v-model:open="taskHistoryVisible" title="日K同步记录" width="1100px" :footer="null">
-    <a-table size="small" row-key="taskId" :loading="taskHistoryLoading" :columns="taskColumns" :data-source="taskHistory" :pagination="false" :scroll="{ x: 980 }">
-      <template #bodyCell="{ column, record }">
-        <template v-if="column.dataIndex === 'taskStatus'">
-          <a-tag :color="taskStatusColor(record.taskStatus)">{{ taskStatusLabel(record.taskStatus) }}</a-tag>
-        </template>
-        <template v-else-if="column.dataIndex === 'action'">
-          <a-button type="link" size="small" @click="loadTaskDetails(record)">查看明细</a-button>
-        </template>
-      </template>
-    </a-table>
-    <a-divider v-if="selectedTask">任务 {{ selectedTask.taskId }} 明细</a-divider>
-    <a-table v-if="selectedTask" size="small" row-key="detailId" :loading="taskDetailLoading" :columns="detailColumns" :data-source="taskDetails" :pagination="{ pageSize: 10 }" :scroll="{ x: 850 }" />
+  <a-modal v-model:open="taskHistoryVisible" title="同步记录" width="1180px" :footer="null">
+    <a-tabs v-model:activeKey="taskHistoryTab">
+      <a-tab-pane key="kline" tab="日K同步">
+        <a-table size="small" row-key="taskId" :loading="taskHistoryLoading" :columns="taskColumns" :data-source="taskHistory" :pagination="false" :scroll="{ x: 980 }">
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.dataIndex === 'taskStatus'">
+              <a-tag :color="taskStatusColor(record.taskStatus)">{{ taskStatusLabel(record.taskStatus) }}</a-tag>
+            </template>
+            <template v-else-if="column.dataIndex === 'action'">
+              <a-button type="link" size="small" @click="loadTaskDetails(record)">查看明细</a-button>
+            </template>
+          </template>
+        </a-table>
+        <a-divider v-if="selectedTask">任务 {{ selectedTask.taskId }} 明细</a-divider>
+        <a-table v-if="selectedTask" size="small" row-key="detailId" :loading="taskDetailLoading" :columns="detailColumns" :data-source="taskDetails" :pagination="{ pageSize: 10 }" :scroll="{ x: 850 }" />
+      </a-tab-pane>
+      <a-tab-pane key="security" tab="主数据同步">
+        <a-alert class="mb12" type="info" show-icon message="主数据同步只写入新增或变更标的，未变化会跳过；失败原因会保留在明细里。" />
+        <a-table size="small" row-key="taskId" :loading="securityTaskHistoryLoading" :columns="securityTaskColumns" :data-source="securityTaskHistory" :pagination="false" :scroll="{ x: 1060 }">
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.dataIndex === 'taskStatus'">
+              <a-tag :color="taskStatusColor(record.taskStatus)">{{ taskStatusLabel(record.taskStatus) }}</a-tag>
+            </template>
+            <template v-else-if="column.dataIndex === 'action'">
+              <a-button type="link" size="small" @click="loadSecurityTaskDetails(record)">查看明细</a-button>
+            </template>
+          </template>
+        </a-table>
+        <a-divider v-if="selectedSecurityTask">主数据任务 {{ selectedSecurityTask.taskId }} 明细</a-divider>
+        <a-table v-if="selectedSecurityTask" size="small" row-key="detailId" :loading="securityTaskDetailLoading" :columns="securityDetailColumns" :data-source="securityTaskDetails" :pagination="{ pageSize: 10 }" :scroll="{ x: 1020 }">
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.dataIndex === 'syncAction'">
+              <a-tag :color="syncActionColor(record.syncAction)">{{ syncActionLabel(record.syncAction) }}</a-tag>
+            </template>
+          </template>
+        </a-table>
+      </a-tab-pane>
+    </a-tabs>
   </a-modal>
-
   <a-drawer v-model:open="zhituVisible" width="min(960px, 100vw)" class="zhitu-drawer">
     <template #title>
       <div class="zhitu-title">
@@ -279,6 +351,16 @@
   import { smartSentry } from '/@/lib/smart-sentry';
   import SecurityKlineDrawer from '../components/security-kline-drawer.vue';
 
+  const STYLE_TAG_OPTIONS = [
+    { label: '主板', value: 'MAIN_BOARD' },
+    { label: '创业板', value: 'CHINEXT' },
+    { label: '科创板', value: 'STAR' },
+    { label: '北交所', value: 'BSE' },
+    { label: 'ETF', value: 'ETF' },
+    { label: '可转债', value: 'CONVERTIBLE_BOND' },
+    { label: '其他', value: 'OTHER' },
+  ];
+
   const QUALITY_STATUS_OPTIONS = [
     { label: '完整', value: 'COMPLETE' },
     { label: '历史不足', value: 'INSUFFICIENT_HISTORY' },
@@ -292,10 +374,11 @@
     { label: '同步失败', value: 'SYNC_FAILED' },
     { label: '未检查', value: 'UNCHECKED' },
   ];
-  const queryForm = reactive({ searchWord: '', securityType: undefined, market: undefined, qualityStatus: undefined, pageNum: 1, pageSize: 20 });
+  const queryForm = reactive({ searchWord: '', securityType: undefined, market: undefined, industryName: '', styleTag: undefined, qualityStatus: undefined, pageNum: 1, pageSize: 20 });
   const loading = ref(false);
   const syncing = ref(false);
   const syncingZhitu = ref(false);
+  const masterDataRefreshing = ref(false);
   const qualityChecking = ref(false);
   const syncingSecurityId = ref();
   const batchSyncStatus = reactive({ running: false, total: 0, processed: 0, success: 0, failed: 0, skipped: 0, pending: 0, currentSecurity: '', message: '' });
@@ -303,6 +386,7 @@
   const zhituBatchStatus = reactive({ configured: false, running: false, dailyLimit: 200, usedToday: 0, remainingToday: 0, total: 0, processed: 0, success: 0, failed: 0, staleTotal: 0, skippedFresh: 0, message: '' });
   let zhituBatchStatusTimer;
   const tableData = ref([]);
+  const coverage = reactive({ totalCount: 0, availableCount: 0, partialCount: 0, pendingCount: 0, noCoverageCount: 0, coveragePct: 0, latestMasterDataUpdateTime: '', typeCoverages: [] });
   const total = ref(0);
   const groups = ref([]);
   const addVisible = ref(false);
@@ -315,6 +399,12 @@
   const taskHistory = ref([]);
   const taskDetails = ref([]);
   const selectedTask = ref();
+  const taskHistoryTab = ref('kline');
+  const securityTaskHistoryLoading = ref(false);
+  const securityTaskDetailLoading = ref(false);
+  const securityTaskHistory = ref([]);
+  const securityTaskDetails = ref([]);
+  const selectedSecurityTask = ref();
   const zhituVisible = ref(false);
   const zhituLoading = ref(false);
   const zhituRefreshing = ref(false);
@@ -364,8 +454,13 @@
     { title: '名称', dataIndex: 'securityName', width: 150 },
     { title: '类型', dataIndex: 'securityType', width: 85 },
     { title: '市场', dataIndex: 'market', width: 70 },
+    { title: '行业', dataIndex: 'industryName', width: 120 },
+    { title: '风格', dataIndex: 'styleTag', width: 95 },
+    { title: '来源', dataIndex: 'industrySource', width: 90 },
     { title: '上市日期', dataIndex: 'listingDate', width: 105 },
     { title: '状态', dataIndex: 'listedFlag', width: 95 },
+    { title: '主数据', dataIndex: 'masterDataStatus', width: 105 },
+    { title: '可转债信息', dataIndex: 'convertibleInfo', width: 230 },
     { title: '数据质量', dataIndex: 'qualityStatus', width: 120 },
     { title: '实际/应有K线', dataIndex: 'klineCount', width: 125 },
         { title: '最后交易日', dataIndex: 'latestKlineDate', width: 110 },
@@ -412,8 +507,37 @@
     { title: '完成时间', dataIndex: 'finishTime', width: 165 },
   ];
 
+  const securityTaskColumns = [
+    { title: '任务', dataIndex: 'taskId', width: 70 },
+    { title: '类型', dataIndex: 'taskType', width: 110 },
+    { title: '状态', dataIndex: 'taskStatus', width: 105 },
+    { title: '进度', customRender: ({ record }) => `${record.completedCount}/${record.totalCount}`, width: 90 },
+    { title: '新增', dataIndex: 'insertedCount', width: 65 },
+    { title: '更新', dataIndex: 'updatedCount', width: 65 },
+    { title: '跳过', dataIndex: 'skippedCount', width: 65 },
+    { title: '失败', dataIndex: 'failedCount', width: 65 },
+    { title: '数据源', dataIndex: 'sourceSummary', ellipsis: true, width: 210 },
+    { title: '开始时间', dataIndex: 'startTime', width: 165 },
+    { title: '说明', dataIndex: 'message', ellipsis: true, width: 260 },
+    { title: '操作', dataIndex: 'action', width: 85 },
+  ];
+  const securityDetailColumns = [
+    { title: '代码', dataIndex: 'symbol', width: 125 },
+    { title: '名称', dataIndex: 'securityName', width: 150 },
+    { title: '类型', dataIndex: 'securityType', width: 110 },
+    { title: '市场', dataIndex: 'market', width: 70 },
+    { title: '动作', dataIndex: 'syncAction', width: 90 },
+    { title: '变更字段', dataIndex: 'changeFields', ellipsis: true, width: 240 },
+    { title: '说明/失败原因', dataIndex: 'errorMessage', ellipsis: true, width: 300 },
+    { title: '完成时间', dataIndex: 'finishTime', width: 165 },
+  ];
   function typeLabel(type) { return SECURITY_TYPE_OPTIONS.find((item) => item.value === type)?.label || type; }
   function qualityLabel(status) { return QUALITY_STATUS_OPTIONS.find((item) => item.value === status)?.label || '未检查'; }
+  function styleLabel(tag) { return STYLE_TAG_OPTIONS.find((item) => item.value === tag)?.label || tag || '待补充'; }
+  function styleColor(tag) { return { MAIN_BOARD: 'blue', CHINEXT: 'purple', STAR: 'magenta', BSE: 'orange', ETF: 'cyan', CONVERTIBLE_BOND: 'gold', OTHER: 'default' }[tag] || 'default'; }
+  function masterStatusLabel(status) { return { AVAILABLE: '已覆盖', PARTIAL: '部分覆盖', NO_COVERAGE: '未覆盖', PENDING: '待补齐' }[status] || status || '待补齐'; }
+  function masterStatusColor(status) { return { AVAILABLE: 'green', PARTIAL: 'gold', NO_COVERAGE: 'red', PENDING: 'default' }[status] || 'default'; }
+  function sourceLabel(source) { return { ZHITU: '知兔', AKSHARE: 'AKShare', EASTMONEY: '东财', FINANCIAL: '财务回填', MANUAL: '人工', RULE: '规则' }[source] || source; }
   function qualityColor(status) {
     return { COMPLETE: 'green', INSUFFICIENT_HISTORY: 'orange', MISSING_LATEST: 'gold', MIDDLE_GAP: 'volcano', PRICE_ANOMALY: 'red', VOLUME_ANOMALY: 'red', DUPLICATE_KLINE: 'red', ADJUST_ANOMALY: 'red', NO_TRADING_CALENDAR: 'magenta', SYNC_FAILED: 'red' }[status] || 'default';
   }
@@ -430,25 +554,34 @@
   }
   function taskStatusLabel(status) { return { RUNNING: '执行中', SUCCESS: '成功', PARTIAL_SUCCESS: '部分成功', FAILED: '失败' }[status] || status; }
   function taskStatusColor(status) { return { RUNNING: 'processing', SUCCESS: 'green', PARTIAL_SUCCESS: 'orange', FAILED: 'red' }[status] || 'default'; }
+  function syncActionLabel(action) { return { INSERT: '新增', UPDATE: '更新', SKIP: '跳过', FAILED: '失败', RUNNING: '执行中' }[action] || action; }
+  function syncActionColor(action) { return { INSERT: 'green', UPDATE: 'blue', SKIP: 'default', FAILED: 'red', RUNNING: 'processing' }[action] || 'default'; }
   function formatDuration(seconds) {
     if (seconds < 60) return `${seconds}秒`;
     if (seconds < 3600) return `${Math.ceil(seconds / 60)}分钟`;
     return `${Math.floor(seconds / 3600)}小时${Math.ceil((seconds % 3600) / 60)}分钟`;
   }
 
+
+  async function loadCoverage() {
+    try {
+      Object.assign(coverage, (await quantApi.getSecurityCoverage()).data || {});
+    } catch (error) { smartSentry.captureError(error); }
+  }
   async function loadData() {
     loading.value = true;
     try {
       const result = await quantApi.querySecurities(queryForm);
       tableData.value = result.data.list;
       total.value = result.data.total;
+      await loadCoverage();
     } catch (error) { smartSentry.captureError(error); }
     finally { loading.value = false; }
   }
 
   function search() { queryForm.pageNum = 1; loadData(); }
   function reset() {
-    Object.assign(queryForm, { searchWord: '', securityType: undefined, market: undefined, qualityStatus: undefined, pageNum: 1 });
+    Object.assign(queryForm, { searchWord: '', securityType: undefined, market: undefined, industryName: '', styleTag: undefined, qualityStatus: undefined, pageNum: 1 });
     loadData();
   }
 
@@ -462,6 +595,16 @@
     finally { syncing.value = false; }
   }
 
+
+  async function refreshMasterData() {
+    masterDataRefreshing.value = true;
+    try {
+      const result = await quantApi.refreshSecurityMasterData();
+      message.success(result.msg || '行业/风格主数据补齐完成');
+      await loadData();
+    } catch (error) { smartSentry.captureError(error); }
+    finally { masterDataRefreshing.value = false; }
+  }
   async function syncZhituSecurities() {
     syncingZhitu.value = true;
     try {
@@ -549,9 +692,16 @@
 
   async function openTaskHistory() {
     taskHistoryVisible.value = true;
-    taskHistoryLoading.value = true;
+    taskHistoryTab.value = 'kline';
     selectedTask.value = undefined;
+    selectedSecurityTask.value = undefined;
     taskDetails.value = [];
+    securityTaskDetails.value = [];
+    await Promise.all([loadKlineTaskHistory(), loadSecurityTaskHistory()]);
+  }
+
+  async function loadKlineTaskHistory() {
+    taskHistoryLoading.value = true;
     try { taskHistory.value = (await quantApi.getKlineSyncTasks()).data || []; }
     catch (error) { smartSentry.captureError(error); }
     finally { taskHistoryLoading.value = false; }
@@ -565,6 +715,20 @@
     finally { taskDetailLoading.value = false; }
   }
 
+  async function loadSecurityTaskHistory() {
+    securityTaskHistoryLoading.value = true;
+    try { securityTaskHistory.value = (await quantApi.getSecuritySyncTasks()).data || []; }
+    catch (error) { smartSentry.captureError(error); }
+    finally { securityTaskHistoryLoading.value = false; }
+  }
+
+  async function loadSecurityTaskDetails(task) {
+    selectedSecurityTask.value = task;
+    securityTaskDetailLoading.value = true;
+    try { securityTaskDetails.value = (await quantApi.getSecuritySyncTaskDetails(task.taskId)).data || []; }
+    catch (error) { smartSentry.captureError(error); }
+    finally { securityTaskDetailLoading.value = false; }
+  }
   async function loadGroups() {
     const result = await quantApi.listWatchlistGroups();
     groups.value = result.data;
@@ -635,11 +799,21 @@
 </script>
 
 <style scoped lang="less">
-  .table-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+  .coverage-panel { display: grid; grid-template-columns: minmax(220px, 330px) 1fr auto; align-items: center; gap: 14px; padding: 12px 14px; border: 1px solid #e6edf5; border-radius: 8px; margin-bottom: 12px; background: linear-gradient(135deg, #f8fbff 0%, #f7faf9 100%); }
+  .coverage-main { display: flex; flex-direction: column; gap: 2px; }
+  .coverage-main span, .coverage-time { color: #7a8089; font-size: 12px; }
+  .coverage-main strong { color: #172b3a; font-size: 24px; line-height: 1.15; }
+  .coverage-main em { color: #59636e; font-size: 12px; font-style: normal; }
+  .coverage-types { display: flex; flex-wrap: wrap; gap: 6px; }
+  .coverage-types :deep(.ant-tag) { margin-inline-end: 0; }
+  .convertible-info { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+  .convertible-info span { overflow: hidden; color: #334155; text-overflow: ellipsis; white-space: nowrap; }
+  .convertible-info em { color: #8a929b; font-size: 12px; font-style: normal; }  .table-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
   .toolbar-note { flex: 1 1 360px; color: #7a8089; font-size: 13px; line-height: 22px; }
   .zhitu-batch-note { display: flex; align-items: center; gap: 8px; padding: 8px 11px; border-left: 3px solid #0f766e; margin: -2px 0 12px; background: #f3f8f7; color: #52616a; font-size: 12px; line-height: 20px; }
   .zhitu-batch-note :deep(.anticon) { flex: none; color: #0f766e; }
   .ml8 { margin-left: 8px; }
+  .muted { color: #a0a7b2; }
   .quality-detail-tags { display: flex; flex-wrap: wrap; gap: 4px; }
   .quality-detail-tags :deep(.ant-tag) { margin-inline-end: 0; font-size: 12px; }
   .zhitu-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }

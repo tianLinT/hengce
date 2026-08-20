@@ -52,6 +52,13 @@ class SecuritySyncDataService:
             force_refresh=force_refresh,
             loader=self._load_universe,
         )
+    def convertible_bonds(self, force_refresh: bool = False) -> Dict[str, Any]:
+        return self._cached(
+            key="convertible-bond-universe",
+            ttl=CONFIG.market.security_universe_cache_seconds,
+            force_refresh=force_refresh,
+            loader=self._load_convertible_bonds,
+        )
 
     def daily(
         self,
@@ -109,6 +116,103 @@ class SecuritySyncDataService:
             "warnings": [],
         }
 
+
+    def _load_convertible_bonds(self) -> Dict[str, Any]:
+        self._throttle()
+        frame = self._with_retries(ak.bond_zh_cov)
+        items = self._normalize_convertible_bonds(frame)
+        if not items:
+            raise SecuritySyncDataError("AKShare未返回可转债清单")
+        items.sort(key=lambda item: item["symbol"])
+        return {
+            "provider": "AKShare",
+            "source": "AKShare可转债清单（bond_zh_cov）",
+            "dataTime": iso_datetime(datetime.now(self._zone)),
+            "items": items,
+            "warnings": ["可转债主数据已同步；日K/分时行情接口待单独接入，当前不会写入正式K线"],
+        }
+
+    def _normalize_convertible_bonds(self, frame: pd.DataFrame) -> List[Dict[str, Any]]:
+        if frame is None or frame.empty:
+            return []
+        result = []
+        now_text = iso_datetime(datetime.now(self._zone))
+        for _, row in frame.iterrows():
+            code = self._row_text(row, ["债券代码", "转债代码", "代码", "bond_code", "symbol"])
+            code = re.sub(r"\D", "", code or "")[:6]
+            if not re.fullmatch(r"\d{6}", code):
+                continue
+            market = self._bond_market(code)
+            name = self._row_text(row, ["债券简称", "转债简称", "名称", "bond_name", "name"]) or code
+            underlying_code = self._normalize_underlying_symbol(self._row_text(row, ["正股代码", "股票代码", "stock_code", "underlying_code"]))
+            underlying_name = self._row_text(row, ["正股简称", "股票简称", "stock_name", "underlying_name"])
+            conversion_price = self._row_number(row, ["转股价", "转股价格", "convert_price", "conversion_price"])
+            maturity_date = self._row_date(row, ["到期日", "到期日期", "maturity_date", "expire_date"])
+            redemption_status = self._row_text(row, ["强赎状态", "赎回状态", "redeem_status", "redemption_status"])
+            complete = bool(underlying_code and conversion_price is not None)
+            result.append({
+                "symbol": f"{code}.{market}",
+                "code": code,
+                "name": name,
+                "type": "CONVERTIBLE_BOND",
+                "exchange": market,
+                "region": "CN",
+                "listingDate": self._row_date(row, ["上市时间", "上市日期", "listing_date"]),
+                "underlyingCode": underlying_code,
+                "underlyingName": underlying_name,
+                "conversionPrice": conversion_price,
+                "maturityDate": maturity_date,
+                "redemptionStatus": redemption_status,
+                "masterDataStatus": "PARTIAL" if complete else "PENDING",
+                "masterDataMessage": "AKShare可转债主数据已同步；日K/分时行情待接入" if complete else "AKShare可转债清单已同步，正股/转股价等字段待补齐；日K/分时行情待接入",
+                "masterDataUpdateTime": now_text,
+            })
+        return result
+
+    @staticmethod
+    def _bond_market(code: str) -> str:
+        return "SH" if code.startswith(("110", "111", "113", "118")) else "SZ"
+
+    @staticmethod
+    def _normalize_underlying_symbol(value: Optional[str]) -> Optional[str]:
+        if not value:
+            return None
+        text = str(value).strip().upper()
+        match = re.search(r"(\d{6})(?:\.(SH|SZ|BJ))?", text)
+        if match is None:
+            return None
+        code = match.group(1)
+        market = match.group(2)
+        if not market:
+            market = "SH" if code.startswith(("5", "6", "9")) else "BJ" if code.startswith(("4", "8")) else "SZ"
+        return f"{code}.{market}"
+
+    @staticmethod
+    def _row_text(row: pd.Series, candidates: List[str]) -> Optional[str]:
+        for column in candidates:
+            if column in row.index and pd.notna(row[column]):
+                value = str(row[column]).strip()
+                if value and value.lower() not in {"nan", "none", "--", "-"}:
+                    return value
+        return None
+
+    @staticmethod
+    def _row_number(row: pd.Series, candidates: List[str]) -> Optional[float]:
+        for column in candidates:
+            if column in row.index and pd.notna(row[column]):
+                value = number(row[column])
+                if value is not None:
+                    return value
+        return None
+
+    @staticmethod
+    def _row_date(row: pd.Series, candidates: List[str]) -> Optional[str]:
+        for column in candidates:
+            if column in row.index and pd.notna(row[column]):
+                parsed = pd.to_datetime(row[column], errors="coerce")
+                if pd.notna(parsed):
+                    return str(parsed.date())
+        return None
     def _load_daily(
         self,
         symbol: str,
@@ -487,8 +591,11 @@ class SecuritySyncDataService:
             with self._cache_lock:
                 cached = self._cache.get(key)
                 if cached is not None and cached.expires_at > time.monotonic():
-                    return copy.deepcopy(cached.value)
+                    result = copy.deepcopy(cached.value)
+                    result["cacheStatus"] = "HIT"
+                    return result
         value = loader()
+        value["cacheStatus"] = "MISS"
         with self._cache_lock:
             self._cache[key] = CacheEntry(
                 expires_at=time.monotonic() + ttl,

@@ -13,6 +13,10 @@ public class SecurityQueryForm extends PageParam {
     private String securityType;
     @Schema(description = "SH/SZ/BJ")
     private String market;
+    @Schema(description = "所属行业，支持精确筛选")
+    private String industryName;
+    @Schema(description = "风格标签：MAIN_BOARD/CHINEXT/STAR/BSE/ETF/CONVERTIBLE_BOND/OTHER")
+    private String styleTag;
     @Schema(description = "COMPLETE/INSUFFICIENT_HISTORY/MISSING_LATEST/MIDDLE_GAP/PRICE_ANOMALY/SYNC_FAILED/UNCHECKED")
     private String qualityStatus;
 }

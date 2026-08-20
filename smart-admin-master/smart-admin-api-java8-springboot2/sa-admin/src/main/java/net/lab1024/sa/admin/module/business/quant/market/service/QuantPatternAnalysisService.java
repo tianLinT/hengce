@@ -1,12 +1,17 @@
 package net.lab1024.sa.admin.module.business.quant.market.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.form.DecisionAnalyzeForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.StockDecisionVO;
+import net.lab1024.sa.admin.module.business.quant.decision.service.QuantDecisionService;
 import net.lab1024.sa.admin.module.business.quant.market.config.QuantPatternStrategyConfig;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.QuantPatternAnalysisForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternAnalysisVO;
+import net.lab1024.sa.admin.util.AdminRequestUtil;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
@@ -31,6 +36,9 @@ public class QuantPatternAnalysisService {
     @Resource
     private QuantPatternStrategyVersionService patternStrategyVersionService;
 
+    @Resource
+    private QuantDecisionService quantDecisionService;
+
     private final QuantPatternAnalysisEngine analysisEngine = new QuantPatternAnalysisEngine();
     private final QuantPatternHigherPeriodEvaluator higherPeriodEvaluator = new QuantPatternHigherPeriodEvaluator();
 
@@ -52,7 +60,136 @@ public class QuantPatternAnalysisService {
         String higherPeriod = higherPeriod(form.getPeriod());
         higherPeriodEvaluator.evaluate(result, completedHigherPeriodBars(source, higherPeriod),
                 higherPeriod, patternStrategyConfig);
+        applyFactorAlignment(result, form);
         return ResponseDTO.ok(result);
+    }
+
+
+    /**
+     * 将形态方向与当前用户的日线多因子结论做联动。形态仍是条件辅助；当因子明显冲突时，降为观察而不是继续绘制强主情景。
+     */
+    private void applyFactorAlignment(QuantPatternAnalysisVO result, QuantPatternAnalysisForm form) {
+        if (result == null || form == null || !isDirectional(result.getDirection())) {
+            if (result != null) {
+                result.setFactorAlignmentStatus("NOT_APPLICABLE");
+                result.setFactorAlignmentAdjustment(0);
+                result.setFactorAlignmentNote("震荡或数据不足状态不做方向因子联动");
+            }
+            return;
+        }
+        Long employeeId = AdminRequestUtil.getRequestUserId();
+        if (employeeId == null) {
+            result.setFactorAlignmentStatus("INSUFFICIENT");
+            result.setFactorAlignmentAdjustment(0);
+            result.setFactorAlignmentNote("未获取到登录用户，暂不做日线因子联动");
+            result.getRisks().add("未获取到登录用户，形态结果未叠加个人持仓和因子配置口径");
+            return;
+        }
+        try {
+            DecisionAnalyzeForm dailyForm = new DecisionAnalyzeForm();
+            dailyForm.setSecurityId(form.getSecurityId());
+            dailyForm.setForceRefresh(false);
+            StockDecisionVO decision = quantDecisionService.analyzeForEmployee(employeeId, dailyForm).getData();
+            if (decision == null || Boolean.FALSE.equals(decision.getDataSufficient())) {
+                result.setFactorAlignmentStatus("INSUFFICIENT");
+                result.setFactorAlignmentAdjustment(0);
+                result.setFactorAlignmentNote(decision == null ? "日线因子结果为空" : StringUtils.defaultIfBlank(decision.getDataNote(), "日线因子数据不足"));
+                result.getRisks().add("日线因子数据不足，形态仅作为图形观察，不能单独形成操作依据");
+                return;
+            }
+            fillFactorFields(result, decision);
+            FactorAlignment alignment = resolveFactorAlignment(result, decision);
+            result.setFactorAlignmentStatus(alignment.status);
+            result.setFactorAlignmentAdjustment(alignment.adjustment);
+            result.setFactorAlignmentNote(alignment.note);
+            result.setConfidence(clamp(value(result.getConfidence()) + alignment.adjustment, 0, 95));
+            result.getEvidence().add(alignment.note + "；日线动作“" + StringUtils.defaultIfBlank(decision.getActionLabel(), decision.getAction())
+                    + "”，综合评分" + (decision.getTotalScore() == null ? "--" : decision.getTotalScore()) + "分");
+            if (alignment.demoteToWatch) {
+                demoteToWatch(result, alignment.note);
+            }
+        } catch (RuntimeException exception) {
+            result.setFactorAlignmentStatus("ERROR");
+            result.setFactorAlignmentAdjustment(0);
+            result.setFactorAlignmentNote("日线因子联动失败：" + exception.getMessage());
+            result.getRisks().add("日线因子联动失败，当前形态仅保留图形和量价证据：" + exception.getMessage());
+        }
+    }
+
+    private void fillFactorFields(QuantPatternAnalysisVO result, StockDecisionVO decision) {
+        result.setFactorAction(decision.getAction());
+        result.setFactorActionLabel(decision.getActionLabel());
+        result.setFactorScore(decision.getTotalScore());
+        result.setFactorConfidence(decision.getConfidence());
+        result.setFactorQuoteDate(decision.getQuoteDate());
+        result.setFactorStrategyVersionName(decision.getStrategyVersionName());
+    }
+
+    private FactorAlignment resolveFactorAlignment(QuantPatternAnalysisVO result, StockDecisionVO decision) {
+        String patternDirection = result.getDirection();
+        String factorBias = factorBias(decision.getAction());
+        int score = value(decision.getTotalScore());
+        if (patternDirection.equals(factorBias)) {
+            return new FactorAlignment("FACTOR_ALIGNED", 5, "日线多因子方向与形态方向同向，形态参考强度小幅上调", false);
+        }
+        if (isDirectional(factorBias)) {
+            return new FactorAlignment("FACTOR_CONFLICT", -18, "日线多因子方向与形态方向冲突，本形态降为观察", true);
+        }
+        if ("BULLISH".equals(patternDirection) && score < 60) {
+            return new FactorAlignment("FACTOR_WEAK_SUPPORT", -8, "偏多形态缺少日线多因子评分支持，本形态只作观察", true);
+        }
+        if ("BEARISH".equals(patternDirection)) {
+            return new FactorAlignment("FACTOR_NEUTRAL", -3, "偏空形态未得到日线因子明确确认，但保留风险观察", false);
+        }
+        return new FactorAlignment("FACTOR_NEUTRAL", 0, "日线多因子为中性，本形态保持条件观察", false);
+    }
+
+    private String factorBias(String action) {
+        if ("BUY".equals(action) || "ADD".equals(action)) return "BULLISH";
+        if ("REDUCE".equals(action) || "SELL".equals(action)) return "BEARISH";
+        return "NEUTRAL";
+    }
+
+    private void demoteToWatch(QuantPatternAnalysisVO result, String reason) {
+        if (isTerminalState(result.getSignalState()) || isTerminalState(result.getPhase())) return;
+        result.setPhase("WATCH");
+        result.setSignalState("WATCH");
+        result.setSummary(reason + "；" + StringUtils.defaultString(result.getSummary()));
+        if (result.getScenarios() != null) {
+            result.getScenarios().removeIf(scenario -> "MAIN".equals(scenario.getCode()) && scenario.getWeight() != null && scenario.getWeight() > 25);
+        }
+        result.getRisks().add(reason + "，不要把当前形态路径当成买卖依据");
+    }
+
+    private boolean isDirectional(String direction) {
+        return "BULLISH".equals(direction) || "BEARISH".equals(direction);
+    }
+
+    private boolean isTerminalState(String state) {
+        return "TARGET_REACHED".equals(state) || "TARGET_OVERSHOT".equals(state)
+                || "EXHAUSTED".equals(state) || "STALE".equals(state) || "INVALIDATED".equals(state);
+    }
+
+    private int value(Integer value) {
+        return value == null ? 0 : value;
+    }
+
+    private int clamp(int value, int minimum, int maximum) {
+        return Math.max(minimum, Math.min(maximum, value));
+    }
+
+    private static class FactorAlignment {
+        private final String status;
+        private final int adjustment;
+        private final String note;
+        private final boolean demoteToWatch;
+
+        private FactorAlignment(String status, int adjustment, String note, boolean demoteToWatch) {
+            this.status = status;
+            this.adjustment = adjustment;
+            this.note = note;
+            this.demoteToWatch = demoteToWatch;
+        }
     }
 
     /** 日线使用周线、周线使用月线；月线暂不继续向上推导。 */

@@ -36,7 +36,7 @@ const refreshKey = ref(0);
 const navItems = [
   { path: '/home', label: '首页', icon: HomeOutlined },
   { path: '/watchlist', label: '自选', icon: StarOutlined },
-  { path: '/decision', label: '决策', icon: CompassOutlined },
+  { path: '/decision', label: '研判', icon: CompassOutlined },
   { path: '/analysis', label: '行情', icon: LineChartOutlined },
   { path: '/more', label: '更多', icon: AppstoreOutlined },
 ];

@@ -188,25 +188,22 @@ rm -rf /home/ubuntu/hengce-quant
 
 ### 3.0 当前服务器一次性启用更新工具
 
-当前服务器首次安装包生成时间早于 `apply-update.sh`，因此只需操作一次：使用 OrcaTerm 文件管理器，将本地这两个文件：
+当前服务器首次安装包生成时间早于新版发布工具时，只需操作一次：使用 OrcaTerm 文件管理器，将本地这些脚本上传并覆盖到服务器 `/opt/hengce-quant/deploy/scripts/`：
 
 ```text
 D:\guupiao\smart-admin\smart-admin-master\deploy\scripts\apply-update.sh
 D:\guupiao\smart-admin\smart-admin-master\deploy\scripts\import-table-data.sh
-```
-
-上传并覆盖到服务器：
-
-```text
-/opt/hengce-quant/deploy/scripts/apply-update.sh
-/opt/hengce-quant/deploy/scripts/import-table-data.sh
+D:\guupiao\smart-admin\smart-admin-master\deploy\scripts\health-check.sh
+D:\guupiao\smart-admin\smart-admin-master\deploy\scripts\ops-alert-check.sh
+D:\guupiao\smart-admin\smart-admin-master\deploy\scripts\post-deploy-verify.sh
+D:\guupiao\smart-admin\smart-admin-master\deploy\scripts\rollback-release.sh
 ```
 
 然后在 OrcaTerm 终端验证：
 
 ```bash
 cd /opt/hengce-quant/deploy
-bash -n scripts/apply-update.sh scripts/import-table-data.sh
+bash -n scripts/apply-update.sh scripts/import-table-data.sh scripts/health-check.sh scripts/ops-alert-check.sh scripts/post-deploy-verify.sh scripts/rollback-release.sh
 ```
 
 没有输出就表示脚本有效。以后新生成的完整安装包已经包含该脚本，不需要重复操作。
@@ -232,6 +229,7 @@ deploy\release\hengce-update-all.tar.gz
 cd /opt/hengce-quant/deploy
 bash scripts/apply-update.sh /home/ubuntu/hengce-update-all.tar.gz
 bash scripts/health-check.sh
+bash scripts/post-deploy-verify.sh --public-url https://hengce.cloud
 rm -f /home/ubuntu/hengce-update-all.tar.gz
 ```
 
@@ -250,6 +248,7 @@ rm -f /home/ubuntu/hengce-update-all.tar.gz
 cd /opt/hengce-quant/deploy
 bash scripts/apply-update.sh /home/ubuntu/hengce-update-backend.tar.gz
 bash scripts/health-check.sh
+bash scripts/post-deploy-verify.sh --public-url https://hengce.cloud
 rm -f /home/ubuntu/hengce-update-backend.tar.gz
 ```
 
@@ -270,6 +269,7 @@ rm -f /home/ubuntu/hengce-update-backend.tar.gz
 cd /opt/hengce-quant/deploy
 bash scripts/apply-update.sh /home/ubuntu/hengce-update-pc.tar.gz
 bash scripts/health-check.sh
+bash scripts/post-deploy-verify.sh --public-url https://hengce.cloud
 rm -f /home/ubuntu/hengce-update-pc.tar.gz
 ```
 
@@ -290,6 +290,7 @@ rm -f /home/ubuntu/hengce-update-pc.tar.gz
 cd /opt/hengce-quant/deploy
 bash scripts/apply-update.sh /home/ubuntu/hengce-update-mobile.tar.gz
 bash scripts/health-check.sh
+bash scripts/post-deploy-verify.sh --public-url https://hengce.cloud
 rm -f /home/ubuntu/hengce-update-mobile.tar.gz
 ```
 
@@ -307,6 +308,7 @@ AKShare 不需要本地构建，更新包直接包含 Python 源码和依赖文�
 cd /opt/hengce-quant/deploy
 bash scripts/apply-update.sh /home/ubuntu/hengce-update-akshare.tar.gz
 bash scripts/health-check.sh
+bash scripts/post-deploy-verify.sh --public-url https://hengce.cloud
 rm -f /home/ubuntu/hengce-update-akshare.tar.gz
 ```
 
@@ -435,6 +437,10 @@ docker compose logs --tail=300 -f nginx
 docker compose logs --tail=300 -f mysql
 docker compose logs --tail=300 -f redis
 
+# 慢接口、慢 SQL
+tail -n 200 logs/slow-api/slow-api.log
+tail -n 200 logs/slow-sql/slow-sql.log
+
 # 查看全部容器最近30分钟日志
 docker compose logs --since=30m --tail=500
 
@@ -446,6 +452,8 @@ docker compose logs --since=24h backend | grep -Ei 'job|schedule|sync|error|exce
 
 # 健康、内存和磁盘检查
 bash scripts/health-check.sh
+bash scripts/ops-alert-check.sh
+bash scripts/post-deploy-verify.sh --public-url https://hengce.cloud
 
 # 数据库备份，默认保留14天
 bash scripts/backup.sh
@@ -529,3 +537,12 @@ bash scripts/restore.sh backups/smart_admin_v3-YYYYMMDD-HHMMSS.sql.gz
 ```
 
 需要回滚时先停止继续更新，找到对应备份，再按组件恢复。不要删除最近一次可正常运行的备份。40GB系统盘达到75%时，应清理过旧更新包、日志和历史发布备份，或增加数据盘。
+
+推荐使用脚本回滚应用组件：
+
+```bash
+cd /opt/hengce-quant/deploy
+bash scripts/rollback-release.sh "$(cat backups/releases/LAST_BACKUP)"
+```
+
+该脚本只回滚应用文件和对应容器，不回滚数据库。数据库必须使用 `bash scripts/restore.sh backups/xxx.sql.gz` 单独恢复。

@@ -26,6 +26,18 @@ public final class QuantPositionNotificationPolicy {
         return null;
     }
 
+
+    /**
+     * 自选股提醒只用于“未持仓观察标的”的低频买入观察，不推送减仓、退出、止损等持仓动作。
+     */
+    public static Event classifyWatchlist(QuantIntradayDecisionVO decision) {
+        Event event = classify(decision);
+        if (event == null) return null;
+        if ("BUY_PROBE".equals(event.getType())) return new Event(event.getType(), "自选试探观察", event.getSeverity());
+        if ("ADD_POSITION".equals(event.getType())) return new Event(event.getType(), "自选加仓观察", event.getSeverity());
+        return null;
+    }
+
     public static String displayLabel(Event event, QuantIntradayDecisionVO decision) {
         return StringUtils.defaultIfBlank(decision.getActionLabel(), event.getLabel());
     }

@@ -8,11 +8,11 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'; import { onShow } from '@dcloudio/uni-app'; import PageCard from '@/components/PageCard.vue'; import { quantApi } from '@/api'; import { requireAuth } from '@/lib/session'; import { go } from '@/lib/navigation'; import { amount, dateTime, gainClass, price, signedPercent } from '@/utils/format';
+import { ref } from 'vue'; import { onShow } from '@dcloudio/uni-app'; import PageCard from '@/components/PageCard.vue'; import { quantApi } from '@/api'; import { requireAuth } from '@/lib/session'; import { go } from '@/lib/navigation'; import { safeRun } from '@/lib/runtime-guard'; import { amount, dateTime, gainClass, price, signedPercent } from '@/utils/format';
 const indices=ref([]),flowRows=ref([]),flowType=ref('ALL'),keyword=ref(''),news=ref([]),loading=ref(false);const flowTypes=[{label:'全部',value:'ALL'},{label:'行业',value:'INDUSTRY'},{label:'概念',value:'CONCEPT'}];
-async function loadIndices(){indices.value=(await quantApi.indexQuotes()).data||[];}async function changeFlow(value){flowType.value=value;const d=(await quantApi.fundFlow(value,20)).data||{};flowRows.value=d.sectors||d.items||d.rankings||[];}async function loadAnalysis(){loading.value=true;try{const d=(await quantApi.analysisOverview({keyword:keyword.value,pageNum:1,pageSize:30})).data||{};news.value=d.news||d.events||d.hotNews||[];}finally{loading.value=false;}}
+async function loadIndices(){await safeRun(async()=>{indices.value=(await quantApi.indexQuotes()).data||[];},'指数行情加载失败');}async function changeFlow(value){await safeRun(async()=>{flowType.value=value;const d=(await quantApi.fundFlow(value,20)).data||{};flowRows.value=d.sectors||d.items||d.rankings||[];},'资金流向加载失败');}async function loadAnalysis(){await safeRun(async()=>{loading.value=true;try{const d=(await quantApi.analysisOverview({keyword:keyword.value,pageNum:1,pageSize:30})).data||{};news.value=d.news||d.events||d.hotNews||[];}finally{loading.value=false;}},'行情分析加载失败');}
 function openSector(item){go(`/pages/market/news?keyword=${encodeURIComponent(item.sectorName||item.name||'全市场')}&sectorType=${item.sectorType||flowType.value}`);}function openNews(item){const url=item.sourceUrl||item.url;if(url)uni.setClipboardData({data:url});else go(`/pages/market/news?keyword=${encodeURIComponent(keyword.value||'全市场')}`);}
-onShow(()=>{if(requireAuth())Promise.allSettled([loadIndices(),changeFlow(flowType.value),loadAnalysis()]);});
+onShow(()=>{if(requireAuth())safeRun(()=>Promise.allSettled([loadIndices(),changeFlow(flowType.value),loadAnalysis()]),'行情页加载失败');});
 </script>
 
 <style scoped>

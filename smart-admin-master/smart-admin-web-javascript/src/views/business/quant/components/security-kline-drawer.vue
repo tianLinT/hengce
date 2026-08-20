@@ -51,7 +51,7 @@
             :options="adjustOptions"
             @change="handleAdjustTypeChange"
           />
-          <span class="source-badge"><i></i>AKShare</span>
+          <span class="source-badge"><i></i>AKShare</span><span v-if="cacheBadgeText" class="cache-badge">{{ cacheBadgeText }}</span>
           <div class="chart-type-switch">
             <a-tooltip title="折线图">
               <a-button size="small" type="text" :class="{ active: activeChartType === 'line' }" @click="selectChartType('line')">
@@ -119,6 +119,13 @@
       </div>
 
 
+      <div class="detail-health-strip">
+        <div v-for="item in detailHealthItems" :key="item.label" :class="['detail-health-item', item.level]">
+          <span>{{ item.label }}</span>
+          <strong>{{ item.value }}</strong>
+          <small>{{ item.tip }}</small>
+        </div>
+      </div>
       <div class="indicator-strip">
         <strong>{{ activePeriodLabel }}</strong>
         <span class="indicator-symbol">{{ security?.securityName || '--' }}</span>
@@ -126,6 +133,19 @@
           {{ item.name }}:{{ formatChartPrice(item.value) }}
         </span>
         <span class="indicator-count">{{ activeRows.length }} 根</span>
+      </div>
+
+      <div v-if="viewMode === 'minute' && selectedMinuteRow" class="selected-point-strip">
+        <div class="selected-point-title">
+          <strong>{{ selectedMinuteTitle }}</strong>
+          <span>{{ selectedMinuteIndex >= 0 ? '已锁定点位' : '最新点位，点击图表可锁定' }}</span>
+        </div>
+        <div class="selected-point-metrics">
+          <div v-for="item in selectedMinuteMetrics" :key="item.label">
+            <span>{{ item.label }}</span>
+            <strong :class="item.className">{{ item.value }}</strong>
+          </div>
+        </div>
       </div>
 
       <KlineDrawingToolbar
@@ -180,6 +200,7 @@
   import { CheckOutlined, CloudDownloadOutlined, DownOutlined, EditOutlined, ExperimentOutlined, LineChartOutlined, RadarChartOutlined, SettingOutlined, StockOutlined, SyncOutlined } from '@ant-design/icons-vue';
   import * as echarts from 'echarts';
   import { quantApi } from '/@/api/business/quant/quant-api';
+  import { cacheTime, readCache, writeCache } from '/@/utils/stale-cache';
   import { smartSentry } from '/@/lib/smart-sentry';
   import { useUserStore } from '/@/store/modules/system/user';
   import KlineDrawingToolbar from './kline-drawing-toolbar.vue';
@@ -237,18 +258,22 @@
   const dataList = ref([]);
   const realtimeQuote = ref();
   const minuteBars = ref([]);
+  const selectedMinuteIndex = ref(-1);
   const marketStatus = ref('NO_DATA');
   const intradayFetchedAt = ref();
   const loading = ref(false);
   const intradayLoading = ref(false);
   const syncing = ref(false);
   const intradayRefreshing = ref(false);
+  const klineCacheMeta = ref({ historySavedAt: 0, minuteSavedAt: 0, stale: false });
   const historyChartRef = ref();
   const minuteChartRef = ref();
   const pendingRealtimeRequests = new Set();
   const historicalCache = new Map();
   const pendingHistoricalRequests = new Map();
   const HISTORY_REQUEST_COUNT = 800;
+  const HISTORY_CACHE_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
+  const MINUTE_CACHE_MAX_AGE = 10 * 60 * 1000;
   let historyChart;
   let minuteChart;
   let realtimeTimer;
@@ -270,6 +295,26 @@
 
   const historyRows = computed(() => buildHistoryRows(dataList.value, historyPeriod.value));
   const minuteRows = computed(() => withIndicators(addMinuteMetrics(minuteBars.value, realtimeQuote.value?.prevClose)));
+  const selectedMinuteRow = computed(() => {
+    const rows = minuteRows.value;
+    if (!rows.length) return undefined;
+    return selectedMinuteIndex.value >= 0 ? rows[selectedMinuteIndex.value] : rows[rows.length - 1];
+  });
+  const selectedMinuteTitle = computed(() => String(selectedMinuteRow.value?.barEnd || selectedMinuteRow.value?.time || '--').replace('T', ' '));
+  const selectedMinuteMetrics = computed(() => {
+    const row = selectedMinuteRow.value;
+    if (!row) return [];
+    return [
+      { label: '价格', value: formatChartPrice(row.closePrice), className: priceClass(row.changeAmount) },
+      { label: '涨跌', value: formatSigned(row.changeAmount), className: priceClass(row.changeAmount) },
+      { label: '涨幅', value: formatPercent(row.changePct), className: priceClass(row.changeAmount) },
+      { label: '开盘', value: formatChartPrice(row.openPrice) },
+      { label: '最高', value: formatChartPrice(row.highPrice) },
+      { label: '最低', value: formatChartPrice(row.lowPrice) },
+      { label: '成交量', value: formatVolume(row.volume) },
+      { label: '成交额', value: formatAmount(row.amount) },
+    ];
+  });
   const activeRows = computed(() => viewMode.value === 'history' ? historyRows.value : minuteRows.value);
   const activeRow = computed(() => activeRows.value[activeRows.value.length - 1]);
   const latestHistory = computed(() => historyRows.value[historyRows.value.length - 1]);
@@ -306,7 +351,30 @@
       { label: '换手率', value: formatPercentPoint(quote.turnoverRate) },
     ];
   });
-  const marketStatusMeta = computed(() => {
+    const cacheBadgeText = computed(() => {
+    const savedAt = viewMode.value === 'history' ? klineCacheMeta.value.historySavedAt : klineCacheMeta.value.minuteSavedAt;
+    if (!savedAt) return '';
+    return '缓存 ' + cacheTime(savedAt) + (klineCacheMeta.value.stale ? ' · 后台刷新中' : '');
+  });
+  const detailHealthItems = computed(() => {
+    const latestDaily = latestHistory.value?.tradeDate || security.value?.latestKlineDate || '--';
+    const minuteCount = minuteRows.value.length;
+    const minuteTip = viewMode.value === 'minute'
+      ? (minuteCount ? `已返回 ${minuteCount} 根分钟K` : '当前未返回分钟K')
+      : '切到分时后自动刷新';
+    const industryOk = Boolean(security.value?.industryName);
+    const styleOk = Boolean(security.value?.styleTag);
+    const masterStatus = security.value?.masterDataStatus || 'PENDING';
+    const problem = security.value?.qualityProblemReason || security.value?.masterDataMessage || '暂无同步异常';
+    return [
+      { label: '最近日K', value: latestDaily, tip: security.value?.expectedLatestKlineDate ? `应有最新 ${security.value.expectedLatestKlineDate}` : '来自本地前复权日K', level: latestDaily === '--' ? 'warn' : 'ok' },
+      { label: '分时状态', value: minuteCount ? '可用' : (viewMode.value === 'minute' ? '暂无' : '待刷新'), tip: minuteTip, level: minuteCount ? 'ok' : 'warn' },
+      { label: '行业/风格', value: industryOk && styleOk ? '完整' : '待补齐', tip: `${security.value?.industryName || '行业缺失'} · ${security.value?.styleTag || '风格缺失'}`, level: industryOk && styleOk ? 'ok' : 'warn' },
+      { label: '主数据', value: masterStatusLabel(masterStatus), tip: security.value?.masterDataMessage || '基础主数据覆盖状态', level: masterStatus === 'AVAILABLE' ? 'ok' : masterStatus === 'PARTIAL' ? 'warn' : 'bad' },
+      { label: '同步异常', value: problem === '暂无同步异常' ? '无' : '有提示', tip: problem, level: problem === '暂无同步异常' ? 'ok' : 'warn' },
+    ];
+  });
+const marketStatusMeta = computed(() => {
     const values = {
       PRE_OPEN: { label: '等待开盘', color: 'blue', dot: 'waiting' }, AUCTION_CANCELABLE: { label: '集合竞价', color: 'blue', dot: 'waiting' },
       AUCTION_LOCKED: { label: '竞价锁定', color: 'gold', dot: 'waiting' }, PRE_OPEN_WAIT: { label: '等待开盘', color: 'blue', dot: 'waiting' },
@@ -329,8 +397,10 @@
     dataList.value = [];
     realtimeQuote.value = undefined;
     minuteBars.value = [];
+    selectedMinuteIndex.value = -1;
     marketStatus.value = 'NO_DATA';
     intradayFetchedAt.value = undefined;
+    klineCacheMeta.value = { historySavedAt: 0, minuteSavedAt: 0, stale: false };
     resetPatternAnalysis();
     visible.value = true;
     startRealtimeTimer();
@@ -343,6 +413,43 @@
     stopRealtimeTimer();
   }
 
+  function historyDataCacheKey(securityId = security.value?.securityId, currentAdjustType = adjustType.value) {
+    return ['pc:kline-history', securityId || 'unknown', currentAdjustType || 'forward'].join(':');
+  }
+
+  function minuteDataCacheKey(securityId = security.value?.securityId, period = minutePeriod.value) {
+    return ['pc:kline-minute', securityId || 'unknown', period || '1'].join(':');
+  }
+
+  function clearPersistentCache(key) {
+    try { window.localStorage.removeItem('hengce_cache:' + key); } catch (error) {}
+  }
+
+  function applyHistoryRowsFromCache(cacheKey, requestSecurityId, requestAdjustType) {
+    const cached = readCache(cacheKey, HISTORY_CACHE_MAX_AGE);
+    if (!cached?.data?.length) return false;
+    if (security.value?.securityId !== requestSecurityId || adjustType.value !== requestAdjustType) return false;
+    const rows = sortRows(cached.data);
+    historicalCache.set(cacheKey.replace(/^pc:kline-history:/, ''), rows);
+    dataList.value = rows;
+    klineCacheMeta.value = { ...klineCacheMeta.value, historySavedAt: cached.savedAt, stale: cached.stale };
+    nextTick(() => { if (viewMode.value === 'history') renderHistoryChart(); });
+    return true;
+  }
+
+  function applyMinuteSnapshotFromCache(cacheKey, requestSecurityId, requestPeriod) {
+    const cached = readCache(cacheKey, MINUTE_CACHE_MAX_AGE);
+    if (!cached?.data) return false;
+    if (security.value?.securityId !== requestSecurityId || minutePeriod.value !== requestPeriod) return false;
+    const snapshot = cached.data || {};
+    realtimeQuote.value = snapshot.quote;
+    minuteBars.value = snapshot.minuteBars || [];
+    marketStatus.value = snapshot.marketStatus || 'NO_DATA';
+    intradayFetchedAt.value = snapshot.fetchedAt;
+    klineCacheMeta.value = { ...klineCacheMeta.value, minuteSavedAt: cached.savedAt, stale: cached.stale };
+    nextTick(() => { if (viewMode.value === 'minute') renderMinuteChart(); });
+    return true;
+  }
   async function loadAllData() {
     await Promise.all([loadHistoricalData(), loadRealtimeData(false)]);
   }
@@ -352,6 +459,7 @@
     const requestSecurityId = security.value.securityId;
     const requestAdjustType = adjustType.value;
     const cacheKey = `${requestSecurityId}:${requestAdjustType}`;
+    const persistentCacheKey = historyDataCacheKey(requestSecurityId, requestAdjustType);
     const cachedRows = historicalCache.get(cacheKey);
     if (cachedRows?.length) {
       dataList.value = cachedRows;
@@ -359,19 +467,22 @@
       if (viewMode.value === 'history') renderHistoryChart();
       return;
     }
+    const hasPersistentCache = applyHistoryRowsFromCache(persistentCacheKey, requestSecurityId, requestAdjustType);
     const pending = pendingHistoricalRequests.get(cacheKey);
     if (pending) {
       await pending;
       return;
     }
-    loading.value = true;
+    if (!hasPersistentCache) loading.value = true;
     const request = (async () => {
       try {
         const result = await quantApi.getKlines({ securityId: requestSecurityId, count: HISTORY_REQUEST_COUNT, adjustType: requestAdjustType });
         const rows = sortRows(result.data || []);
         historicalCache.set(cacheKey, rows);
+        if (rows.length) writeCache(persistentCacheKey, rows);
         if (security.value?.securityId !== requestSecurityId || adjustType.value !== requestAdjustType) return;
         dataList.value = rows;
+        klineCacheMeta.value = { ...klineCacheMeta.value, historySavedAt: 0, stale: false };
         await nextTick();
         if (viewMode.value === 'history') renderHistoryChart();
       } catch (error) {
@@ -392,9 +503,11 @@
     const requestSecurityId = security.value.securityId;
     const requestPeriod = minutePeriod.value;
     const requestKey = `${requestSecurityId}:${requestPeriod}`;
+    const persistentCacheKey = minuteDataCacheKey(requestSecurityId, requestPeriod);
     if (pendingRealtimeRequests.has(requestKey)) return;
     pendingRealtimeRequests.add(requestKey);
-    if (!minuteBars.value.length) intradayLoading.value = true;
+    const hasPersistentCache = !forceRefresh && applyMinuteSnapshotFromCache(persistentCacheKey, requestSecurityId, requestPeriod);
+    if (!hasPersistentCache && !minuteBars.value.length) intradayLoading.value = true;
     try {
       const result = await quantApi.getRealtimeSnapshot(requestSecurityId, requestPeriod, forceRefresh);
       if (security.value?.securityId !== requestSecurityId || minutePeriod.value !== requestPeriod) return;
@@ -403,8 +516,11 @@
       if (nextBars.length || snapshot.quote?.lastPrice != null || (!minuteBars.value.length && realtimeQuote.value?.lastPrice == null)) {
         realtimeQuote.value = snapshot.quote;
         minuteBars.value = nextBars;
+        if (selectedMinuteIndex.value >= nextBars.length) selectedMinuteIndex.value = nextBars.length - 1;
         marketStatus.value = snapshot.marketStatus || 'NO_DATA';
         intradayFetchedAt.value = snapshot.fetchedAt;
+        if (nextBars.length || snapshot.quote?.lastPrice != null) writeCache(persistentCacheKey, snapshot);
+        klineCacheMeta.value = { ...klineCacheMeta.value, minuteSavedAt: 0, stale: false };
       }
       await nextTick();
       if (viewMode.value === 'minute') renderMinuteChart();
@@ -423,7 +539,8 @@
       const result = await quantApi.syncKlines({ securityId: security.value.securityId, count: 1500, adjustType: adjustType.value });
       const text = result.msg || '历史日K同步完成';
       text.includes('滞后') || text.includes('注意') ? message.warning(text, 6) : message.success(text);
-      historicalCache.delete(`${security.value?.securityId}:${adjustType.value}`);
+      historicalCache.delete([security.value?.securityId, adjustType.value].join(':'));
+      clearPersistentCache(historyDataCacheKey());
       await loadHistoricalData();
     } catch (error) {
       smartSentry.captureError(error);
@@ -434,7 +551,8 @@
 
   async function refreshActiveView() {
     if (viewMode.value === 'history') {
-      historicalCache.delete(`${security.value?.securityId}:${adjustType.value}`);
+      historicalCache.delete([security.value?.securityId, adjustType.value].join(':'));
+      clearPersistentCache(historyDataCacheKey());
       return loadHistoricalData();
     }
     if (intradayRefreshing.value) return;
@@ -468,6 +586,7 @@
     const changed = minutePeriod.value !== item.period;
     minutePeriod.value = item.period;
     minuteChartType.value = item.chartType;
+    selectedMinuteIndex.value = -1;
     await nextTick();
     if (changed) await loadRealtimeData(false);
     else renderMinuteChart();
@@ -658,6 +777,19 @@
     drawingManager.attach(chartInstance, { labels, storageKey: drawingStorageKey(mode, period) });
   }
 
+  function handleMinuteChartClick(params) {
+    if (viewMode.value !== 'minute') return;
+    const index = Number(params?.dataIndex);
+    if (!Number.isInteger(index) || index < 0 || index >= minuteRows.value.length) return;
+    selectedMinuteIndex.value = index;
+  }
+
+  function bindMinuteChartSelection() {
+    if (!minuteChart) return;
+    minuteChart.off('click', handleMinuteChartClick);
+    minuteChart.on('click', handleMinuteChartClick);
+  }
+
   function renderHistoryChart() {
     const rows = historyRows.value;
     if (!historyChartRef.value || !rows.length) return;
@@ -666,7 +798,7 @@
       historyChart = echarts.init(historyChartRef.value);
     }
     const dates = rows.map((item) => item.periodLabel || item.tradeDate);
-    const axisDates = appendHistoryProjectionSpace(dates, historyPeriod.value);
+    const axisDates = patternVisible.value ? appendHistoryProjectionSpace(dates, historyPeriod.value) : [...dates];
     const lineMode = historyChartType.value === 'line' || historyPeriod.value === '5d';
     const priceName = lineMode ? '收盘价' : `${activePeriodLabel.value}K线`;
     const visibleLimit = { day: 180, week: 130, month: 100, quarter: 80, year: 30, '5d': 5 }[historyPeriod.value] || 180;
@@ -767,6 +899,8 @@
       tooltip: createTooltip((params) => formatMinuteTooltip(params, rows)),
       series: [...mainSeries, createVolumeSeries(rows, 2), ...createVolumeMaSeries(rows, 1, 2)],
     }, true);
+    if (selectedMinuteIndex.value >= rows.length) selectedMinuteIndex.value = rows.length - 1;
+    bindMinuteChartSelection();
     minuteChart.resize();
     attachDrawingChart(minuteChart, labels, 'minute', minutePeriod.value);
   }
@@ -1055,6 +1189,7 @@
   function formatLots(value) { const number = Number(value); return value == null || !Number.isFinite(number) ? '--' : `${(number / 100).toLocaleString('zh-CN', { maximumFractionDigits: 2 })}手`; }
   function formatAmount(value) { const number = Number(value); return value == null || !Number.isFinite(number) ? '--' : Math.abs(number) >= 1e8 ? `${(number / 1e8).toFixed(2)}亿元` : `${(number / 1e4).toFixed(2)}万元`; }
   function priceClass(value) { return Number(value) > 0 ? 'price-up' : Number(value) < 0 ? 'price-down' : ''; }
+  function masterStatusLabel(status) { return { AVAILABLE: '已覆盖', PARTIAL: '部分覆盖', NO_COVERAGE: '未覆盖', PENDING: '待补齐' }[status] || status || '待补齐'; }
   function tooltipPriceColor(value) { return Number(value) > 0 ? terminalColors.up : Number(value) < 0 ? terminalColors.down : terminalColors.text; }
 
   function isRealtimeWindow() {
@@ -1114,6 +1249,7 @@
   .adjust-select :deep(.ant-select-selector) { border-color: #3a4049 !important; color: #d5dbe3 !important; background: #292d34 !important; }
   .adjust-select :deep(.ant-select-arrow) { color: #89929d; }
   .source-badge { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border: 1px solid #343b44; color: #8f99a5; font-size: 11px; }
+  .cache-badge { height: 24px; padding: 0 8px; border: 1px solid #3a414b; color: #f0b849; font-size: 11px; line-height: 22px; background: #262a31; }
   .source-badge i { width: 6px; height: 6px; border-radius: 50%; background: #00d16f; box-shadow: 0 0 0 3px rgba(0,209,111,.12); }
   .chart-type-switch { display: flex; border: 1px solid #3a4049; }
   .chart-type-switch :deep(.ant-btn) { width: 30px; height: 26px; border-radius: 0; color: #89929d; }
@@ -1145,6 +1281,17 @@
   .quote-clock strong { margin: 5px 0; overflow: hidden; color: #cfd5dd; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
   .price-up { color: #ff4d4f !important; }
   .price-down { color: #00d16f !important; }
+  .detail-health-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; padding: 10px 12px; border-bottom: 1px solid #2d323a; background: #181b20; }
+  .detail-health-item { min-width: 0; padding: 8px 10px; border: 1px solid #303844; border-radius: 8px; background: #20242b; }
+  .detail-health-item span { display: block; color: #77808c; font-size: 11px; }
+  .detail-health-item strong { display: block; margin-top: 4px; overflow: hidden; color: #dce2ea; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+  .detail-health-item small { display: block; margin-top: 4px; overflow: hidden; color: #747e8a; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+  .detail-health-item.ok { border-color: rgba(0,209,111,.28); }
+  .detail-health-item.ok strong { color: #00d16f; }
+  .detail-health-item.warn { border-color: rgba(244,194,13,.35); }
+  .detail-health-item.warn strong { color: #f4c20d; }
+  .detail-health-item.bad { border-color: rgba(255,77,79,.35); }
+  .detail-health-item.bad strong { color: #ff4d4f; }
   .indicator-strip { display: flex; align-items: center; gap: 13px; min-height: 34px; padding: 5px 16px; border-bottom: 1px solid #2d323a; color: #aeb6c0; background: #181b20; font-size: 12px; }
   .indicator-strip > strong { color: #f0b849; }
   .indicator-symbol { color: #edf1f5; }
@@ -1179,4 +1326,12 @@
     .instrument-strip > div:nth-child(3) { border-right: 0; }
     .kline-chart { height: 620px; }
   }
+.selected-point-strip { margin: 10px 12px 0; padding: 10px 12px; border: 1px solid #2a313b; border-radius: 10px; background: linear-gradient(135deg, rgba(39,169,255,.09), rgba(22,24,29,.96)); display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.selected-point-title { min-width: 190px; display: flex; flex-direction: column; gap: 4px; }
+.selected-point-title strong { color: #e8edf4; font-size: 13px; }
+.selected-point-title span { color: #7f8a96; font-size: 11px; }
+.selected-point-metrics { flex: 1; display: grid; grid-template-columns: repeat(8, minmax(70px, 1fr)); gap: 8px; }
+.selected-point-metrics div { min-width: 0; }
+.selected-point-metrics span { display: block; color: #76818e; font-size: 11px; }
+.selected-point-metrics strong { display: block; margin-top: 3px; color: #dce2ea; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>

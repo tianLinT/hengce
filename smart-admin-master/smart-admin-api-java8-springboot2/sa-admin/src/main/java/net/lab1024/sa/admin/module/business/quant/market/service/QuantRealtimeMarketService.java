@@ -10,6 +10,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.vo.IntradayDaily
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.MinuteKlineVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeMarketSnapshotVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeQuoteVO;
+import net.lab1024.sa.admin.module.business.quant.market.exception.QuantDataSourceErrorClassifier;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import net.lab1024.sa.base.common.exception.BusinessException;
 import org.apache.commons.lang3.StringUtils;
@@ -43,6 +44,8 @@ public class QuantRealtimeMarketService {
     private AkshareMarketDataClient client;
     @Resource
     private AkshareMarketDataConfig config;
+    @Resource
+    private QuantDataSourceHealthService dataSourceHealthService;
 
     private final Map<String, CacheEntry> cache = new ConcurrentHashMap<>();
 
@@ -55,18 +58,20 @@ public class QuantRealtimeMarketService {
      */
     public ResponseDTO<RealtimeMarketSnapshotVO> getSnapshot(Long securityId, String period, boolean forceRefresh) {
         if (!client.isConfigured()) {
-            throw new BusinessException("AKShare盘中行情未启用或服务地址未配置");
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.DISABLED, "AKShare本地服务", "SNAPSHOT", "AKShare盘中行情未启用或服务地址未配置"));
         }
         String safePeriod = StringUtils.defaultIfBlank(period, "1");
         if (!PERIODS.contains(safePeriod)) {
-            throw new BusinessException("分钟周期仅支持1、5、15、30或60分钟");
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.NO_COVERAGE, "AKShare本地服务", "SNAPSHOT", "分钟周期仅支持1、5、15、30或60分钟"));
         }
         QuantSecurityEntity security = requireSupportedSecurity(securityId);
         String cacheKey = security.getSymbol() + ":" + safePeriod;
         CacheEntry current = cache.get(cacheKey);
         if (!forceRefresh && current != null && current.expireAt.isAfter(LocalDateTime.now())) {
+            dataSourceHealthService.recordCacheStatus(AkshareMarketDataClient.SOURCE_CODE, "HIT");
             return ResponseDTO.ok(current.snapshot);
         }
+        dataSourceHealthService.recordCacheStatus(AkshareMarketDataClient.SOURCE_CODE, "MISS");
         try {
             JSONObject root = client.getSnapshot(
                     security.getSymbol(), security.getSecurityType(), safePeriod, forceRefresh);
@@ -86,6 +91,8 @@ public class QuantRealtimeMarketService {
             if (stale.getQuote() != null) {
                 stale.getQuote().setDelayedFlag(true);
             }
+            dataSourceHealthService.recordCacheStatus(AkshareMarketDataClient.SOURCE_CODE, "STALE");
+            dataSourceHealthService.recordFallback(AkshareMarketDataClient.SOURCE_CODE, "实时分时刷新失败，已复用Java服务端上一条成功缓存：" + exception.getClass().getSimpleName());
             if (!stale.getWarnings().contains("AKShare刷新失败，当前展示上一次成功缓存")) {
                 stale.getWarnings().add("AKShare刷新失败，当前展示上一次成功缓存");
             }
@@ -218,7 +225,7 @@ public class QuantRealtimeMarketService {
         }
         if (!"STOCK".equalsIgnoreCase(security.getSecurityType())
                 && !"ETF".equalsIgnoreCase(security.getSecurityType())) {
-            throw new BusinessException("AKShare盘中行情当前仅支持A股和ETF");
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.NO_COVERAGE, "AKShare本地服务", "SNAPSHOT", "AKShare盘中行情当前仅支持A股和ETF"));
         }
         return security;
     }

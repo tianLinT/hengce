@@ -7,6 +7,13 @@ const hasList = (data) => Array.isArray(data) && data.length > 0;
 const hasRealtime = (data) => (data?.minuteBars || []).length > 0 || data?.quote?.lastPrice != null;
 const hasAnalysis = (data) => ['hotSectors', 'relatedSectors', 'relatedSecurities', 'events']
   .some((key) => (data?.[key] || []).length > 0);
+const NON_RETRYABLE_DATA_SOURCE_ERROR_REG = /【数据源：(限流|熔断中|配置未启用|字段变更|无覆盖)】/;
+function apiErrorMessage(error) {
+  return error?.msg || error?.message || error?.data?.msg || error?.response?.data?.msg || '';
+}
+function shouldRetryInsight(error) {
+  return !NON_RETRYABLE_DATA_SOURCE_ERROR_REG.test(apiErrorMessage(error));
+}
 
 async function requestInsightWithRetry(request, hasContent) {
   let response;
@@ -17,7 +24,7 @@ async function requestInsightWithRetry(request, hasContent) {
       if (hasContent(response?.data) || attempt === 1) return response;
     } catch (error) {
       lastError = error;
-      if (attempt === 1) throw error;
+      if (!shouldRetryInsight(error) || attempt === 1) throw error;
     }
     await insightDelay(800);
   }
@@ -27,7 +34,9 @@ async function requestInsightWithRetry(request, hasContent) {
 
 export const quantApi = {
   querySecurities: (param) => postRequest('/quant/security/query', param),
+  getSecurityCoverage: () => getRequest('/quant/security/coverage'),
   syncSecurities: () => getRequest('/quant/security/sync'),
+  refreshSecurityMasterData: () => postRequest('/quant/security/masterData/refresh'),
   syncKlines: (param) => postRequest('/quant/security/syncKlines', param),
   startBatchKlineSync: () => getRequest('/quant/security/syncKlines/batch/start'),
   startFullBatchKlineSync: () => getRequest('/quant/security/syncKlines/batch/start/full'),
@@ -35,6 +44,8 @@ export const quantApi = {
   getBatchKlineSyncStatus: () => getRequest('/quant/security/syncKlines/batch/status'),
   getKlineSyncTasks: (limit = 20) => getRequest('/quant/security/syncKlines/tasks', { limit }),
   getKlineSyncTaskDetails: (taskId) => getRequest(`/quant/security/syncKlines/tasks/${taskId}/details`),
+  getSecuritySyncTasks: (limit = 20) => getRequest('/quant/security/sync/tasks', { limit }),
+  getSecuritySyncTaskDetails: (taskId) => getRequest(`/quant/security/sync/tasks/${taskId}/details`),
   checkKlineDataQuality: () => getRequest('/quant/security/quality/check'),
   getKlines: (param) => postRequest('/quant/security/klines', param),
   analyzeKlinePattern: (param) => postRequest('/quant/security/pattern/analyze', param),

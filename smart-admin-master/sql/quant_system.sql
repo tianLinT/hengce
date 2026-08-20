@@ -11,20 +11,78 @@ CREATE TABLE IF NOT EXISTS `t_quant_security` (
   `security_type` varchar(20) NOT NULL COMMENT 'STOCK/ETF/INDEX/FUND/OTHER',
   `market` varchar(10) NOT NULL COMMENT 'SH/SZ/BJ',
   `region` varchar(10) NOT NULL DEFAULT 'CN' COMMENT '地区',
+  `industry_code` varchar(64) DEFAULT NULL COMMENT '行业代码/板块代码',
+  `industry_name` varchar(100) DEFAULT NULL COMMENT '所属行业',
+  `concept_names` varchar(500) DEFAULT NULL COMMENT '相关概念，逗号分隔',
+  `style_tag` varchar(64) DEFAULT NULL COMMENT '风格标签：MAIN_BOARD/CHINEXT/STAR/BSE/ETF/CONVERTIBLE_BOND/OTHER',
+  `industry_source` varchar(64) DEFAULT NULL COMMENT '行业来源：ZHITU/AKSHARE/EASTMONEY/FINANCIAL/MANUAL/RULE',
+  `industry_update_time` datetime DEFAULT NULL COMMENT '行业/风格归属更新时间',
   `listing_date` date DEFAULT NULL COMMENT '上市日期',
   `listed_flag` tinyint(1) NOT NULL DEFAULT 1 COMMENT '是否上市',
   `deleted_flag` tinyint(1) NOT NULL DEFAULT 0 COMMENT '删除标识',
   `full_kline_synced_flag` tinyint(1) NOT NULL DEFAULT 0 COMMENT '是否完成完整前复权日K同步',
   `full_kline_sync_time` datetime DEFAULT NULL COMMENT '完整日K同步时间',
   `full_kline_sync_count` int NOT NULL DEFAULT 0 COMMENT '最近一次完整同步请求的日K根数',
+  `underlying_code` varchar(32) DEFAULT NULL COMMENT '可转债正股代码',
+  `underlying_name` varchar(100) DEFAULT NULL COMMENT '可转债正股简称',
+  `conversion_price` decimal(18,6) DEFAULT NULL COMMENT '可转债转股价',
+  `maturity_date` date DEFAULT NULL COMMENT '可转债到期日',
+  `redemption_status` varchar(100) DEFAULT NULL COMMENT '可转债强赎/赎回状态',
+  `master_data_status` varchar(32) DEFAULT 'PENDING' COMMENT '主数据覆盖状态：AVAILABLE/PARTIAL/NO_COVERAGE/PENDING',
+  `master_data_message` varchar(500) DEFAULT NULL COMMENT '主数据覆盖说明或异常原因',
+  `master_data_update_time` datetime DEFAULT NULL COMMENT '主数据最近同步时间',
   `t0_allowed_flag` tinyint(1) NOT NULL DEFAULT 0 COMMENT '是否允许当日回转，股票固定为0，ETF按品种配置',
   `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`security_id`),
   UNIQUE KEY `uk_quant_security_symbol` (`symbol`),
   KEY `idx_quant_security_code` (`code`),
-  KEY `idx_quant_security_type_market` (`security_type`, `market`)
+  KEY `idx_quant_security_type_market` (`security_type`, `market`),
+  KEY `idx_quant_security_industry` (`industry_name`, `security_type`, `listed_flag`, `deleted_flag`),
+  KEY `idx_quant_security_style` (`style_tag`, `security_type`, `listed_flag`, `deleted_flag`),
+  KEY `idx_quant_security_underlying` (`underlying_code`),
+  KEY `idx_quant_security_master_status` (`master_data_status`, `security_type`, `listed_flag`, `deleted_flag`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='量化标的信息';
+CREATE TABLE IF NOT EXISTS `t_quant_security_sync_task` (
+  `task_id` bigint NOT NULL AUTO_INCREMENT COMMENT '主数据同步任务ID',
+  `task_type` varchar(32) NOT NULL DEFAULT 'INCREMENTAL' COMMENT '任务类型：FULL/INCREMENTAL',
+  `task_status` varchar(32) NOT NULL DEFAULT 'RUNNING' COMMENT '任务状态：RUNNING/SUCCESS/PARTIAL_SUCCESS/FAILED',
+  `total_count` int NOT NULL DEFAULT 0 COMMENT '数据源返回总数',
+  `completed_count` int NOT NULL DEFAULT 0 COMMENT '已处理数量',
+  `inserted_count` int NOT NULL DEFAULT 0 COMMENT '新增标的数量',
+  `updated_count` int NOT NULL DEFAULT 0 COMMENT '更新标的数量',
+  `skipped_count` int NOT NULL DEFAULT 0 COMMENT '字段未变化跳过数量',
+  `failed_count` int NOT NULL DEFAULT 0 COMMENT '失败数量',
+  `source_summary` varchar(255) DEFAULT NULL COMMENT '数据源摘要',
+  `message` varchar(1000) DEFAULT NULL COMMENT '任务说明或失败摘要',
+  `start_time` datetime DEFAULT NULL COMMENT '开始时间',
+  `finish_time` datetime DEFAULT NULL COMMENT '结束时间',
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (`task_id`),
+  KEY `idx_quant_security_sync_task_status` (`task_status`, `start_time`),
+  KEY `idx_quant_security_sync_task_time` (`start_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='量化标的主数据同步任务';
+
+CREATE TABLE IF NOT EXISTS `t_quant_security_sync_detail` (
+  `detail_id` bigint NOT NULL AUTO_INCREMENT COMMENT '主数据同步明细ID',
+  `task_id` bigint NOT NULL COMMENT '同步任务ID',
+  `security_id` bigint DEFAULT NULL COMMENT '本地标的ID',
+  `symbol` varchar(32) DEFAULT NULL COMMENT '统一代码',
+  `security_name` varchar(100) DEFAULT NULL COMMENT '标的名称',
+  `security_type` varchar(32) DEFAULT NULL COMMENT '标的类型',
+  `market` varchar(16) DEFAULT NULL COMMENT '市场',
+  `sync_action` varchar(32) NOT NULL DEFAULT 'RUNNING' COMMENT 'INSERT/UPDATE/SKIP/FAILED',
+  `change_fields` varchar(500) DEFAULT NULL COMMENT '变更字段',
+  `error_message` varchar(1000) DEFAULT NULL COMMENT '失败或跳过说明',
+  `start_time` datetime DEFAULT NULL COMMENT '开始时间',
+  `finish_time` datetime DEFAULT NULL COMMENT '完成时间',
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  PRIMARY KEY (`detail_id`),
+  KEY `idx_quant_security_sync_detail_task` (`task_id`, `detail_id`),
+  KEY `idx_quant_security_sync_detail_symbol` (`symbol`),
+  KEY `idx_quant_security_sync_detail_action` (`sync_action`, `finish_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='量化标的主数据同步明细';
 
 CREATE TABLE IF NOT EXISTS `t_quant_daily_quote` (
   `daily_quote_id` bigint NOT NULL AUTO_INCREMENT COMMENT '日K ID',
@@ -162,9 +220,12 @@ WHERE m.menu_id BETWEEN 3000 AND 3019
   );
 
 -- 衡策量化帮助文档。使用固定高位ID，可重复执行并与右侧帮助栏按菜单关联。
-INSERT INTO `t_help_doc_catalog` (`help_doc_catalog_id`, `name`, `sort`, `parent_id`, `create_time`, `update_time`) VALUES
+INSERT INTO `t_help_doc_catalog` (`help_doc_catalog_id`, 
+ame`, `sort`, `parent_id`, `create_time`, `update_time`) VALUES
 (3000, '衡策量化操作手册', 1, 0, NOW(), NOW())
-ON DUPLICATE KEY UPDATE `name` = VALUES(`name`), `sort` = VALUES(`sort`), `update_time` = NOW();
+ON DUPLICATE KEY UPDATE 
+ame` = VALUES(
+ame`), `sort` = VALUES(`sort`), `update_time` = NOW();
 
 INSERT INTO `t_help_doc` (`help_doc_id`, `help_doc_catalog_id`, `title`, `content_text`, `content_html`, `attachment`, `sort`, `page_view_count`, `user_view_count`, `author`, `update_time`, `create_time`) VALUES
 (30000, 3000, '首次使用与数据准备',

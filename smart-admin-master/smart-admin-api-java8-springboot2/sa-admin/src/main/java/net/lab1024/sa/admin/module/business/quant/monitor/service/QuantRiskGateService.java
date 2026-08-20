@@ -7,10 +7,12 @@ import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantPaperAccount
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantPaperFillDao;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantPaperNavDao;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantPaperOrderDao;
+import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantPositionDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPaperAccountEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPaperFillEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPaperNavEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPaperOrderEntity;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPositionEntity;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDataQualityDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantKlineSyncTaskDao;
@@ -46,6 +48,8 @@ import java.util.stream.Collectors;
 @Service
 public class QuantRiskGateService {
 
+    private static final BigDecimal DEFAULT_MAX_INDUSTRY_POSITION_PCT = new BigDecimal("30");
+
     @Resource private QuantRiskGateEngine engine;
     @Resource private QuantMonitorPolicyDao policyDao;
     @Resource private QuantMonitorAuditDao auditDao;
@@ -60,6 +64,7 @@ public class QuantRiskGateService {
     @Resource private QuantPaperNavDao paperNavDao;
     @Resource private QuantPaperOrderDao paperOrderDao;
     @Resource private QuantPaperFillDao paperFillDao;
+    @Resource private QuantPositionDao quantPositionDao;
 
     public EvaluationSnapshot evaluateCurrent(String strategyScope, Long strategyRefId) {
         Long employeeId = AdminRequestUtil.getRequestUserId();
@@ -209,6 +214,7 @@ public class QuantRiskGateService {
             result.block("SINGLE_POSITION_LIMIT", "ACCOUNT", "CRITICAL", "买入后单只仓位约" + percent(singleAfter, totalEquity)
                     + "% ，超过单只上限" + maxSinglePct.stripTrailingZeros().toPlainString() + "%");
         }
+        applyIndustryPositionGate(request, result, plannedBuyAmount, totalEquity);
         BigDecimal maxDailyBuyPct = positive(policy.getMaxDailyBuyAmountPct(), new BigDecimal("20"));
         BigDecimal todayAfter = value(request.getTodayBuyAmount()).add(plannedBuyAmount);
         BigDecimal maxDailyBuyAmount = totalEquity.multiply(maxDailyBuyPct).divide(new BigDecimal("100"), 2, RoundingMode.HALF_UP);
@@ -226,6 +232,74 @@ public class QuantRiskGateService {
         return result;
     }
 
+    private void applyIndustryPositionGate(BuyRequest request, QuantRiskGateResult result,
+                                           BigDecimal plannedBuyAmount, BigDecimal totalEquity) {
+        if (request == null || result == null || totalEquity == null || totalEquity.signum() <= 0) return;
+        String industryName = trimToNull(request.getIndustryName());
+        if (industryName == null && request.getSecurityId() != null) {
+            QuantSecurityEntity security = securityDao.selectById(request.getSecurityId());
+            industryName = security == null ? null : trimToNull(security.getIndustryName());
+        }
+        if (industryName == null) {
+            result.getReasons().add(new QuantRiskGateResult.Reason("INDUSTRY_POSITION_UNAVAILABLE", "ACCOUNT",
+                    "INFO", "标的行业归属缺失，本次无法计算行业仓位集中度；建议先在标的中心补齐行业/风格"));
+            return;
+        }
+        BigDecimal currentIndustryAmount = request.getCurrentIndustryPositionAmount();
+        if (currentIndustryAmount == null) {
+            currentIndustryAmount = resolveCurrentIndustryPositionAmount(request.getEmployeeId(), industryName,
+                    request.getSecurityId(), request.getCurrentSecurityPositionAmount());
+        }
+        BigDecimal maxIndustryPct = positive(request.getMaxIndustryPositionPct(), DEFAULT_MAX_INDUSTRY_POSITION_PCT);
+        BigDecimal industryAfter = value(currentIndustryAmount).add(value(plannedBuyAmount));
+        BigDecimal maxIndustryAmount = totalEquity.multiply(maxIndustryPct).divide(new BigDecimal("100"), 2, RoundingMode.HALF_UP);
+        if (industryAfter.compareTo(maxIndustryAmount) > 0) {
+            result.block("INDUSTRY_POSITION_LIMIT", "ACCOUNT", "WARNING", "买入后“" + industryName + "”行业仓位约"
+                    + percent(industryAfter, totalEquity) + "% ，超过行业仓位上限"
+                    + maxIndustryPct.stripTrailingZeros().toPlainString() + "%");
+        }
+    }
+
+    private BigDecimal resolveCurrentIndustryPositionAmount(Long employeeId, String industryName,
+                                                            Long currentSecurityId, BigDecimal currentSecurityAmount) {
+        if (employeeId == null || industryName == null) return BigDecimal.ZERO;
+        List<QuantPositionEntity> positions = quantPositionDao.selectList(new LambdaQueryWrapper<QuantPositionEntity>()
+                .eq(QuantPositionEntity::getEmployeeId, employeeId)
+                .eq(QuantPositionEntity::getDeletedFlag, false));
+        if (positions.isEmpty()) return BigDecimal.ZERO;
+        BigDecimal result = BigDecimal.ZERO;
+        for (QuantPositionEntity position : positions) {
+            if (position == null || position.getSecurityId() == null) continue;
+            QuantSecurityEntity security = securityDao.selectById(position.getSecurityId());
+            if (security == null || !industryName.equals(trimToNull(security.getIndustryName()))) continue;
+            if (currentSecurityId != null && currentSecurityId.equals(position.getSecurityId())
+                    && currentSecurityAmount != null) {
+                result = result.add(value(currentSecurityAmount));
+                continue;
+            }
+            BigDecimal latestClose = latestClose(position.getSecurityId());
+            BigDecimal quantity = value(position.getQuantity());
+            BigDecimal amount = latestClose != null && latestClose.signum() > 0 && quantity.signum() > 0
+                    ? latestClose.multiply(quantity) : resolvePositionAmount(position);
+            result = result.add(value(amount));
+        }
+        return result.setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal latestClose(Long securityId) {
+        QuantDailyQuoteEntity quote = dailyQuoteDao.selectOne(new LambdaQueryWrapper<QuantDailyQuoteEntity>()
+                .eq(QuantDailyQuoteEntity::getSecurityId, securityId)
+                .eq(QuantDailyQuoteEntity::getAdjustType, "forward")
+                .orderByDesc(QuantDailyQuoteEntity::getTradeDate)
+                .last("LIMIT 1"));
+        return quote == null ? null : quote.getClosePrice();
+    }
+
+    private BigDecimal resolvePositionAmount(QuantPositionEntity position) {
+        if (position == null) return BigDecimal.ZERO;
+        if (position.getPositionAmount() != null && position.getPositionAmount().signum() > 0) return position.getPositionAmount();
+        return value(position.getQuantity()).multiply(value(position.getCostPrice()));
+    }
     private BigDecimal positive(BigDecimal value, BigDecimal fallback) {
         return value == null || value.signum() <= 0 ? fallback : value;
     }
@@ -412,19 +486,29 @@ public class QuantRiskGateService {
         return value == null ? BigDecimal.ZERO : value;
     }
 
+    private String trimToNull(String value) {
+        if (value == null) return null;
+        String text = value.trim();
+        return text.isEmpty() ? null : text;
+    }
+
     @Data
     public static class BuyRequest {
         private Long employeeId;
+        private Long securityId;
         private String strategyScope;
         private Long strategyRefId;
         private BigDecimal plannedBuyAmount = BigDecimal.ZERO;
         private BigDecimal plannedRiskAmount = BigDecimal.ZERO;
         private BigDecimal currentTotalPositionAmount = BigDecimal.ZERO;
         private BigDecimal currentSecurityPositionAmount = BigDecimal.ZERO;
+        private BigDecimal currentIndustryPositionAmount;
         private BigDecimal totalEquity;
         private BigDecimal availableCash;
         private BigDecimal maxTotalPositionPct;
         private BigDecimal maxSinglePositionPct;
+        private BigDecimal maxIndustryPositionPct;
+        private String industryName;
         private BigDecimal riskBudgetPct;
         private BigDecimal todayBuyAmount = BigDecimal.ZERO;
         private boolean syncAlerts = true;

@@ -1,23 +1,72 @@
 import { decryptData } from './crypto';
-import { clearSession, token } from './session';
+import { clearSession, saveLoginRedirect, token } from './session';
+import { LOGIN_URL, relaunch } from './navigation';
 
 const API_BASE_URL = String(import.meta.env.VITE_API_BASE_URL || 'https://hengce.cloud/api').replace(/\/$/, '');
 const LOGIN_EXPIRED_CODES = [30007, 30008, 30012];
 let loginRedirecting = false;
+const API_ERROR_TOAST_STATE = new Map();
+const TICKFLOW_RATE_LIMIT_REG = /TickFlow.*(免费额度|调用上限|每分钟|限流)/i;
+const DATA_SOURCE_ERROR_REG = /^【数据源：([^】]+)】(.+)$/;
+const DATA_SOURCE_ERROR_TEXT = {
+  限流: '数据源限流，稍后刷新',
+  超时: '数据源超时，稍后重试',
+  空数据: '数据源空数据，可能暂无覆盖',
+  字段变更: '上游字段变化，请检查服务',
+  无覆盖: '当前标的/周期暂未覆盖',
+  服务不可用: '数据源服务不可用',
+  配置未启用: '数据源配置未启用',
+  熔断中: '数据源熔断中，等待恢复',
+  未知异常: '数据源异常',
+};
+const DATA_SOURCE_COOLDOWN = {
+  限流: 60_000,
+  字段变更: 60_000,
+  配置未启用: 60_000,
+  熔断中: 30_000,
+  无覆盖: 30_000,
+  超时: 10_000,
+  空数据: 10_000,
+  服务不可用: 10_000,
+};
+
+function parseDataSourceError(rawMessage) {
+  const match = String(rawMessage || '').match(DATA_SOURCE_ERROR_REG);
+  return match ? { category: match[1], detail: match[2] } : null;
+}
 
 function fail(message) {
-  uni.showToast({ title: message || '请求失败', icon: 'none', duration: 2500 });
+  const text = message || '请求失败';
+  const now = Date.now();
+  const dataSourceError = parseDataSourceError(text);
+  const isTickFlowRateLimit = TICKFLOW_RATE_LIMIT_REG.test(text);
+  const isRateLimit = dataSourceError?.category === '限流' || isTickFlowRateLimit;
+  const key = dataSourceError ? `data-source:${dataSourceError.category}:${dataSourceError.detail.slice(0, 80)}`
+    : (isRateLimit ? 'tickflow-rate-limit' : `api-error:${text}`);
+  const cooldown = dataSourceError ? (DATA_SOURCE_COOLDOWN[dataSourceError.category] || 10_000)
+    : (isRateLimit ? 60_000 : 3_000);
+  const lastTime = API_ERROR_TOAST_STATE.get(key) || 0;
+  if (now - lastTime < cooldown) return;
+  API_ERROR_TOAST_STATE.set(key, now);
+  uni.showToast({
+    title: dataSourceError ? (DATA_SOURCE_ERROR_TEXT[dataSourceError.category] || DATA_SOURCE_ERROR_TEXT.未知异常)
+      : (isRateLimit ? 'TickFlow限流，60秒内不再重复提示' : text),
+    icon: 'none',
+    duration: isRateLimit || dataSourceError ? 3500 : 2500,
+  });
+}
+function markApiHandled(error) {
+  if (error && typeof error === 'object') error.__apiHandled = true;
+  return error;
 }
 
 function redirectToLogin() {
   if (loginRedirecting) return;
   loginRedirecting = true;
+  saveLoginRedirect();
   clearSession();
-  uni.reLaunch({
-    url: '/pages/login/index',
-    complete() {
-      setTimeout(() => { loginRedirecting = false; }, 500);
-    },
+  relaunch(LOGIN_URL).finally(() => {
+    setTimeout(() => { loginRedirecting = false; }, 500);
   });
 }
 
@@ -35,12 +84,12 @@ export function request(method, url, data) {
       success(response) {
         if (response.statusCode === 401) {
           redirectToLogin();
-          reject(response);
+          reject(markApiHandled(response));
           return;
         }
         if (response.statusCode < 200 || response.statusCode >= 300) {
           fail(`网络请求失败（${response.statusCode}）`);
-          reject(response);
+          reject(markApiHandled(response));
           return;
         }
         const result = response.data || {};
@@ -48,17 +97,17 @@ export function request(method, url, data) {
           if (result.dataType === 10 && result.data) result.data = JSON.parse(decryptData(result.data));
         } catch (error) {
           fail('响应数据解析失败');
-          reject(error);
+          reject(markApiHandled(error));
           return;
         }
         if (result.code && result.code !== 1) {
           if (LOGIN_EXPIRED_CODES.includes(result.code)) {
             redirectToLogin();
-            reject(result);
+            reject(markApiHandled(result));
             return;
           }
           fail(result.msg || '请求失败');
-          reject(result);
+          reject(markApiHandled(result));
           return;
         }
         resolve(result);
@@ -67,7 +116,7 @@ export function request(method, url, data) {
         console.error('[API request failed]', API_BASE_URL + url, error?.errMsg || error);
         const message = error?.errMsg || '';
         fail(message.includes('timeout') ? '请求超时，请稍后重试' : message.includes('domain list') ? '当前接口未通过微信域名校验' : '网络连接失败');
-        reject(error);
+        reject(markApiHandled(error));
       },
     });
   });
@@ -84,7 +133,7 @@ export function download(url, filename) {
       success(response) {
         if (response.statusCode !== 200) {
           fail('文件下载失败');
-          reject(response);
+          reject(markApiHandled(response));
           return;
         }
         uni.saveFile({
@@ -96,7 +145,7 @@ export function download(url, filename) {
           fail: reject,
         });
       },
-      fail(error) { fail('文件下载失败'); reject(error); },
+      fail(error) { fail('文件下载失败'); reject(markApiHandled(error)); },
     });
   });
 }

@@ -12,6 +12,7 @@
         <span>前置趋势 {{ preTrendMeta }}</span>
         <span>环境 {{ marketRegimeMeta }}</span>
         <span>大周期 {{ higherPeriodMeta }}</span>
+        <span>因子 {{ factorAlignmentMeta }}</span>
         <span v-if="marketRiskMeta">{{ marketRiskMeta }}</span>
         <span>参数 {{ analysis?.configVersion || '--' }}</span>
       </div>
@@ -37,6 +38,7 @@
       </div>
       <div><span>理论目标</span><strong>{{ targetRange }}</strong></div>
       <div><span>盈亏比</span><strong>{{ analysis?.riskRewardRatio == null ? '--' : `${Number(analysis.riskRewardRatio).toFixed(2)}:1` }}</strong></div>
+      <div><span>因子评分</span><strong>{{ factorScoreMeta }}</strong></div>
     </div>
 
     <div class="scenario-switches">
@@ -149,6 +151,27 @@
     const score = adjustment === 0 ? '' : ' ' + (adjustment > 0 ? '+' : '') + adjustment + '分';
     return (period ? period + ' ' : '') + status + score;
   });
+
+  const factorAlignmentMeta = computed(() => {
+    const label = {
+      FACTOR_ALIGNED: '同向确认',
+      FACTOR_CONFLICT: '方向冲突',
+      FACTOR_WEAK_SUPPORT: '支撑不足',
+      FACTOR_NEUTRAL: '中性',
+      INSUFFICIENT: '数据不足',
+      ERROR: '联动失败',
+      NOT_APPLICABLE: '不适用',
+    }[props.analysis?.factorAlignmentStatus] || '--';
+    const adjustment = Number(props.analysis?.factorAlignmentAdjustment || 0);
+    return adjustment === 0 ? label : `${label}（${adjustment > 0 ? '+' : ''}${adjustment}分）`;
+  });
+
+  const factorScoreMeta = computed(() => {
+    const score = props.analysis?.factorScore == null ? '--' : `${props.analysis.factorScore}分`;
+    const action = props.analysis?.factorActionLabel || props.analysis?.factorAction || '--';
+    return `${score} · ${action}`;
+  });
+
   const marketRiskMeta = computed(() => {
     const labels = [];
     if (props.analysis?.highVolatilityFlag) labels.push('高波动');

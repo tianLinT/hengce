@@ -30,7 +30,7 @@
       </view>
     </PageCard>
 
-    <PageCard title="决策阈值" note="买入分 > 持有分 > 卖出分">
+    <PageCard title="研判阈值" note="关注分 > 观察分 > 退出观察分">
       <view class="thresholds">
         <view v-for="item in thresholds" :key="item.key">
           <text class="form-label">{{ item.name }}</text>
@@ -76,10 +76,10 @@ const factors = [
   { key: 'fundamentalWeight', name: '基本面' },
 ];
 const thresholds = [
-  { key: 'buyScore', name: '买入分' },
+  { key: 'buyScore', name: '关注分' },
   { key: 'holdScore', name: '持有分' },
-  { key: 'sellScore', name: '卖出分' },
-  { key: 'reducePositionPct', name: '减仓比例（%）' },
+  { key: 'sellScore', name: '退出观察分' },
+  { key: 'reducePositionPct', name: '降风险比例（%）' },
 ];
 
 async function load() {

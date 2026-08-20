@@ -29,6 +29,8 @@ public class QuantMonitorOverviewVO {
     private List<QuantMonitorReportEntity> reports = new ArrayList<>();
     private List<QuantMonitorAuditEntity> audits = new ArrayList<>();
     private List<QuantDataSourceHealthVO> dataSources = new ArrayList<>();
+    private OpsHealth opsHealth = new OpsHealth();
+    private SyncDashboard syncDashboard = new SyncDashboard();
 
     @Data
     public static class DataHealth {
@@ -74,5 +76,87 @@ public class QuantMonitorOverviewVO {
         private BigDecimal profitLossRatio;
         private BigDecimal returnPct = BigDecimal.ZERO;
         private BigDecimal maxDrawdownPct = BigDecimal.ZERO;
+    }
+    @Data
+    public static class OpsHealth {
+        private LocalDateTime checkedTime;
+        private String overallStatus = "UNKNOWN";
+        private List<ServiceHealth> services = new ArrayList<>();
+        private RuntimeHealth runtime = new RuntimeHealth();
+        private SyncSummary latestSync = new SyncSummary();
+        private List<String> suggestions = new ArrayList<>();
+    }
+
+    @Data
+    public static class ServiceHealth {
+        private String serviceCode;
+        private String serviceName;
+        private String status = "UNKNOWN";
+        private Long latencyMillis;
+        private LocalDateTime lastCheckTime;
+        private String message;
+    }
+
+    @Data
+    public static class RuntimeHealth {
+        private Integer availableProcessors;
+        private Long maxMemoryMb;
+        private Long totalMemoryMb;
+        private Long freeMemoryMb;
+        private Long usedMemoryMb;
+        private BigDecimal usedMemoryPct = BigDecimal.ZERO;
+    }
+
+    @Data
+    public static class SyncSummary {
+        private Long syncRecordId;
+        private String syncType;
+        private String syncStatus;
+        private Integer requestCount = 0;
+        private Integer successCount = 0;
+        private Integer failCount = 0;
+        private String message;
+        private LocalDateTime startTime;
+        private LocalDateTime finishTime;
+        private Long durationMillis;
+    }
+
+    @Data
+    public static class SyncDashboard {
+        private Integer totalCount = 0;
+        private Integer runningCount = 0;
+        private Integer successCount = 0;
+        private Integer failedCount = 0;
+        private Integer partialCount = 0;
+        private Integer totalRequestCount = 0;
+        private Integer totalSuccessCount = 0;
+        private Integer totalFailCount = 0;
+        private Long avgDurationMillis;
+        private Long maxDurationMillis;
+        private LocalDateTime latestStartTime;
+        private LocalDateTime latestFinishTime;
+        private String latestStatus;
+        private String latestMessage;
+        private List<SyncTaskItem> recentTasks = new ArrayList<>();
+        private List<SyncTaskItem> failedTasks = new ArrayList<>();
+    }
+
+    @Data
+    public static class SyncTaskItem {
+        private Long id;
+        private String sourceTable;
+        private String taskType;
+        private String status;
+        private Integer requestCount = 0;
+        private Integer totalCount = 0;
+        private Integer completedCount = 0;
+        private Integer successCount = 0;
+        private Integer failCount = 0;
+        private Integer skippedCount = 0;
+        private String currentSecurity;
+        private String message;
+        private LocalDateTime startTime;
+        private LocalDateTime finishTime;
+        private Long durationMillis;
     }
 }

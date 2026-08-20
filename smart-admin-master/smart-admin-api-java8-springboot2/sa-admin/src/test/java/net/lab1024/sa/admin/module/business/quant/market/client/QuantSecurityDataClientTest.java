@@ -2,6 +2,7 @@ package net.lab1024.sa.admin.module.business.quant.market.client;
 
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDataResultDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceHealthService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -22,6 +23,8 @@ class QuantSecurityDataClientTest {
     private AkshareSecurityDataClient akshareClient;
     @Mock
     private TickFlowClient tickFlowClient;
+    @Mock
+    private QuantDataSourceHealthService dataSourceHealthService;
     @InjectMocks
     private QuantSecurityDataClient securityDataClient;
 

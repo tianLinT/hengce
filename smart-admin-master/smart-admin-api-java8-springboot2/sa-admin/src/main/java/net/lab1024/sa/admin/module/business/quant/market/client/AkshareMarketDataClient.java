@@ -6,6 +6,7 @@ import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.market.config.AkshareMarketDataConfig;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantDataSourceHealthVO;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceHealthService;
+import net.lab1024.sa.admin.module.business.quant.market.exception.QuantDataSourceErrorClassifier;
 import net.lab1024.sa.base.common.exception.BusinessException;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.http.HttpEntity;
@@ -51,6 +52,7 @@ public class AkshareMarketDataClient {
     public JSONObject getSnapshot(String symbol, String securityType, String period, boolean forceRefresh) {
         ensureConfigured();
         String baseUrl = normalizedBaseUrl();
+        dataSourceHealthService.assertRequestAllowed(SOURCE_CODE, SOURCE_NAME, baseUrl, "SNAPSHOT");
         String url = UriComponentsBuilder.fromHttpUrl(baseUrl)
                 .path("/api/market/snapshot/")
                 .path(symbol)
@@ -70,23 +72,24 @@ public class AkshareMarketDataClient {
                 throw new BusinessException("AKShare行情服务返回空数据");
             }
             recordSuccess(baseUrl, "SNAPSHOT", start, "单标的盘中行情请求成功");
+            recordCacheAndFallback(root);
             return root;
         } catch (HttpStatusCodeException exception) {
             log.warn("AKShare行情服务返回HTTP状态：{}", exception.getRawStatusCode());
             String detail = parseDetail(exception.getResponseBodyAsString());
             recordFailure(baseUrl, "SNAPSHOT", start, StringUtils.defaultIfBlank(detail, exception.getMessage()));
-            throw new BusinessException(StringUtils.defaultIfBlank(detail, "AKShare行情服务请求失败"));
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(SOURCE_NAME, "SNAPSHOT", StringUtils.defaultIfBlank(detail, "AKShare行情服务请求失败")));
         } catch (RestClientException exception) {
             log.warn("无法连接AKShare行情服务：{}", exception.getClass().getSimpleName());
             recordFailure(baseUrl, "SNAPSHOT", start, exception.getClass().getSimpleName());
-            throw new BusinessException("无法连接本地AKShare服务，请确认start.bat已经启动");
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.UNAVAILABLE, SOURCE_NAME, "SNAPSHOT", "无法连接本地AKShare服务，请确认start.bat已经启动"));
         } catch (BusinessException exception) {
             recordFailure(baseUrl, "SNAPSHOT", start, exception.getMessage());
-            throw exception;
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(SOURCE_NAME, "SNAPSHOT", exception.getMessage()));
         } catch (RuntimeException exception) {
             log.warn("AKShare行情服务响应解析失败", exception);
             recordFailure(baseUrl, "SNAPSHOT", start, exception.getClass().getSimpleName());
-            throw new BusinessException("AKShare行情返回格式无法识别");
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.SCHEMA_CHANGED, SOURCE_NAME, "SNAPSHOT", "AKShare行情返回格式无法识别"));
         }
     }
 
@@ -103,6 +106,9 @@ public class AkshareMarketDataClient {
                 .isAfter(LocalDateTime.now())) {
             return current;
         }
+        if (!force) {
+            dataSourceHealthService.assertRequestAllowed(SOURCE_CODE, SOURCE_NAME, baseUrl, "HEALTH");
+        }
         String url = UriComponentsBuilder.fromHttpUrl(baseUrl).path("/health").build().encode().toUriString();
         long start = System.currentTimeMillis();
         try {
@@ -112,6 +118,7 @@ public class AkshareMarketDataClient {
             String version = root == null ? "" : root.getString("akshareVersion");
             recordSuccess(baseUrl, "HEALTH", start,
                     StringUtils.isBlank(version) ? "健康检查通过" : "健康检查通过，AKShare " + version);
+            recordCacheAndFallback(root);
         } catch (HttpStatusCodeException exception) {
             String detail = parseDetail(exception.getResponseBodyAsString());
             recordFailure(baseUrl, "HEALTH", start,
@@ -128,10 +135,10 @@ public class AkshareMarketDataClient {
 
     private void ensureConfigured() {
         if (!config.isEnabled()) {
-            throw new BusinessException("AKShare盘中行情数据源未启用");
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.DISABLED, SOURCE_NAME, "CONFIG", "AKShare盘中行情数据源未启用"));
         }
         if (StringUtils.isBlank(config.getBaseUrl())) {
-            throw new BusinessException("请在后端YAML中配置akshare-market.base-url");
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.DISABLED, SOURCE_NAME, "CONFIG", "请在后端YAML中配置akshare-market.base-url"));
         }
     }
 
@@ -156,6 +163,20 @@ public class AkshareMarketDataClient {
                 operation, System.currentTimeMillis() - start, error);
     }
 
+
+    private void recordCacheAndFallback(JSONObject root) {
+        if (root == null) {
+            return;
+        }
+        dataSourceHealthService.recordCacheStatus(SOURCE_CODE, root.getString("cacheStatus"));
+        if (Boolean.TRUE.equals(root.getBoolean("stale"))) {
+            dataSourceHealthService.recordCacheStatus(SOURCE_CODE, "STALE");
+        }
+        String warnings = String.valueOf(root.get("warnings"));
+        if (warnings.contains("自动切换") || warnings.toLowerCase().contains("fallback")) {
+            dataSourceHealthService.recordFallback(SOURCE_CODE, "AKShare内部公开源发生降级：" + StringUtils.abbreviate(warnings, 220));
+        }
+    }
     private String parseDetail(String body) {
         try {
             JSONObject root = JSON.parseObject(body);

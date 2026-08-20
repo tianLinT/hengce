@@ -323,6 +323,7 @@ public class QuantPaperTradingService {
         if (riskGateService == null || account == null) return null;
         QuantRiskGateService.BuyRequest request = new QuantRiskGateService.BuyRequest();
         request.setEmployeeId(account.getEmployeeId());
+        request.setSecurityId(securityId);
         request.setStrategyScope("FACTOR_VERSION");
         request.setStrategyRefId(account.getStrategyVersionId());
         request.setPlannedBuyAmount(plannedBuyAmount);

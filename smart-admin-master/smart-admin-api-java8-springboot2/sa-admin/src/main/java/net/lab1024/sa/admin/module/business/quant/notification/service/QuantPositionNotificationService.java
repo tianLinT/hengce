@@ -16,6 +16,10 @@ import net.lab1024.sa.admin.module.business.quant.notification.domain.entity.Qua
 import net.lab1024.sa.admin.module.business.quant.notification.domain.entity.QuantPushPlusRecipientBindingEntity;
 import net.lab1024.sa.admin.module.business.quant.notification.domain.vo.PushPlusNotificationStatusVO;
 import net.lab1024.sa.admin.module.business.quant.notification.domain.vo.QuantNotificationScanSummaryVO;
+import net.lab1024.sa.admin.module.business.quant.watchlist.dao.QuantWatchlistGroupDao;
+import net.lab1024.sa.admin.module.business.quant.watchlist.dao.QuantWatchlistItemDao;
+import net.lab1024.sa.admin.module.business.quant.watchlist.domain.entity.QuantWatchlistGroupEntity;
+import net.lab1024.sa.admin.module.business.quant.watchlist.domain.entity.QuantWatchlistItemEntity;
 import net.lab1024.sa.base.common.exception.BusinessException;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.dao.DuplicateKeyException;
@@ -29,8 +33,12 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /** 扫描指定用户的现有持仓，并按状态变化推送人工操作参考。 */
 @Slf4j
@@ -42,14 +50,18 @@ public class QuantPositionNotificationService {
     private static final String STATUS_SENT = "SENT";
     private static final String STATUS_FAILED = "FAILED";
     private static final String STATUS_EXPIRED = "EXPIRED";
+    private static final int MAX_WATCHLIST_SCAN_PER_USER = 30;
 
     @Resource private PushPlusNotificationConfig config;
     @Resource private PushPlusClient pushPlusClient;
     @Resource private QuantPushNotificationDao notificationDao;
     @Resource private QuantPushPlusRecipientBindingService bindingService;
     @Resource private QuantPushNotificationSilenceService silenceService;
+    @Resource private QuantPushNotificationPreferenceService preferenceService;
     @Resource private QuantPositionDao quantPositionDao;
     @Resource private QuantTradeCalendarDao tradeCalendarDao;
+    @Resource private QuantWatchlistGroupDao watchlistGroupDao;
+    @Resource private QuantWatchlistItemDao watchlistItemDao;
     @Resource private QuantIntradayDecisionService intradayDecisionService;
 
     public QuantNotificationScanSummaryVO scanConfiguredUsers() {
@@ -86,13 +98,22 @@ public class QuantPositionNotificationService {
                     .gt(QuantPositionEntity::getQuantity, BigDecimal.ZERO)
                     .orderByAsc(QuantPositionEntity::getPositionId));
             summary.setPositionCount(summary.getPositionCount() + positions.size());
+            Set<Long> heldSecurityIds = new HashSet<>();
             for (QuantPositionEntity position : positions) {
+                if (position.getSecurityId() != null) heldSecurityIds.add(position.getSecurityId());
                 scanPosition(binding, position, summary, now);
             }
+            List<Long> watchlistSecurityIds = watchlistSecurityIds(employeeId, heldSecurityIds);
+            summary.setWatchlistCount(summary.getWatchlistCount() + watchlistSecurityIds.size());
+            for (Long securityId : watchlistSecurityIds) {
+                scanWatchlistSecurity(binding, securityId, summary, now);
+            }
         }
-        summary.setMessage("扫描完成：持仓" + summary.getPositionCount() + "只，可提醒" + summary.getActionableCount()
+        summary.setMessage("扫描完成：持仓" + summary.getPositionCount() + "只，自选观察" + summary.getWatchlistCount()
+                + "只，可提醒" + summary.getActionableCount() + "只，其中自选" + summary.getWatchlistActionableCount()
                 + "只，发送" + summary.getSentCount() + "条，去重" + summary.getDeduplicatedCount()
                 + "条，今日静默" + summary.getSilencedCount()
+                + "条，类型暂停" + summary.getPreferenceSkippedCount()
                 + "条，失败" + summary.getFailedCount() + "条");
         return summary;
     }
@@ -109,6 +130,10 @@ public class QuantPositionNotificationService {
                     .analyzeForEmployee(employeeId, position.getSecurityId(), false).getData();
             QuantPositionNotificationPolicy.Event event = QuantPositionNotificationPolicy.classify(decision);
             if (event == null) return;
+            if (!preferenceService.isEnabled(employeeId, event.getType())) {
+                summary.setPreferenceSkippedCount(summary.getPreferenceSkippedCount() + 1);
+                return;
+            }
             summary.setActionableCount(summary.getActionableCount() + 1);
             String dedupKey = dedupKey(employeeId, position.getPositionId(), event.getType(), now);
             if (shouldSuppress(employeeId, position, event, dedupKey, now)) {
@@ -135,6 +160,76 @@ public class QuantPositionNotificationService {
         }
     }
 
+
+    private void scanWatchlistSecurity(QuantPushPlusRecipientBindingEntity binding, Long securityId,
+            QuantNotificationScanSummaryVO summary, LocalDateTime now) {
+        Long employeeId = binding.getEmployeeId();
+        try {
+            if (silenceService.isSilenced(employeeId, securityId, now.toLocalDate())) {
+                summary.setSilencedCount(summary.getSilencedCount() + 1);
+                return;
+            }
+            QuantIntradayDecisionVO decision = intradayDecisionService
+                    .analyzeForEmployee(employeeId, securityId, false).getData();
+            QuantPositionNotificationPolicy.Event event = QuantPositionNotificationPolicy.classifyWatchlist(decision);
+            if (event == null) return;
+            if (!preferenceService.isEnabled(employeeId, event.getType())) {
+                summary.setPreferenceSkippedCount(summary.getPreferenceSkippedCount() + 1);
+                return;
+            }
+            summary.setActionableCount(summary.getActionableCount() + 1);
+            summary.setWatchlistActionableCount(summary.getWatchlistActionableCount() + 1);
+            String dedupKey = watchlistDedupKey(employeeId, securityId, event.getType(), now);
+            if (shouldSuppressWatchlist(employeeId, securityId, event, dedupKey, now)) {
+                summary.setDeduplicatedCount(summary.getDeduplicatedCount() + 1);
+                return;
+            }
+            if (reachedDailyLimit(employeeId, securityId, now.toLocalDate())) {
+                summary.setDeduplicatedCount(summary.getDeduplicatedCount() + 1);
+                return;
+            }
+            QuantPushNotificationEntity record = buildWatchlistRecord(binding, decision, event, dedupKey, now);
+            try {
+                notificationDao.insert(record);
+            } catch (DuplicateKeyException duplicate) {
+                summary.setDeduplicatedCount(summary.getDeduplicatedCount() + 1);
+                return;
+            }
+            if (sendRecord(record, now)) summary.setSentCount(summary.getSentCount() + 1);
+            else summary.setFailedCount(summary.getFailedCount() + 1);
+        } catch (RuntimeException exception) {
+            summary.setFailedCount(summary.getFailedCount() + 1);
+            log.warn("自选提醒扫描失败，employeeId={}，securityId={}：{}",
+                    employeeId, securityId, exception.getMessage());
+        }
+    }
+
+    private List<Long> watchlistSecurityIds(Long employeeId, Set<Long> excludedSecurityIds) {
+        List<QuantWatchlistGroupEntity> groups = watchlistGroupDao.selectList(new LambdaQueryWrapper<QuantWatchlistGroupEntity>()
+                .eq(QuantWatchlistGroupEntity::getEmployeeId, employeeId)
+                .eq(QuantWatchlistGroupEntity::getDeletedFlag, false)
+                .orderByAsc(QuantWatchlistGroupEntity::getSort)
+                .orderByAsc(QuantWatchlistGroupEntity::getGroupId));
+        if (groups == null || groups.isEmpty()) return Collections.emptyList();
+        List<Long> groupIds = new ArrayList<>();
+        for (QuantWatchlistGroupEntity group : groups) if (group.getGroupId() != null) groupIds.add(group.getGroupId());
+        if (groupIds.isEmpty()) return Collections.emptyList();
+        List<QuantWatchlistItemEntity> items = watchlistItemDao.selectList(new LambdaQueryWrapper<QuantWatchlistItemEntity>()
+                .in(QuantWatchlistItemEntity::getGroupId, groupIds)
+                .orderByAsc(QuantWatchlistItemEntity::getSort)
+                .orderByAsc(QuantWatchlistItemEntity::getItemId));
+        if (items == null || items.isEmpty()) return Collections.emptyList();
+        Set<Long> result = new LinkedHashSet<>();
+        Set<Long> excluded = excludedSecurityIds == null ? Collections.emptySet() : excludedSecurityIds;
+        for (QuantWatchlistItemEntity item : items) {
+            Long securityId = item.getSecurityId();
+            if (securityId == null || excluded.contains(securityId)) continue;
+            result.add(securityId);
+            if (result.size() >= MAX_WATCHLIST_SCAN_PER_USER) break;
+        }
+        return new ArrayList<>(result);
+    }
+
     private boolean shouldSuppress(Long employeeId, QuantPositionEntity position,
             QuantPositionNotificationPolicy.Event event, String dedupKey, LocalDateTime now) {
         Long sameWindow = notificationDao.selectCount(new LambdaQueryWrapper<QuantPushNotificationEntity>()
@@ -143,6 +238,27 @@ public class QuantPositionNotificationService {
         QuantPushNotificationEntity latest = notificationDao.selectOne(new LambdaQueryWrapper<QuantPushNotificationEntity>()
                 .eq(QuantPushNotificationEntity::getEmployeeId, employeeId)
                 .eq(QuantPushNotificationEntity::getPositionId, position.getPositionId())
+                .eq(QuantPushNotificationEntity::getSignalAction, event.getType())
+                .ge(QuantPushNotificationEntity::getCreateTime, now.toLocalDate().atStartOfDay())
+                .lt(QuantPushNotificationEntity::getCreateTime, now.toLocalDate().plusDays(1).atStartOfDay())
+                .in(QuantPushNotificationEntity::getStatus, STATUS_PENDING, STATUS_SENT, STATUS_FAILED)
+                .orderByDesc(QuantPushNotificationEntity::getNotificationId).last("LIMIT 1"));
+        if (latest == null) return false;
+        return QuantPositionNotificationPolicy.suppressDailyRepeat(
+                latest.getSignalAction(), latest.getStatus(), latest.getSeverity(),
+                event.getType(), event.getSeverity());
+    }
+
+
+    private boolean shouldSuppressWatchlist(Long employeeId, Long securityId,
+            QuantPositionNotificationPolicy.Event event, String dedupKey, LocalDateTime now) {
+        Long sameWindow = notificationDao.selectCount(new LambdaQueryWrapper<QuantPushNotificationEntity>()
+                .eq(QuantPushNotificationEntity::getDedupKey, dedupKey));
+        if (sameWindow != null && sameWindow > 0) return true;
+        QuantPushNotificationEntity latest = notificationDao.selectOne(new LambdaQueryWrapper<QuantPushNotificationEntity>()
+                .eq(QuantPushNotificationEntity::getEmployeeId, employeeId)
+                .eq(QuantPushNotificationEntity::getSecurityId, securityId)
+                .isNull(QuantPushNotificationEntity::getPositionId)
                 .eq(QuantPushNotificationEntity::getSignalAction, event.getType())
                 .ge(QuantPushNotificationEntity::getCreateTime, now.toLocalDate().atStartOfDay())
                 .lt(QuantPushNotificationEntity::getCreateTime, now.toLocalDate().plusDays(1).atStartOfDay())
@@ -188,7 +304,32 @@ public class QuantPositionNotificationService {
         entity.setAvailableQuantity(decision.getAvailableQuantity());
         entity.setRecommendedQuantity(decision.getRecommendedTradeQuantity());
         entity.setRecommendedAmount(decision.getRecommendedTradeAmount());
-        entity.setTitle(buildTitle(decision, event)); entity.setContent(buildContent(decision, event));
+        entity.setTitle(buildTitle(decision, event, "现有持仓")); entity.setContent(buildContent(decision, event, "现有持仓"));
+        entity.setChannelProfile(QuantPushPlusRecipientBindingService.TYPE_FRIEND.equals(binding.getRecipientType())
+                ? "MEMBER" : config.primaryProfile());
+        entity.setStatus(STATUS_PENDING); entity.setAttemptCount(0);
+        entity.setValidUntil(decision.getValidUntil()); entity.setCreateTime(now); entity.setUpdateTime(now);
+        return entity;
+    }
+
+
+    private QuantPushNotificationEntity buildWatchlistRecord(QuantPushPlusRecipientBindingEntity binding,
+            QuantIntradayDecisionVO decision, QuantPositionNotificationPolicy.Event event,
+            String dedupKey, LocalDateTime now) {
+        QuantPushNotificationEntity entity = new QuantPushNotificationEntity();
+        entity.setRecipientBindingId(binding.getBindingId());
+        entity.setRecipientType(binding.getRecipientType());
+        entity.setRecipientMask(bindingService.recipientMask(binding));
+        entity.setEmployeeId(binding.getEmployeeId()); entity.setPositionId(null);
+        entity.setSecurityId(decision.getSecurityId()); entity.setDecisionId(decision.getDecisionId());
+        entity.setEventType(event.getType()); entity.setSeverity(event.getSeverity()); entity.setDedupKey(dedupKey);
+        entity.setSignalAction(event.getType());
+        entity.setSignalLabel(event.getLabel());
+        entity.setCurrentPrice(decision.getCurrentPrice()); entity.setHeldQuantity(decision.getHeldQuantity());
+        entity.setAvailableQuantity(decision.getAvailableQuantity());
+        entity.setRecommendedQuantity(decision.getRecommendedTradeQuantity());
+        entity.setRecommendedAmount(decision.getRecommendedTradeAmount());
+        entity.setTitle(buildTitle(decision, event, "自选观察（未持仓）")); entity.setContent(buildContent(decision, event, "自选观察（未持仓）"));
         entity.setChannelProfile(QuantPushPlusRecipientBindingService.TYPE_FRIEND.equals(binding.getRecipientType())
                 ? "MEMBER" : config.primaryProfile());
         entity.setStatus(STATUS_PENDING); entity.setAttemptCount(0);
@@ -234,8 +375,14 @@ public class QuantPositionNotificationService {
             notificationDao.updateById(record); return true;
         }
         record.setStatus(STATUS_FAILED);
-        record.setNextRetryTime(record.getAttemptCount() >= Math.max(1, config.getMaxAttempts())
-                ? null : now.plusMinutes(Math.max(1, config.getRetryDelayMinutes())));
+        boolean retryable = result.isRetryable() && !result.isDeliveryUncertain();
+        if (result.isDeliveryUncertain()) {
+            record.setProviderMessage(truncate(result.getProviderMessage() + "；请求结果未知，为避免重复通知不自动重试", 500));
+        } else if (!result.isRetryable()) {
+            record.setProviderMessage(truncate(result.getProviderMessage() + "；参数/配置类错误不自动重试", 500));
+        }
+        record.setNextRetryTime(retryable && record.getAttemptCount() < Math.max(1, config.getMaxAttempts())
+                ? now.plusMinutes(Math.max(1, config.getRetryDelayMinutes())) : null);
         notificationDao.updateById(record);
         return false;
     }
@@ -243,9 +390,8 @@ public class QuantPositionNotificationService {
     private boolean markFailed(QuantPushNotificationEntity record, String profile,
             String code, String message, LocalDateTime now) {
         record.setAttemptCount(value(record.getAttemptCount()) + 1); record.setChannelProfile(profile);
-        record.setProviderCode(code); record.setProviderMessage(message); record.setStatus(STATUS_FAILED);
-        record.setNextRetryTime(record.getAttemptCount() >= Math.max(1, config.getMaxAttempts())
-                ? null : now.plusMinutes(Math.max(1, config.getRetryDelayMinutes())));
+        record.setProviderCode(code); record.setProviderMessage(message + "；本地限制/配置类失败不自动重试"); record.setStatus(STATUS_FAILED);
+        record.setNextRetryTime(null);
         record.setUpdateTime(now); notificationDao.updateById(record); return false;
     }
 
@@ -253,6 +399,7 @@ public class QuantPositionNotificationService {
         List<QuantPushNotificationEntity> records = notificationDao.selectList(
                 new LambdaQueryWrapper<QuantPushNotificationEntity>()
                 .eq(QuantPushNotificationEntity::getStatus, STATUS_FAILED)
+                .isNotNull(QuantPushNotificationEntity::getRecipientBindingId)
                 .isNotNull(QuantPushNotificationEntity::getNextRetryTime)
                 .le(QuantPushNotificationEntity::getNextRetryTime, now)
                 .lt(QuantPushNotificationEntity::getAttemptCount, Math.max(1, config.getMaxAttempts()))
@@ -345,14 +492,22 @@ public class QuantPositionNotificationService {
                 + ":" + action + ":" + minute / window;
     }
 
-    private String buildTitle(QuantIntradayDecisionVO decision, QuantPositionNotificationPolicy.Event event) {
+
+    private String watchlistDedupKey(Long employeeId, Long securityId, String action, LocalDateTime now) {
+        int window = Math.max(1, config.getDuplicateWindowMinutes());
+        long minute = now.atZone(ZoneId.systemDefault()).toEpochSecond() / 60;
+        return employeeId + ":W:" + securityId + ":" + now.toLocalDate().toString().replace("-", "")
+                + ":" + action + ":" + minute / window;
+    }
+
+    private String buildTitle(QuantIntradayDecisionVO decision, QuantPositionNotificationPolicy.Event event, String scopeLabel) {
         String name = StringUtils.defaultIfBlank(decision.getSecurityName(), "未知标的");
         String symbol = StringUtils.defaultIfBlank(decision.getSymbol(), "--");
-        return "【" + severityLabel(event.getSeverity()) + "·" + actionShortLabel(event)
+        return "【" + notificationCategory(event, scopeLabel) + "·" + actionShortLabel(event)
                 + "】" + name + " " + symbol;
     }
 
-    private String buildContent(QuantIntradayDecisionVO decision, QuantPositionNotificationPolicy.Event event) {
+    private String buildContent(QuantIntradayDecisionVO decision, QuantPositionNotificationPolicy.Event event, String scopeLabel) {
         String action = QuantPositionNotificationPolicy.displayLabel(event, decision);
         String risk = severityLabel(event.getSeverity());
         String color = severityColor(event.getSeverity());
@@ -364,6 +519,8 @@ public class QuantPositionNotificationService {
                 .append("<p style='margin:0'><b>").append(escape(risk)).append("</b> · ")
                 .append(escape(decision.getSecurityName())).append(" ")
                 .append(escape(decision.getSymbol())).append("</p></div>");
+        row(html, "提醒类型", notificationCategory(event, scopeLabel));
+        row(html, "提醒范围", StringUtils.defaultIfBlank(scopeLabel, "现有持仓"));
         row(html, "操作建议", action);
         row(html, "风险等级", risk);
         row(html, "当前价格", number(decision.getCurrentPrice()));
@@ -382,6 +539,13 @@ public class QuantPositionNotificationService {
         return html.toString();
     }
 
+
+    private String notificationCategory(QuantPositionNotificationPolicy.Event event, String scopeLabel) {
+        String type = event == null ? null : event.getType();
+        if ("STOP_LOSS".equals(type) || "SELL_EXIT".equals(type) || "REDUCE_POSITION".equals(type)) return "风险预警";
+        if (StringUtils.contains(scopeLabel, "自选")) return "自选观察";
+        return "持仓观察";
+    }
     private String actionShortLabel(QuantPositionNotificationPolicy.Event event) {
         String type = event.getType();
         if ("BUY_PROBE".equals(type)) return "试探加仓";

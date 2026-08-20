@@ -8,7 +8,7 @@
         <a-input-search v-model:value="keyword" size="large" placeholder="A股、芯片、医药等" enter-button="查询" @search="loadNews()" />
       </div>
     </PageSection>
-    <a-alert type="info" show-icon :message="result.source || 'AKShare公开资讯'" :description="`${result.tradeDate || tradeDate} · ${items.length}条`" />
+    <a-alert type="info" show-icon :message="result.source || 'AKShare公开资讯'" :description="flashDescription" />
     <a-alert v-for="warning in result.warnings || []" :key="warning" type="warning" show-icon :message="warning" />
     <a-spin :spinning="loading">
       <PageSection v-if="items.length" title="快讯列表" :description="`更新于 ${formatTime(result.fetchedAt)}`" flush>
@@ -35,16 +35,19 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import dayjs from 'dayjs';
 import { ExportOutlined, RightOutlined } from '@ant-design/icons-vue';
 import { quantApi } from '@/api';
+import { cacheTime, hasRows, readCache, writeCache } from '@/utils/stale-cache';
 import PageSection from '@/components/PageSection.vue';
 
-const source=ref('aggregate'),tradeDate=ref(dayjs().format('YYYY-MM-DD')),keyword=ref('A股'),loading=ref(false),result=ref({items:[],warnings:[]}),detailVisible=ref(false),selected=ref(null);
+const source=ref('aggregate'),tradeDate=ref(dayjs().format('YYYY-MM-DD')),keyword=ref('A股'),loading=ref(false),cacheMeta=ref({savedAt:0,stale:false}),result=ref({items:[],warnings:[]}),detailVisible=ref(false),selected=ref(null);
 const items=computed(()=>result.value.items||[]);
+const flashDescription=computed(()=>`${result.value.tradeDate || tradeDate.value} · ${items.value.length}条${cacheMeta.value.savedAt ? ` · 先显示缓存 ${cacheTime(cacheMeta.value.savedAt)}${cacheMeta.value.stale ? '，后台刷新中' : ''}` : ''}`);
 let refreshTimer;
 const sourceOptions=[
   {label:'聚合资讯',value:'aggregate'},{label:'东方财富',value:'eastmoney'},{label:'财联社',value:'cls'},
   {label:'新浪财经',value:'sina'},{label:'富途',value:'futu'},{label:'同花顺',value:'ths'},
 ];
-async function loadNews(forceRefresh=false){const showLoading=!items.value.length;if(showLoading)loading.value=true;try{const r=await quantApi.insightNews({keyword:keyword.value.trim()||'A股',keywords:keyword.value.trim()||'A股',tradeDate:tradeDate.value,source:source.value,limit:100,forceRefresh});result.value=r.data||{items:[],warnings:[]};}finally{if(showLoading)loading.value=false;}}
+function cacheKey(){return ['mobile:news-flash',source.value,tradeDate.value,keyword.value.trim()||'A股'].join(':');}
+async function loadNews(forceRefresh=false){const key=cacheKey();const cached=!forceRefresh&&!items.value.length?readCache(key):null;if(cached?.data){result.value=cached.data;cacheMeta.value={savedAt:cached.savedAt,stale:cached.stale};}const showLoading=forceRefresh||!items.value.length;if(showLoading)loading.value=true;try{const r=await quantApi.insightNews({keyword:keyword.value.trim()||'A股',keywords:keyword.value.trim()||'A股',tradeDate:tradeDate.value,source:source.value,limit:100,forceRefresh});const data=r.data||{items:[],warnings:[]};result.value=data;cacheMeta.value={savedAt:0,stale:false};if(hasRows(data,['items']))writeCache(key,data);}finally{if(showLoading)loading.value=false;}}
 function openItem(item){if(item.sourceUrl)window.open(item.sourceUrl,'_blank','noopener,noreferrer');else{selected.value=item;detailVisible.value=true;}}
 function formatTime(value){return value?String(value).replace('T',' '):'--';}
 onMounted(()=>{loadNews();refreshTimer=window.setInterval(()=>{if(!document.hidden)loadNews();},60000);});

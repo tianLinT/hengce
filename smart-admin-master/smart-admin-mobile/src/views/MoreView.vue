@@ -36,7 +36,7 @@ const groups = [
     title: '资讯研究', note: '新闻、主题与公司资料',
     items: [
       { title: '财经快讯', note: '六类来源实时资讯', path: '/news-flash', icon: NotificationOutlined },
-      { title: '主题资讯', note: '行业、新闻和标的穿透', path: '/news', icon: ReadOutlined },
+      { title: '资讯与大事件', note: '行业、新闻和标的穿透', path: '/news', icon: ReadOutlined },
       { title: '个股研究', note: '资料、财务、预测和研报', path: '/company-research', icon: FileSearchOutlined },
       { title: '标的中心', note: '日K和数据质量', path: '/securities', icon: DatabaseOutlined },
     ],
@@ -44,7 +44,7 @@ const groups = [
   {
     title: '量化研究', note: '从候选到信号',
     items: [
-      { title: '量化候选池', note: '多条件扫描', path: '/candidates', icon: ExperimentOutlined },
+      { title: '量化候选池', note: '多条件研究扫描', path: '/candidates', icon: ExperimentOutlined },
       { title: '策略与因子', note: '版本、权重与阈值', path: '/strategies', icon: SettingOutlined },
       { title: '信号中心', note: '查询历史信号', path: '/signals', icon: BarChartOutlined },
     ],
@@ -55,7 +55,7 @@ const groups = [
       { title: '模拟盘', note: '次日计划与撮合', path: '/paper', icon: FundOutlined },
       { title: '小资金验证', note: '实盘对照台账', path: '/validation', icon: SafetyCertificateOutlined },
       { title: '运行监控', note: '风险门禁与告警', path: '/monitor', icon: MonitorOutlined },
-      { title: '持仓提醒', note: '微信接收交易与风险信号', path: '/notifications', icon: BellOutlined },
+      { title: '持仓提醒', note: '微信接收研究与风险提示', path: '/notifications', icon: BellOutlined },
     ],
   },
 ];

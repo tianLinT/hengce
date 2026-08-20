@@ -28,6 +28,7 @@ import { onLoad } from '@dcloudio/uni-app';
 import { authApi } from '@/api';
 import { encryptData } from '@/lib/crypto';
 import { setLogin } from '@/lib/session';
+import { go, relaunch, HOME_URL, LOGIN_URL } from '@/lib/navigation';
 
 const loading = ref(false); const bindTicket = ref(''); const submitted = ref(null); const resubmitApplicationNo = ref('');
 const form = reactive({ loginName: '', actualName: '', phone: '', email: '', password: '', confirmPassword: '', sourceType: 'WEIXIN_MP' });
@@ -35,7 +36,7 @@ async function acquireTicket() {
   try {
     const login = await new Promise((resolve, reject) => uni.login({ provider: 'weixin', success: resolve, fail: reject }));
     const result = (await authApi.weixinSession({ code: login.code })).data || {};
-    if (result.loginFlag) { setLogin(result.loginResult || {}); return uni.switchTab({ url: '/pages/home/index' }); }
+    if (result.loginFlag) { setLogin(result.loginResult || {}); return go(HOME_URL); }
     bindTicket.value = result.bindTicket || '';
   } catch { uni.showToast({ title: '微信身份获取失败，请返回重试', icon: 'none' }); }
 }
@@ -52,7 +53,7 @@ async function submit() {
     submitted.value = result.data; uni.setStorageSync('hengce_registration', result.data);
   } finally { loading.value = false; }
 }
-function backLogin() { uni.reLaunch({ url: '/pages/login/index' }); }
+function backLogin() { relaunch(LOGIN_URL); }
 async function restoreApplication() {
   const saved = uni.getStorageSync('hengce_registration');
   if (!saved?.applicationNo || !saved?.phone) return;

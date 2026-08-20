@@ -20,7 +20,7 @@
       </a-form-item>
     </a-form>
 
-    <a-alert type="info" show-icon class="source-note" :message="result.source || 'AKShare公开资讯'" :description="`${result.tradeDate || tradeDate} · 相同标题跨媒体自动去重`" />
+    <a-alert type="info" show-icon class="source-note" :message="result.source || 'AKShare公开资讯'" :description="flashDescription" />
     <a-alert v-for="warning in result.warnings || []" :key="warning" type="warning" show-icon class="source-note" :message="warning" />
 
     <a-spin :spinning="loading">
@@ -52,11 +52,14 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import dayjs from 'dayjs';
 import { ExportOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons-vue';
 import { quantApi } from '/@/api/business/quant/quant-api';
+import { cacheTime, hasRows, readCache, writeCache } from '/@/utils/stale-cache';
 
 const source = ref('aggregate');
 const tradeDate = ref(dayjs().format('YYYY-MM-DD'));
 const keyword = ref('A股');
 const loading = ref(false);
+const cacheMeta = ref({ savedAt: 0, stale: false });
+const currentCacheKey = ref('');
 const result = ref({ items: [], warnings: [] });
 const detailVisible = ref(false);
 const selectedItem = ref(null);
@@ -68,9 +71,19 @@ const sourceOptions = [
   { label: '富途', value: 'futu' }, { label: '同花顺', value: 'ths' },
 ];
 const sourceName = computed(() => sourceOptions.find((item) => item.value === source.value)?.label || '公开资讯');
-
+const flashDescription = computed(() => (result.value.tradeDate || tradeDate.value) + ' · 相同标题跨媒体自动去重 · ' + items.value.length + '条' + (cacheMeta.value.savedAt ? ' · 先显示缓存 ' + cacheTime(cacheMeta.value.savedAt) + (cacheMeta.value.stale ? '，后台刷新中' : '') : ''));
+function cacheKey() {
+  return ['pc:news-flash', source.value, tradeDate.value, keyword.value.trim() || 'A股'].join(':');
+}
 async function loadNews(forceRefresh = false) {
-  const showLoading = items.value.length === 0;
+  const key = cacheKey();
+  const cached = !forceRefresh ? readCache(key) : null;
+  if (cached?.data) {
+    result.value = cached.data;
+    cacheMeta.value = { savedAt: cached.savedAt, stale: cached.stale };
+  }
+  const keyChanged = currentCacheKey.value !== key;
+  const showLoading = forceRefresh || (!cached && (keyChanged || items.value.length === 0));
   if (showLoading) loading.value = true;
   try {
     const response = await quantApi.getInsightNews({
@@ -81,7 +94,11 @@ async function loadNews(forceRefresh = false) {
       limit: 100,
       forceRefresh,
     });
-    result.value = response.data || { items: [], warnings: [] };
+    const data = response.data || { items: [], warnings: [] };
+    result.value = data;
+    currentCacheKey.value = key;
+    cacheMeta.value = { savedAt: 0, stale: false };
+    if (hasRows(data, ['items'])) writeCache(key, data);
   } finally {
     if (showLoading) loading.value = false;
   }

@@ -6,6 +6,7 @@ import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 import java.util.List;
 
@@ -15,10 +16,10 @@ public interface QuantSecurityDao extends BaseMapper<QuantSecurityEntity> {
 
     @Insert({"<script>",
             "INSERT INTO t_quant_security",
-            "(symbol, code, security_name, security_type, market, region, listed_flag, deleted_flag, t0_allowed_flag, create_time, update_time)",
+            "(symbol, code, security_name, security_type, market, region, style_tag, industry_update_time, listed_flag, deleted_flag, t0_allowed_flag, create_time, update_time)",
             "VALUES",
             "<foreach collection='items' item='item' separator=','>",
-            "(#{item.symbol}, #{item.code}, #{item.securityName}, #{item.securityType}, #{item.market}, #{item.region},",
+            "(#{item.symbol}, #{item.code}, #{item.securityName}, #{item.securityType}, #{item.market}, #{item.region}, #{item.styleTag}, #{item.industryUpdateTime},",
             "#{item.listedFlag}, #{item.deletedFlag}, #{item.t0AllowedFlag}, #{item.createTime}, #{item.updateTime})",
             "</foreach>",
             "ON DUPLICATE KEY UPDATE security_name=VALUES(security_name), update_time=VALUES(update_time)",
@@ -58,6 +59,47 @@ public interface QuantSecurityDao extends BaseMapper<QuantSecurityEntity> {
             "AND (q.quality_id IS NULL OR q.quality_status <> 'COMPLETE')")
     int countBacktestQualityExcluded(@Param("securityType") String securityType);
 
+
+    /**
+     * 从已有财务指标表回填行业。保留人工/知兔来源，避免普通批量回填覆盖更可信的行业归属。
+     */
+    @Update("UPDATE t_quant_security s INNER JOIN (" +
+            "SELECT f.security_id, MAX(f.industry_name) AS industry_name FROM t_quant_financial_metric f INNER JOIN (" +
+            "SELECT security_id, MAX(disclosure_date) AS disclosure_date FROM t_quant_financial_metric " +
+            "WHERE industry_name IS NOT NULL AND industry_name <> '' GROUP BY security_id" +
+            ") latest ON latest.security_id = f.security_id AND latest.disclosure_date = f.disclosure_date " +
+            "WHERE f.industry_name IS NOT NULL AND f.industry_name <> '' GROUP BY f.security_id" +
+            ") latest_industry ON latest_industry.security_id = s.security_id " +
+            "SET s.industry_name = latest_industry.industry_name, s.industry_source = 'FINANCIAL', " +
+            "s.industry_update_time = NOW(), s.update_time = NOW() " +
+            "WHERE (s.industry_name IS NULL OR s.industry_name = '' OR IFNULL(s.industry_source, '') IN ('FINANCIAL','RULE','AKSHARE','EASTMONEY')) " +
+            "AND IFNULL(s.industry_source, '') <> 'MANUAL'")
+    int updateIndustryFromFinancialMetric();
+
+    /** 按代码段和证券类型补齐风格标签，主要用于风格分位、风格基准和页面展示。 */
+    @Update("UPDATE t_quant_security SET style_tag = CASE " +
+            "WHEN security_type = 'ETF' THEN 'ETF' " +
+            "WHEN security_type IN ('CONVERTIBLE_BOND','CBOND','BOND') OR code REGEXP '^(11|12)[0-9]{4}$' THEN 'CONVERTIBLE_BOND' " +
+            "WHEN security_type = 'STOCK' AND code REGEXP '^(688|689)[0-9]{3}$' THEN 'STAR' " +
+            "WHEN security_type = 'STOCK' AND code REGEXP '^(300|301)[0-9]{3}$' THEN 'CHINEXT' " +
+            "WHEN security_type = 'STOCK' AND (market = 'BJ' OR code REGEXP '^(83|87|88|92)[0-9]{4}$') THEN 'BSE' " +
+            "WHEN security_type = 'STOCK' THEN 'MAIN_BOARD' ELSE 'OTHER' END, " +
+            "industry_update_time = IFNULL(industry_update_time, NOW()), update_time = NOW() " +
+            "WHERE style_tag IS NULL OR style_tag = '' OR style_tag IN ('ETF','CONVERTIBLE_BOND','STAR','CHINEXT','BSE','MAIN_BOARD','OTHER')")
+    int updateStyleTagsByRule();
+
+    /** 从知兔公司详情回写行业和概念；不覆盖人工维护的行业。 */
+    @Update({"<script>",
+            "UPDATE t_quant_security SET",
+            "<if test='industryName != null and industryName != \"\"'>industry_name = #{industryName}, industry_source = #{source}, industry_update_time = NOW(),</if>",
+            "<if test='conceptNames != null and conceptNames != \"\"'>concept_names = #{conceptNames},</if>",
+            "update_time = NOW()",
+            "WHERE security_id = #{securityId} AND IFNULL(industry_source, '') &lt;&gt; 'MANUAL'",
+            "</script>"})
+    int updateIndustryAndConcepts(@Param("securityId") Long securityId,
+                                  @Param("industryName") String industryName,
+                                  @Param("conceptNames") String conceptNames,
+                                  @Param("source") String source);
     @Select({"<script>",
             "SELECT s.* FROM t_quant_security s",
             "INNER JOIN t_quant_data_quality dq ON dq.security_id = s.security_id AND dq.adjust_type = 'forward'",

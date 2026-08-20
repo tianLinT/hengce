@@ -26,23 +26,23 @@
           placeholder="选择行业，或输入自定义主题"
           style="width: 280px"
           @select="selectKeyword"
-          @pressEnter="analyze"
+          @pressEnter="analyze()"
         />
       </a-form-item>
       <a-form-item>
-        <a-button type="primary" :loading="loading" @click="analyze"><SearchOutlined />分析行情</a-button>
+        <a-button type="primary" :loading="loading" @click="analyze()"><SearchOutlined />分析行情</a-button>
         <a-button class="ml8" :loading="loading" @click="refresh"><ReloadOutlined />刷新</a-button>
         <a-button class="ml8" :disabled="loading" @click="resetAnalysis"><UndoOutlined />重置</a-button>
       </a-form-item>
     </a-form>
 
     <a-alert
-      v-if="analysis.dataNote"
+      v-if="analysis.dataNote || cacheMeta.savedAt"
       class="data-note"
       :type="analysis.realtimeFlag ? 'info' : 'warning'"
       show-icon
-      :message="`${analysis.tradeDate} · ${analysis.realtimeFlag ? '今日行情快照' : '历史日行情'}`"
-      :description="analysis.dataNote"
+      :message="analysisCacheTitle"
+      :description="analysisCacheDescription"
     />
     <a-alert v-for="warning in analysis.warnings" :key="warning" class="warning-note" type="warning" show-icon :message="warning" closable />
 
@@ -209,6 +209,7 @@
   import { message } from 'ant-design-vue';
   import { ExportOutlined, FireOutlined, FundOutlined, NotificationOutlined, ReloadOutlined, RiseOutlined, SearchOutlined, UndoOutlined } from '@ant-design/icons-vue';
   import { quantApi } from '/@/api/business/quant/quant-api';
+  import { cacheTime, hasRows, readCache, writeCache } from '/@/utils/stale-cache';
   import { smartSentry } from '/@/lib/smart-sentry';
   import MajorIndexMarket from './components/major-index-market.vue';
   import FundFlowPanel from './components/fund-flow-panel.vue';
@@ -227,6 +228,8 @@
   const newsFilter = ref('');
   const newsMedia = ref('ALL');
   const loading = ref(false);
+  const cacheMeta = ref({ savedAt: 0, stale: false });
+  const currentCacheKey = ref('');
   const securitySection = ref();
   const emptyAnalysis = () => ({
     keyword: '', sectorType: 'INDUSTRY', tradeDate: '', realtimeFlag: true, dataTime: '', marketSource: '', newsSource: '', dataNote: '',
@@ -290,7 +293,11 @@
   const sectorTypeName = computed(() => ({ INDUSTRY: '行业板块', CONCEPT: '概念板块', ALL: '行业与概念板块' })[sectorType.value]);
   const analysisTitle = computed(() => keyword.value === '全市场' ? `${sectorTypeName.value}表现` : `${keyword.value}板块表现`);
   const newsTitle = computed(() => keyword.value === '全市场' ? '全市场热点新闻与大事件' : `${keyword.value}新闻与大事件`);
-
+  const analysisCacheTitle = computed(() => (analysis.tradeDate || tradeDate.value) + ' · ' + (analysis.realtimeFlag ? '今日行情快照' : '历史日行情'));
+  const analysisCacheDescription = computed(() => {
+    const base = analysis.dataNote || '公开资讯与市场主题';
+    return cacheMeta.value.savedAt ? base + ' · 先显示缓存 ' + cacheTime(cacheMeta.value.savedAt) + (cacheMeta.value.stale ? '，后台刷新中' : '') : base;
+  });
   const validSectorChanges = computed(() => filteredSectors.value.map((item) => Number(item.changePct)).filter(Number.isFinite));
   const averageChange = computed(() => validSectorChanges.value.length
     ? validSectorChanges.value.reduce((total, value) => total + value, 0) / validSectorChanges.value.length
@@ -299,22 +306,40 @@
   const downSectorCount = computed(() => validSectorChanges.value.filter((value) => value < 0).length);
 
   function disabledFutureDate(current) { return current && current.isAfter(dayjs(), 'day'); }
-  async function analyze() {
-    if (!keyword.value?.trim()) return message.warning('请输入行业主题');
-    loading.value = true;
+  function analysisCacheKey(query) {
+    return ['pc:market-analysis', tradeDate.value, sectorType.value, query || '全市场'].join(':');
+  }
+  async function analyze(forceRefresh = false) {
+    forceRefresh = forceRefresh === true;
+    const query = keyword.value?.trim();
+    if (!query) return message.warning('请输入行业主题');
+    keyword.value = query;
+    const key = analysisCacheKey(query);
+    const cached = !forceRefresh ? readCache(key) : null;
+    if (cached?.data) {
+      Object.assign(analysis, emptyAnalysis(), cached.data);
+      cacheMeta.value = { savedAt: cached.savedAt, stale: cached.stale };
+    }
+    const keyChanged = currentCacheKey.value !== key;
+    const showLoading = forceRefresh || (!cached && (keyChanged || !hasRows(analysis, ['hotSectors', 'relatedSectors', 'relatedSecurities', 'events'])));
+    if (showLoading) loading.value = true;
     try {
-      const result = await quantApi.getMarketAnalysis({ tradeDate: tradeDate.value, keyword: keyword.value.trim(), sectorType: sectorType.value });
-      Object.assign(analysis, emptyAnalysis(), result.data || {});
+      const result = await quantApi.getMarketAnalysis({ tradeDate: tradeDate.value, keyword: query, sectorType: sectorType.value, forceRefresh });
+      const data = result.data || {};
+      Object.assign(analysis, emptyAnalysis(), data);
+      currentCacheKey.value = key;
+      cacheMeta.value = { savedAt: 0, stale: false };
       newsMedia.value = 'ALL';
+      if (hasRows(data, ['hotSectors', 'relatedSectors', 'relatedSecurities', 'events'])) writeCache(key, data);
     } catch (error) {
       smartSentry.captureError(error);
     } finally {
-      loading.value = false;
+      if (showLoading) loading.value = false;
     }
   }
   function selectKeyword(value) { keyword.value = value; analyze(); }
   function changeSectorType() { keyword.value = '全市场'; sectorFilter.value = ''; newsFilter.value = ''; analyze(); }
-  function refresh() { analyze(); }
+  function refresh() { analyze(true); }
   async function resetAnalysis() {
     tradeDate.value = dayjs().format('YYYY-MM-DD');
     sectorType.value = 'INDUSTRY';

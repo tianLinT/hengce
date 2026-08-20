@@ -20,8 +20,8 @@ It is an independent Vue 3 + uni-app project and reuses the existing Java backen
 1. Complete ICP filing for `hengce.cloud`.
 2. Keep `https://hengce.cloud` certificate valid.
 3. Add `https://hengce.cloud` to WeChat Mini Program request and download domains.
-4. Replace the empty `mp-weixin.appid` in `src/manifest.json` with the actual AppID.
-5. Replace `touristappid` in `project.config.json` when importing into WeChat DevTools.
+4. `src/manifest.json` 已配置微信小程序 AppID：`wx5c5dba743c35dfaf`。
+5. `project.config.json` 已配置上传目录：`dist/build/mp-weixin/`，开发者工具直接导入项目根目录即可。
 
 ## Development
 

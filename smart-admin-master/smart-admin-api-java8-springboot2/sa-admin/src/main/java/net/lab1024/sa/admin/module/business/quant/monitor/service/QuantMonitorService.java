@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantStrategyVersionDao;
 import net.lab1024.sa.admin.module.business.quant.market.client.AkshareMarketDataClient;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceHealthService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceRepresentativeProbeService;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantStrategyVersionEntity;
 import net.lab1024.sa.admin.module.business.quant.monitor.dao.QuantAlertEventDao;
 import net.lab1024.sa.admin.module.business.quant.monitor.dao.QuantMonitorAuditDao;
@@ -55,6 +56,9 @@ public class QuantMonitorService {
     @Resource private QuantStrategyDao strategyDao;
     @Resource private AkshareMarketDataClient akshareMarketDataClient;
     @Resource private QuantDataSourceHealthService dataSourceHealthService;
+    @Resource private QuantDataSourceRepresentativeProbeService representativeProbeService;
+    @Resource private QuantOpsHealthService opsHealthService;
+    @Resource private QuantSyncDashboardService syncDashboardService;
 
     public ResponseDTO<QuantMonitorOverviewVO> overview() {
         Long employeeId = currentEmployeeId();
@@ -189,7 +193,10 @@ public class QuantMonitorService {
                 .eq(QuantMonitorAuditEntity::getEmployeeId, employeeId)
                 .orderByDesc(QuantMonitorAuditEntity::getAuditId).last("LIMIT 50")));
         akshareMarketDataClient.probeHealth(false);
+        representativeProbeService.probe(false);
         overview.setDataSources(dataSourceHealthService.list());
+        overview.setOpsHealth(opsHealthService.build(overview.getDataSources()));
+        overview.setSyncDashboard(syncDashboardService.build());
         return overview;
     }
 
@@ -204,6 +211,8 @@ public class QuantMonitorService {
         snapshot.put("drift60", overview.getDrift60());
         snapshot.put("industryConcentrationStatus", overview.getIndustryConcentrationStatus());
         snapshot.put("dataSources", overview.getDataSources());
+        snapshot.put("opsHealth", overview.getOpsHealth());
+        snapshot.put("syncDashboard", overview.getSyncDashboard());
         snapshot.put("strategies", overview.getStrategies());
         snapshot.put("alerts", overview.getAlerts());
         return snapshot;

@@ -84,6 +84,20 @@
                 </Delete>
             </DefaultRolloverStrategy>
         </RollingFile>
+        <RollingFile name="slowApiLog" fileName="${log-directory}/slow-api/slow-api.log"
+                     filePattern="${log-directory}/slow-api/slow-api-%d{yyyy-MM-dd}-%i.log">
+            <PatternLayout pattern="[%d][%-5p][%t] %m (%F:%L)%n"/>
+            <Policies>
+                <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
+                <SizeBasedTriggeringPolicy size="50 MB"/>
+            </Policies>
+            <DefaultRolloverStrategy max="60">
+                <Delete basePath="${log-directory}/slow-api" maxDepth="1">
+                    <IfFileName glob="slow-api-*.log"/>
+                    <IfLastModified age="30d"/>
+                </Delete>
+            </DefaultRolloverStrategy>
+        </RollingFile>
         <RollingFile name="druidSlowSqlLog" fileName="${log-directory}/slow-sql/slow-sql.log"
                      filePattern="${log-directory}/slow-sql/slow-sql-%d{yyyy-MM-dd}-%i.log">
             <PatternLayout pattern="[%d][%-5p][%t] %m (%F:%L)%n"/>
@@ -102,6 +116,10 @@
 
     <Loggers>
 
+        <logger name="net.lab1024.sa.admin.interceptor.SlowRequestInterceptor" level="WARN" additivity="false">
+            <AppenderRef ref="slowApiLog"/>
+            <AppenderRef ref="warn"/>
+        </logger>
         <logger name="com.alibaba.druid.filter.stat.StatFilter" level="ERROR" additivity="false">
             <AppenderRef ref="druidSlowSqlLog"/>
         </logger>

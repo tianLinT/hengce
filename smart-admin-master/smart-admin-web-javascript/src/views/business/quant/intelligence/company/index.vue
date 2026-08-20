@@ -30,7 +30,7 @@
       <a-tab-pane v-for="item in views" :key="item.value" :tab="item.label" />
     </a-tabs>
 
-    <a-alert type="info" show-icon class="source-note" :message="`AKShare · ${activeViewLabel}${result.persisted ? ' · 已入库' : ''}`" :description="`${result.symbol || selectedSymbol} · 更新于 ${formatTime(result.dataTime)}`" />
+    <a-alert type="info" show-icon class="source-note" :message="`AKShare · ${activeViewLabel}${result.persisted ? ' · 已入库' : ''}`" :description="researchDescription" />
     <a-alert v-for="warning in result.warnings || []" :key="warning" type="warning" show-icon class="source-note" :message="warning" />
 
     <a-spin :spinning="loading">
@@ -52,6 +52,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { FundProjectionScreenOutlined } from '@ant-design/icons-vue';
 import { quantApi } from '/@/api/business/quant/quant-api';
+import { cacheTime, hasRows, readCache, writeCache } from '/@/utils/stale-cache';
 import InsightDataTable from '../../market/components/insight-data-table.vue';
 
 const router = useRouter();
@@ -62,6 +63,8 @@ const securityOptions = ref([]);
 const watchlistSecurities = ref([]);
 const searchLoading = ref(false);
 const loading = ref(false);
+const cacheMeta = ref({ savedAt: 0, stale: false });
+const currentCacheKey = ref('');
 const result = ref({ sections: [], warnings: [] });
 const view = ref('profile');
 let searchTimer;
@@ -72,7 +75,7 @@ const views = [
 ];
 const sections = computed(() => result.value.sections || []);
 const activeViewLabel = computed(() => views.find((item) => item.value === view.value)?.label || '公司资料');
-const watchlistOptions = computed(() => watchlistSecurities.value.map((item) => ({
+const researchDescription = computed(() => (result.value.symbol || selectedSymbol.value) + ' · 更新于 ' + formatTime(result.value.dataTime) + (cacheMeta.value.savedAt ? ' · 先显示缓存 ' + cacheTime(cacheMeta.value.savedAt) + (cacheMeta.value.stale ? '，后台刷新中' : '') : ''));const watchlistOptions = computed(() => watchlistSecurities.value.map((item) => ({
   label: `${item.securityName} · ${item.symbol}${item.groupName ? `（${item.groupName}）` : ''}`,
   value: item.symbol,
 })));
@@ -121,12 +124,28 @@ function useTypedSymbol() {
   searchText.value = '';
   loadData();
 }
+function cacheKey() {
+  return ['pc:company-research', selectedSymbol.value || '', view.value].join(':');
+}
 async function loadData(forceRefresh = false) {
-  loading.value = true;
+  if (!selectedSymbol.value) return;
+  const key = cacheKey();
+  const cached = !forceRefresh ? readCache(key) : null;
+  if (cached?.data) {
+    result.value = cached.data;
+    cacheMeta.value = { savedAt: cached.savedAt, stale: cached.stale };
+  }
+  const keyChanged = currentCacheKey.value !== key;
+  const showLoading = forceRefresh || (!cached && (keyChanged || !sections.value.length));
+  if (showLoading) loading.value = true;
   try {
     const response = await quantApi.getCompanyInsight(selectedSymbol.value, { view: view.value, limit: 100, forceRefresh });
-    result.value = response.data || { sections: [], warnings: [] };
-  } finally { loading.value = false; }
+    const data = response.data || { sections: [], warnings: [] };
+    result.value = data;
+    currentCacheKey.value = key;
+    cacheMeta.value = { savedAt: 0, stale: false };
+    if (hasRows(data, ['sections'])) writeCache(key, data);
+  } finally { if (showLoading) loading.value = false; }
 }
 function openDecision() { router.push({ path: '/quant/decision', query: { symbol: selectedSymbol.value } }); }
 function formatTime(value) { return value ? String(value).replace('T', ' ') : '--'; }

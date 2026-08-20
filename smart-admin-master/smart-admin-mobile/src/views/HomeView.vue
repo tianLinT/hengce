@@ -18,11 +18,11 @@
       <MetricGrid :items="metrics" />
     </PageSection>
 
-    <PageSection title="运行与风控" description="新增买入前先确认门禁">
+    <PageSection title="运行与风控" description="新增观察前先确认风险门禁">
       <div class="section-body">
         <div class="status-band" :class="riskAllowed ? 'success' : 'danger'">
           <CheckCircleFilled v-if="riskAllowed" /><StopFilled v-else />
-          <div><strong>{{ riskAllowed ? '允许新增买入' : '暂停新增买入' }}</strong><span>{{ riskReason }}</span></div>
+          <div><strong>{{ riskAllowed ? '新增观察通过' : '新增观察暂停' }}</strong><span>{{ riskReason }}</span></div>
         </div>
       </div>
       <div class="two-column-detail">
@@ -84,12 +84,13 @@ const quick = [
   { title: '市场热度', note: '人气、热搜和活跃度', path: '/market-heat', icon: FireOutlined },
   { title: '财经快讯', note: '多来源实时资讯', path: '/news-flash', icon: NotificationOutlined },
   { title: '资讯与大事件', note: '行业热点与标的穿透', path: '/news', icon: NotificationOutlined },
-  { title: '量化候选池', note: '扫描符合条件标的', path: '/candidates', icon: ExperimentOutlined },
+  { title: '量化候选池', note: '多条件研究扫描', path: '/candidates', icon: ExperimentOutlined },
   { title: '模拟盘', note: '计划、撮合与净值', path: '/paper', icon: CompassOutlined },
   { title: '标的中心', note: '日K与质量状态', path: '/securities', icon: DatabaseOutlined },
   { title: '策略与因子', note: '版本和参数权重', path: '/strategies', icon: SettingOutlined },
   { title: '我的自选', note: '关注股票与基金', path: '/watchlist', icon: StarOutlined },
-  { title: '运行监控', note: '告警和买入门禁', path: '/monitor', icon: SafetyCertificateFilled },
+  { title: '持仓提醒', note: '微信研究与风险提示', path: '/notifications', icon: NotificationOutlined },
+  { title: '运行监控', note: '告警和风险门禁', path: '/monitor', icon: SafetyCertificateFilled },
 ];
 async function load() {
   loading.value = true;

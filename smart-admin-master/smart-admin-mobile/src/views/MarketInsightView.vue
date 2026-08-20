@@ -13,7 +13,7 @@
       </div>
     </PageSection>
 
-    <a-alert type="info" show-icon :message="`AKShare · ${result.tradeDate || tradeDate}`" :description="result.dataNote" />
+    <a-alert type="info" show-icon :message="`AKShare · ${result.tradeDate || tradeDate}`" :description="cacheDescription" />
     <a-alert v-if="warnings.length" type="warning" show-icon :message="warningTitle" :description="warnings.join('；')" />
     <MarketHeatOverview v-if="view === 'heat' && heatActivity" :section="heatActivity" />
 
@@ -34,6 +34,7 @@ import { useRoute } from 'vue-router';
 import dayjs from 'dayjs';
 import { ReloadOutlined } from '@ant-design/icons-vue';
 import { quantApi } from '@/api';
+import { cacheTime, hasRows, readCache, writeCache } from '@/utils/stale-cache';
 import PageSection from '@/components/PageSection.vue';
 import InsightSection from '@/components/InsightSection.vue';
 import MarketHeatOverview from '@/components/MarketHeatOverview.vue';
@@ -44,12 +45,17 @@ const tradeDate = ref(dayjs().format('YYYY-MM-DD'));
 const scope = ref('');
 const changeType = ref('大笔买入');
 const loading = ref(false);
+const cacheMeta = ref({ savedAt: 0, stale: false });
 const result = ref({ sections: [], warnings: [] });
 const sections = computed(() => result.value.sections || []);
 const warnings = computed(() => result.value.warnings || []);
 const heatActivity = computed(() => view.value === 'heat' ? sections.value.find(item => item.key === 'market-activity') : null);
 const tableSections = computed(() => view.value === 'heat' ? sections.value.filter(item => item.key !== 'market-activity') : sections.value);
 const warningTitle = computed(() => `${warnings.value.length}个补充榜单暂不可用，核心市场统计正常`);
+const cacheDescription = computed(() => {
+  const base = result.value.dataNote || '公开市场数据';
+  return cacheMeta.value.savedAt ? `${base} · 先显示缓存 ${cacheTime(cacheMeta.value.savedAt)}${cacheMeta.value.stale ? '，后台刷新中' : ''}` : base;
+});
 const flowScopes = [
   { label: '行业资金流', value: 'industry' }, { label: '概念资金流', value: 'concept' },
   { label: '个股资金流', value: 'stock' }, { label: '大单追踪', value: 'big-deal' },
@@ -71,15 +77,28 @@ const changeTypes = [
 function resetScope() {
   scope.value = { flow: 'industry', changes: 'stock', limit: 'pool' }[view.value] || '';
 }
+function cacheKey() {
+  return ['mobile:market-insight', view.value, scope.value, tradeDate.value, changeType.value].join(':');
+}
 async function loadData(forceRefresh = false) {
-  loading.value = true;
+  const key = cacheKey();
+  const cached = !forceRefresh && !sections.value.length ? readCache(key) : null;
+  if (cached?.data) {
+    result.value = cached.data;
+    cacheMeta.value = { savedAt: cached.savedAt, stale: cached.stale };
+  }
+  const showLoading = forceRefresh || !sections.value.length;
+  if (showLoading) loading.value = true;
   try {
     const response = await quantApi.marketInsight(view.value, {
       scope: scope.value, tradeDate: tradeDate.value, changeType: changeType.value,
       limit: 100, forceRefresh,
     });
-    result.value = response.data || { sections: [], warnings: [] };
-  } finally { loading.value = false; }
+    const data = response.data || { sections: [], warnings: [] };
+    result.value = data;
+    cacheMeta.value = { savedAt: 0, stale: false };
+    if (hasRows(data, ['sections'])) writeCache(key, data);
+  } finally { if (showLoading) loading.value = false; }
 }
 watch(view, () => { resetScope(); loadData(); });
 onMounted(() => { resetScope(); loadData(); });

@@ -65,6 +65,119 @@
       </a-card>
     </section>
 
+    <section class="ops-band">
+      <div class="section-head">
+        <h2>应用健康总览</h2>
+        <span>后端 / MySQL / Redis / AKShare / 最近同步</span>
+      </div>
+      <div class="ops-summary" :class="'ops-' + String(opsHealth.overallStatus || 'UNKNOWN').toLowerCase()">
+        <div>
+          <span>整体状态</span>
+          <strong>{{ opsStatusName(opsHealth.overallStatus) }}</strong>
+          <small>检查时间 {{ formatTime(opsHealth.checkedTime) }}</small>
+        </div>
+        <div>
+          <span>JVM 内存</span>
+          <strong>{{ formatPct(runtimeHealth.usedMemoryPct) }}</strong>
+          <small>已用 {{ runtimeHealth.usedMemoryMb || 0 }}MB / 最大 {{ runtimeHealth.maxMemoryMb || 0 }}MB · CPU {{ runtimeHealth.availableProcessors || '--' }} 核</small>
+        </div>
+        <div>
+          <span>最近同步</span>
+          <strong>{{ syncStatusName(syncSummary.syncStatus) }}</strong>
+          <small>{{ syncSummary.syncType || '暂无记录' }} · 成功 {{ syncSummary.successCount || 0 }} / 失败 {{ syncSummary.failCount || 0 }} · {{ formatDuration(syncSummary.durationMillis) }}</small>
+        </div>
+      </div>
+      <div class="ops-service-grid">
+        <a-card v-for="item in opsServices" :key="item.serviceCode" size="small" class="ops-service" :class="'service-' + String(item.status || 'UNKNOWN').toLowerCase()">
+          <template #title>{{ item.serviceName }}</template>
+          <a-tag :color="opsStatusColor(item.status)">{{ opsStatusName(item.status) }}</a-tag>
+          <span>{{ formatLatency(item.latencyMillis) }}</span>
+          <small>{{ item.message || '--' }}</small>
+        </a-card>
+      </div>
+      <a-alert v-for="suggestion in opsHealth.suggestions || []" :key="suggestion" class="ops-suggestion" type="info" show-icon :message="suggestion" />
+      <div class="source-trend-head">
+        <h3>数据源最近24小时趋势</h3>
+        <span>落库统计 · 请求可用率 / 耗时 / 缓存 / 降级</span>
+      </div>
+      <a-table size="small" row-key="sourceCode" class="source-trend-table" :columns="sourceTrendColumns" :data-source="sourceTrendRows" :pagination="false" :scroll="{ x: 980 }">
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.dataIndex === 'sourceName'">
+            <strong>{{ record.sourceName || record.sourceCode }}</strong>
+            <small>{{ record.sourceCode }}</small>
+          </template>
+          <template v-else-if="column.dataIndex === 'availabilityPct'">
+            <a-tag :color="trendAvailabilityColor(record.availabilityPct)">{{ formatPct(record.availabilityPct) }}</a-tag>
+          </template>
+          <template v-else-if="column.dataIndex === 'requestCount'">
+            {{ record.requestCount || 0 }} 次
+          </template>
+          <template v-else-if="column.dataIndex === 'failure'">
+            失败 {{ record.failureCount || 0 }} / 超时 {{ record.timeoutCount || 0 }} / 降级 {{ record.fallbackCount || 0 }}
+          </template>
+          <template v-else-if="column.dataIndex === 'cache'">
+            命中 {{ record.cacheHitCount || 0 }} / 未命中 {{ record.cacheMissCount || 0 }}
+          </template>
+          <template v-else-if="column.dataIndex === 'latency'">
+            平均 {{ formatLatency(record.avgLatencyMillis) }} / 最大 {{ formatLatency(record.maxLatencyMillis) }}
+          </template>
+          <template v-else-if="column.dataIndex === 'latestStatus'">
+            <a-tag :color="opsStatusColor(record.latestStatus)">{{ opsStatusName(record.latestStatus) }}</a-tag>
+            <small>{{ formatTime(record.latestBucketTime) }}</small>
+          </template>
+        </template>
+        <template #emptyText><a-empty description="暂无落库趋势数据，请先执行增量 SQL 并等待数据源请求产生" /></template>
+      </a-table>
+    </section>
+    <section class="sync-dashboard-band">
+      <div class="section-head">
+        <h2>数据同步任务看板</h2>
+        <span>通用同步 / 日K同步 · 最近任务与失败任务</span>
+      </div>
+      <div class="sync-dashboard-summary">
+        <div>
+          <span>最近状态</span>
+          <strong>{{ syncStatusName(syncDashboard.latestStatus) }}</strong>
+          <small>{{ syncDashboard.latestMessage || '暂无同步任务记录' }}</small>
+        </div>
+        <div>
+          <span>任务结果</span>
+          <strong>{{ syncDashboard.successCount || 0 }} / {{ syncDashboard.totalCount || 0 }}</strong>
+          <small>成功 / 总数 · 运行 {{ syncDashboard.runningCount || 0 }} · 失败 {{ syncDashboard.failedCount || 0 }} · 部分成功 {{ syncDashboard.partialCount || 0 }}</small>
+        </div>
+        <div>
+          <span>标的/请求</span>
+          <strong>{{ syncDashboard.totalSuccessCount || 0 }} / {{ syncDashboard.totalRequestCount || 0 }}</strong>
+          <small>成功 / 请求 · 失败 {{ syncDashboard.totalFailCount || 0 }} · 平均耗时 {{ formatDuration(syncDashboard.avgDurationMillis) }}</small>
+        </div>
+        <div>
+          <span>最近完成</span>
+          <strong>{{ formatTime(syncDashboard.latestFinishTime) }}</strong>
+          <small>最长耗时 {{ formatDuration(syncDashboard.maxDurationMillis) }} · 最近开始 {{ formatTime(syncDashboard.latestStartTime) }}</small>
+        </div>
+      </div>
+      <a-table size="small" row-key="rowKey" class="sync-dashboard-table" :columns="syncTaskColumns" :data-source="recentSyncTasks" :pagination="false" :scroll="{ x: 1120 }">
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.dataIndex === 'sourceTable'">{{ syncSourceName(record.sourceTable) }}</template>
+          <template v-else-if="column.dataIndex === 'status'"><a-tag :color="syncStatusColor(record.status)">{{ syncStatusName(record.status) }}</a-tag></template>
+          <template v-else-if="column.dataIndex === 'progress'">{{ record.successCount || 0 }} 成功 / {{ record.failCount || 0 }} 失败 / {{ record.skippedCount || 0 }} 跳过</template>
+          <template v-else-if="column.dataIndex === 'durationMillis'">{{ formatDuration(record.durationMillis) }}</template>
+          <template v-else-if="column.dataIndex === 'startTime'">{{ formatTime(record.startTime) }}</template>
+          <template v-else-if="column.dataIndex === 'finishTime'">{{ formatTime(record.finishTime) }}</template>
+        </template>
+        <template #emptyText><a-empty description="暂无同步任务记录" /></template>
+      </a-table>
+      <a-alert v-if="failedSyncTasks.length" class="sync-failed-tip" type="warning" show-icon message="存在失败或部分成功的同步任务，请优先查看当前/失败标的与任务说明。" />
+      <a-table v-if="failedSyncTasks.length" size="small" row-key="rowKey" class="sync-dashboard-table" :columns="failedSyncTaskColumns" :data-source="failedSyncTasks" :pagination="false" :scroll="{ x: 980 }">
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.dataIndex === 'sourceTable'">{{ syncSourceName(record.sourceTable) }}</template>
+          <template v-else-if="column.dataIndex === 'status'"><a-tag :color="syncStatusColor(record.status)">{{ syncStatusName(record.status) }}</a-tag></template>
+          <template v-else-if="column.dataIndex === 'progress'">{{ record.successCount || 0 }} 成功 / {{ record.failCount || 0 }} 失败 / {{ record.skippedCount || 0 }} 跳过</template>
+          <template v-else-if="column.dataIndex === 'durationMillis'">{{ formatDuration(record.durationMillis) }}</template>
+          <template v-else-if="column.dataIndex === 'startTime'">{{ formatTime(record.startTime) }}</template>
+        </template>
+      </a-table>
+    </section>
     <section class="drift-band">
       <div class="section-head"><h2>策略漂移</h2><span>模拟盘最近 20 / 60 个交易日</span></div>
       <a-table size="small" row-key="windowTradingDays" :columns="driftColumns" :data-source="driftRows" :pagination="false" :scroll="{ x: 880 }">
@@ -165,6 +278,8 @@
     drift20: { windowTradingDays: 20, orderCount: 0, filledOrderCount: 0, fillRatePct: 0, completedSellCount: 0, sellWinRatePct: 0, returnPct: 0, maxDrawdownPct: 0 },
     drift60: { windowTradingDays: 60, orderCount: 0, filledOrderCount: 0, fillRatePct: 0, completedSellCount: 0, sellWinRatePct: 0, returnPct: 0, maxDrawdownPct: 0 },
     strategies: [], alerts: [], reports: [], audits: [], dataSources: [], industryConcentrationStatus: '',
+    opsHealth: { checkedTime: '', overallStatus: 'UNKNOWN', services: [], runtime: {}, latestSync: {}, suggestions: [] },
+    syncDashboard: { totalCount: 0, runningCount: 0, successCount: 0, failedCount: 0, partialCount: 0, totalRequestCount: 0, totalSuccessCount: 0, totalFailCount: 0, recentTasks: [], failedTasks: [] },
   });
   const overview = reactive(emptyOverview());
   const loading = ref(false);
@@ -180,11 +295,20 @@
   const openAlertCount = computed(() => overview.alerts.filter((item) => item.alertStatus !== 'RESOLVED').length);
   const driftRows = computed(() => [overview.drift20, overview.drift60]);
   const primaryDataSource = computed(() => (overview.dataSources || []).find((item) => item.sourceCode === 'AKSHARE') || (overview.dataSources || [])[0]);
+  const opsHealth = computed(() => overview.opsHealth || {});
+  const opsServices = computed(() => opsHealth.value.services || []);
+  const runtimeHealth = computed(() => opsHealth.value.runtime || {});
+  const syncSummary = computed(() => opsHealth.value.latestSync || {});
+  const syncDashboard = computed(() => overview.syncDashboard || {});
+  const recentSyncTasks = computed(() => (syncDashboard.value.recentTasks || []).map((item, index) => ({ ...item, rowKey: `${item.sourceTable || 'SYNC'}-${item.id || index}` })));
+  const failedSyncTasks = computed(() => (syncDashboard.value.failedTasks || []).map((item, index) => ({ ...item, rowKey: `${item.sourceTable || 'FAIL'}-${item.id || index}` })));
+  const sourceTrendRows = computed(() => (overview.dataSources || []).map((item) => item.recentTrend).filter(Boolean));
   const sourceHealthText = computed(() => {
     const item = primaryDataSource.value || {};
-    if (item.lastError) return `${item.lastOperation || '请求'}失败${item.consecutiveFailures ? ' ' + item.consecutiveFailures + '次' : ''}：${item.lastError}`;
-    if (item.lastSuccessTime) return `最近成功 ${formatTime(item.lastSuccessTime)} · ${item.note || '状态正常'}`;
-    return item.note || '尚未发起数据源健康检查';
+    const metrics = sourceMetricText(item);
+    if (item.lastError) return `${item.lastOperation || '请求'}失败${item.consecutiveFailures ? ' ' + item.consecutiveFailures + '次' : ''}：${item.lastError}${metrics ? ' · ' + metrics : ''}`;
+    if (item.lastSuccessTime) return `最近成功 ${formatTime(item.lastSuccessTime)} · ${item.note || '状态正常'}${metrics ? ' · ' + metrics : ''}`;
+    return `${item.note || '尚未发起数据源健康检查'}${metrics ? ' · ' + metrics : ''}`;
   });
   const stateOptions = ['TESTING', 'PAPER', 'ACTIVE', 'PAUSED', 'RETIRED'].map((value) => ({ label: stateName(value), value }));
 
@@ -206,6 +330,26 @@
   const auditColumns = [
     { title: '操作', dataIndex: 'operationType', width: 190 }, { title: '对象', dataIndex: 'targetType', width: 150 },
     { title: '原因', dataIndex: 'operationReason' }, { title: '操作人', dataIndex: 'operatorId', width: 100 }, { title: '时间', dataIndex: 'createTime', width: 170 },
+  ];
+  const syncTaskColumns = [
+    { title: '来源', dataIndex: 'sourceTable', width: 110 }, { title: '类型', dataIndex: 'taskType', width: 130 },
+    { title: '状态', dataIndex: 'status', width: 110 }, { title: '请求/标的', dataIndex: 'requestCount', width: 95, align: 'right' },
+    { title: '已完成', dataIndex: 'completedCount', width: 85, align: 'right' }, { title: '结果', dataIndex: 'progress', width: 190 },
+    { title: '当前/失败标的', dataIndex: 'currentSecurity', width: 160 }, { title: '耗时', dataIndex: 'durationMillis', width: 100 },
+    { title: '开始', dataIndex: 'startTime', width: 170 }, { title: '完成', dataIndex: 'finishTime', width: 170 },
+    { title: '说明', dataIndex: 'message', ellipsis: true },
+  ];
+  const failedSyncTaskColumns = [
+    { title: '来源', dataIndex: 'sourceTable', width: 110 }, { title: '类型', dataIndex: 'taskType', width: 130 },
+    { title: '状态', dataIndex: 'status', width: 110 }, { title: '当前/失败标的', dataIndex: 'currentSecurity', width: 170 },
+    { title: '结果', dataIndex: 'progress', width: 190 }, { title: '耗时', dataIndex: 'durationMillis', width: 100 },
+    { title: '开始', dataIndex: 'startTime', width: 170 }, { title: '说明', dataIndex: 'message', ellipsis: true },
+  ];
+  const sourceTrendColumns = [
+    { title: '数据源', dataIndex: 'sourceName', width: 160 }, { title: '可用率', dataIndex: 'availabilityPct', width: 100, align: 'right' },
+    { title: '请求数', dataIndex: 'requestCount', width: 100, align: 'right' }, { title: '失败/超时/降级', dataIndex: 'failure', width: 220 },
+    { title: '缓存', dataIndex: 'cache', width: 170 }, { title: '耗时', dataIndex: 'latency', width: 220 },
+    { title: '最近状态', dataIndex: 'latestStatus', width: 170 }, { title: '最近错误', dataIndex: 'lastError', ellipsis: true },
   ];
   const driftColumns = [
     { title: '窗口', dataIndex: 'windowTradingDays', width: 90 }, { title: '期间', dataIndex: 'period', width: 220 },
@@ -245,6 +389,13 @@
   }
   async function generateReport({ key }) { applyOverview((await quantMonitorApi.generateReport({ reportType: key })).data); activeTab.value = 'reports'; message.success(key === 'WEEKLY' ? '周报快照已生成' : '月报快照已生成'); }
 
+  function sourceMetricText(item = {}) {
+    const request = Number(item.requestCount || 0);
+    if (!request) return '';
+    const trend = item.recentTrend;
+    const trendText = trend ? ` · 24小时可用 ${formatPct(trend.availabilityPct)} · 请求 ${trend.requestCount || 0} 次` : '';
+    return `请求 ${request} 次 · 平均 ${formatLatency(item.avgLatencyMillis)} · 最长 ${formatLatency(item.maxLatencyMillis)} · 缓存命中 ${formatPct(item.cacheHitRatioPct)} · 超时 ${item.timeoutCount || 0} · 降级 ${item.fallbackCount || 0}${trendText}`;
+  }
   function formatTime(value) { return value ? String(value).replace('T', ' ') : '--'; }
   function formatPct(value) { return `${Number(value || 0).toFixed(2)}%`; }
   function signedPct(value) { const number = Number(value || 0); return `${number > 0 ? '+' : ''}${number.toFixed(2)}%`; }
@@ -257,9 +408,16 @@
   function stateName(value) { return ({ TESTING: '测试中', PAPER: '模拟验证', ACTIVE: '运行中', PAUSED: '已暂停', RETIRED: '已停用' })[value] || value; }
   function stateColor(value) { return ({ TESTING: 'blue', PAPER: 'cyan', ACTIVE: 'green', PAUSED: 'orange', RETIRED: 'default' })[value] || 'default'; }
   function taskStatusName(value) { return ({ RUNNING: '执行中', SUCCESS: '成功', PARTIAL_SUCCESS: '部分成功', FAILED: '失败' })[value] || '暂无任务'; }
-  function sourceStatusName(value) { return ({ UP: '正常', DOWN: '异常', DISABLED: '未启用', UNKNOWN: '未知' })[value] || '未知'; }
-  function sourceStatusClass(value) { return ({ UP: 'source-up', DOWN: 'source-down', DISABLED: 'source-disabled' })[value] || 'source-unknown'; }
+  function sourceStatusName(value) { return ({ UP: '正常', DOWN: '异常', CIRCUIT_OPEN: '熔断中', HALF_OPEN: '恢复探测', DISABLED: '未启用', UNKNOWN: '未知' })[value] || value || '未知'; }
+  function sourceStatusClass(value) { return ({ UP: 'source-up', DOWN: 'source-down', CIRCUIT_OPEN: 'source-circuit', HALF_OPEN: 'source-half-open', DISABLED: 'source-disabled' })[value] || 'source-unknown'; }
   function formatLatency(value) { return value == null ? '--ms' : `${Number(value).toFixed(0)}ms`; }
+  function opsStatusName(value) { return ({ UP: '正常', DOWN: '异常', CIRCUIT_OPEN: '熔断中', HALF_OPEN: '恢复探测', DEGRADED: '需关注', DISABLED: '未启用', UNKNOWN: '未知' })[value] || value || '未知'; }
+  function opsStatusColor(value) { return ({ UP: 'success', DOWN: 'error', CIRCUIT_OPEN: 'error', HALF_OPEN: 'processing', DEGRADED: 'warning', DISABLED: 'default', UNKNOWN: 'default' })[value] || 'default'; }
+  function trendAvailabilityColor(value) { const number = Number(value || 0); if (number >= 99) return 'success'; if (number >= 95) return 'warning'; return 'error'; }
+  function syncStatusName(value) { return ({ RUNNING: '执行中', SUCCESS: '成功', PARTIAL_SUCCESS: '部分成功', FAILED: '失败', UNKNOWN: '未知' })[value] || value || '暂无记录'; }
+  function syncStatusColor(value) { return ({ RUNNING: 'processing', SUCCESS: 'success', PARTIAL_SUCCESS: 'warning', FAILED: 'error', UNKNOWN: 'default' })[value] || 'default'; }
+  function syncSourceName(value) { return ({ SYNC_RECORD: '通用同步', KLINE_TASK: '日K同步' })[value] || value || '--'; }
+  function formatDuration(value) { if (value == null) return '--'; const seconds = Math.round(Number(value) / 1000); if (seconds < 60) return seconds + '秒'; return Math.floor(seconds / 60) + '分' + String(seconds % 60).padStart(2, '0') + '秒'; }
   onMounted(loadOverview);
 </script>
 
@@ -289,6 +447,36 @@
   .source-up { border-top-color: #168f63; }
   .source-down { border-top-color: #cf1322; }
   .source-disabled { border-top-color: #8c8c8c; }
+  .source-circuit { border-top-color: #fa541c; }
+  .source-half-open { border-top-color: #1677ff; }
+  .ops-band { margin-bottom: 14px; padding: 14px 16px 16px; border: 1px solid #e4e7eb; background: #fff; }
+  .ops-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .ops-summary > div { min-height: 92px; padding: 14px 16px; border: 1px solid #edf0f5; background: #f8fafc; display: flex; flex-direction: column; gap: 4px; }
+  .ops-summary span, .ops-summary small { color: #707780; }
+  .ops-summary strong { font-size: 22px; line-height: 1.25; }
+  .ops-up > div:first-child { border-color: #b7ebc6; background: #f6ffed; }
+  .ops-degraded > div:first-child { border-color: #ffe58f; background: #fffbe6; }
+  .ops-down > div:first-child { border-color: #ffccc7; background: #fff2f0; }
+  .ops-service-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .ops-service { border-top: 3px solid #d9d9d9; }
+  .ops-service :deep(.ant-card-head-title) { font-size: 14px; }
+  .ops-service :deep(.ant-card-body) { min-height: 92px; display: flex; flex-direction: column; gap: 6px; }
+  .ops-service small { color: #707780; line-height: 1.45; overflow-wrap: anywhere; }
+  .service-up { border-top-color: #52c41a; }
+  .service-down { border-top-color: #ff4d4f; }
+  .service-degraded { border-top-color: #faad14; }
+  .ops-suggestion { margin-top: 10px; }
+  .source-trend-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 14px 0 8px; }
+  .source-trend-head h3 { margin: 0; font-size: 15px; }
+  .source-trend-head span { color: #707780; font-size: 12px; }
+  .source-trend-table :deep(td small) { display: block; margin-top: 3px; color: #707780; }
+  .sync-dashboard-band { margin-bottom: 14px; padding: 14px 16px 16px; border: 1px solid #e4e7eb; background: #fff; }
+  .sync-dashboard-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .sync-dashboard-summary > div { min-height: 92px; padding: 14px 16px; border: 1px solid #edf0f5; background: #f8fafc; display: flex; flex-direction: column; gap: 4px; }
+  .sync-dashboard-summary span, .sync-dashboard-summary small { color: #707780; }
+  .sync-dashboard-summary strong { font-size: 20px; line-height: 1.3; overflow-wrap: anywhere; }
+  .sync-dashboard-table { margin-top: 10px; }
+  .sync-failed-tip { margin: 12px 0 0; }
   .monitor-tabs { padding: 0 16px 16px; border: 1px solid #e4e7eb; background: #fff; }
   .drift-band { margin-bottom: 14px; padding: 14px 16px 16px; border: 1px solid #e4e7eb; background: #fff; }
   .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
@@ -296,14 +484,16 @@
   .section-head span { color: #707780; font-size: 12px; }
   .drawer-footer { position: absolute; right: 0; bottom: 0; width: 100%; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid #e9e9e9; background: #fff; }
   .modal-alert-title { padding: 10px 12px; border-left: 3px solid #d46b08; background: #fff7e6; overflow-wrap: anywhere; }
-  @media (max-width: 1300px) { .health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-  @media (max-width: 1100px) { .health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 1300px) { .health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .ops-service-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sync-dashboard-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 1100px) { .health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ops-summary { grid-template-columns: 1fr; } }
   @media (max-width: 720px) {
     .monitor-page { padding: 12px; }
     .page-head { align-items: flex-start; flex-direction: column; }
     .head-actions { width: 100%; }
     .gate-band { align-items: flex-start; padding: 16px; }
     .health-grid { grid-template-columns: 1fr; }
+    .ops-service-grid { grid-template-columns: 1fr; }
+    .sync-dashboard-summary { grid-template-columns: 1fr; }
     .monitor-tabs { padding: 0 10px 10px; }
   }
 </style>

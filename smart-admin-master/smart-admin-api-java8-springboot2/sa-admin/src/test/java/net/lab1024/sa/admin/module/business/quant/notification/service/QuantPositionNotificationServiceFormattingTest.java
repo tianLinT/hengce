@@ -18,9 +18,9 @@ class QuantPositionNotificationServiceFormattingTest {
                 "REDUCE_POSITION", "减仓提醒", "HIGH");
         QuantPositionNotificationService service = new QuantPositionNotificationService();
         Method method = QuantPositionNotificationService.class.getDeclaredMethod(
-                "buildTitle", QuantIntradayDecisionVO.class, QuantPositionNotificationPolicy.Event.class);
+                "buildTitle", QuantIntradayDecisionVO.class, QuantPositionNotificationPolicy.Event.class, String.class);
         method.setAccessible(true);
-        assertEquals("【高风险·减仓】邮储银行 601658.SH", method.invoke(service, decision, event));
+        assertEquals("【风险预警·减仓】邮储银行 601658.SH", method.invoke(service, decision, event, "现有持仓"));
     }
 
     @Test
@@ -31,9 +31,9 @@ class QuantPositionNotificationServiceFormattingTest {
                 "REDUCE_POSITION", "减仓提醒", "HIGH");
         QuantPositionNotificationService service = new QuantPositionNotificationService();
         Method method = QuantPositionNotificationService.class.getDeclaredMethod(
-                "buildContent", QuantIntradayDecisionVO.class, QuantPositionNotificationPolicy.Event.class);
+                "buildContent", QuantIntradayDecisionVO.class, QuantPositionNotificationPolicy.Event.class, String.class);
         method.setAccessible(true);
-        String content = (String) method.invoke(service, decision, event);
+        String content = (String) method.invoke(service, decision, event, "现有持仓");
         assertTrue(content.contains("建议减仓三成"));
         assertTrue(content.contains("数量 300，参考金额约 1560 元"));
         assertTrue(content.indexOf("操作建议") < content.indexOf("日线/盘中评分"));

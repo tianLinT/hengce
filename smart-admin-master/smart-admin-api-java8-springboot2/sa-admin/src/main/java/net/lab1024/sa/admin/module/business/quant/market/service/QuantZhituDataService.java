@@ -57,6 +57,7 @@ public class QuantZhituDataService {
     @Resource private QuantDailyQuoteDao dailyQuoteDao;
     @Resource private QuantLimitPriceLookup limitPriceLookup;
     @Resource private QuantFinancialMetricService financialMetricService;
+    @Resource private QuantSecurityMasterDataService securityMasterDataService;
 
     public ResponseDTO<ZhituStockDataVO> getStockData(Long securityId, boolean refresh) {
         QuantSecurityEntity security = requireStock(securityId);
@@ -102,6 +103,7 @@ public class QuantZhituDataService {
             security.setT0AllowedFlag(false);
             security.setCreateTime(now);
             security.setUpdateTime(now);
+            securityMasterDataService.fillDefaultMasterData(security);
             stocks.put(symbol, security);
         }
         List<QuantSecurityEntity> values = new ArrayList<>(stocks.values());
@@ -174,6 +176,10 @@ public class QuantZhituDataService {
             cache.setExpiresAt(now.plusSeconds(Math.max(1, ttlSeconds)));
             cache.setUpdateTime(now);
             cacheDao.upsert(cache);
+            if (PROFILE.equals(dataType)) {
+                ZhituCompanyProfileVO profile = parseProfile(payload);
+                securityMasterDataService.updateIndustryFromZhitu(security.getSecurityId(), profile.getIndustry(), profile.getConcepts());
+            }
             if (FINANCIAL.equals(dataType)) {
                 financialMetricService.upsertZhituMetrics(security.getSecurityId(), cachedIndustry(security.getSecurityId()),
                         now, parseFinancials(payload));

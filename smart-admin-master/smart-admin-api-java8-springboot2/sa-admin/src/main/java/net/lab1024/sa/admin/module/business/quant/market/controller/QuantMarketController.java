@@ -9,12 +9,15 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.form.QuantPatter
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.SecurityQueryForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncDetailEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncTaskEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecuritySyncDetailEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecuritySyncTaskEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternAnalysisVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeMarketSnapshotVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineBatchSyncStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityCoverageVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituBatchRefreshStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituStockDataVO;
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
@@ -22,6 +25,8 @@ import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketServ
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantPatternAnalysisService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantPatternBacktestService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantRealtimeMarketService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityMasterDataService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecuritySyncService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituBatchRefreshService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituDataService;
@@ -61,6 +66,10 @@ public class QuantMarketController {
     private QuantZhituDataService quantZhituDataService;
     @Resource
     private QuantZhituBatchRefreshService quantZhituBatchRefreshService;
+    @Resource
+    private QuantSecurityMasterDataService quantSecurityMasterDataService;
+    @Resource
+    private QuantSecuritySyncService quantSecuritySyncService;
 
     @PostMapping("/query")
     @Operation(summary = "分页查询标的", description = "按代码、名称、证券类型和市场查询本地A股及ETF主数据。")
@@ -69,13 +78,40 @@ public class QuantMarketController {
         return marketService.query(form);
     }
 
+
+    @GetMapping("/coverage")
+    @Operation(summary = "查询标的主数据覆盖率", description = "按标的类型统计基础主数据、可转债补充字段和最近同步时间。")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<SecurityCoverageVO> coverage() {
+        return marketService.coverage();
+    }
     @GetMapping("/sync")
-    @Operation(summary = "同步A股与ETF标的", description = "AKShare优先、TickFlow降级拉取A股和ETF资料，并按symbol幂等更新本地数据库。")
+    @Operation(summary = "增量同步A股、ETF与可转债标的", description = "AKShare优先、TickFlow降级拉取A股/ETF/可转债资料；只写入新增或变更标的，并保留任务与失败明细。")
     @SaCheckPermission("quant:security:sync")
     public ResponseDTO<String> sync() {
-        return marketService.syncSecurities();
+        return quantSecuritySyncService.syncIncremental();
     }
 
+    @GetMapping("/sync/tasks")
+    @Operation(summary = "查询标的主数据同步任务", description = "查看A股/ETF/可转债主数据同步任务列表。")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<List<QuantSecuritySyncTaskEntity>> securitySyncTasks(@RequestParam(defaultValue = "20") int limit) {
+        return ResponseDTO.ok(quantSecuritySyncService.listTasks(limit));
+    }
+
+    @GetMapping("/sync/tasks/{taskId}/details")
+    @Operation(summary = "查询标的主数据同步明细", description = "查看单次主数据同步中每个标的的新增、更新、跳过或失败原因。")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<List<QuantSecuritySyncDetailEntity>> securitySyncTaskDetails(@PathVariable Long taskId) {
+        return ResponseDTO.ok(quantSecuritySyncService.listDetails(taskId));
+    }
+
+    @PostMapping("/masterData/refresh")
+    @Operation(summary = "补齐标的行业/风格主数据", description = "从已有财务指标回填行业，并按证券类型/代码段补齐风格标签；不覆盖人工维护行业。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> refreshMasterData() {
+        return ResponseDTO.okMsg(quantSecurityMasterDataService.refreshIndustryStyleFromExistingData());
+    }
     @PostMapping("/syncKlines")
     @Operation(summary = "同步指定标的日K", description = "AKShare优先、TickFlow降级拉取指定标的日K，并按复权方式和交易日幂等保存。")
     @SaCheckPermission("quant:security:sync")

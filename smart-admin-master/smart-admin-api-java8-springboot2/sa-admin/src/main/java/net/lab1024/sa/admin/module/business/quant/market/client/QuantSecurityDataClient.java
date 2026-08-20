@@ -5,6 +5,7 @@ import net.lab1024.sa.admin.module.business.quant.market.config.TickFlowConfig;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDataResultDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowInstrumentDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceHealthService;
 import org.apache.commons.collections4.CollectionUtils;
 import org.springframework.stereotype.Service;
 
@@ -32,6 +33,22 @@ public class QuantSecurityDataClient {
     @Resource
     private TickFlowConfig tickFlowConfig;
 
+    @Resource
+    private QuantDataSourceHealthService dataSourceHealthService;
+
+    /** 查询可转债主数据；可转债暂属增强主数据，失败不影响A股/ETF基础同步。 */
+    public List<TickFlowInstrumentDTO> getConvertibleBonds() {
+        if (!akshareClient.isConfigured()) {
+            return Collections.emptyList();
+        }
+        try {
+            return akshareClient.getConvertibleBonds();
+        } catch (RuntimeException exception) {
+            log.warn("AKShare可转债主数据暂不可用，本次跳过可转债同步：{}", exception.getMessage());
+            dataSourceHealthService.recordFallback(AkshareMarketDataClient.SOURCE_CODE, "AKShare可转债主数据不可用，本次只同步A股/ETF：" + exception.getMessage());
+            return Collections.emptyList();
+        }
+    }
     /** 查询全部A股和ETF标的资料。 */
     public List<TickFlowInstrumentDTO> getAllInstruments() {
         if (akshareClient.isConfigured()) {
@@ -39,8 +56,10 @@ public class QuantSecurityDataClient {
                 List<TickFlowInstrumentDTO> result = akshareClient.getAllInstruments();
                 if (CollectionUtils.isNotEmpty(result)) return result;
                 log.warn("AKShare标的清单为空，切换TickFlow");
+                dataSourceHealthService.recordFallback(AkshareMarketDataClient.SOURCE_CODE, "AKShare标的清单为空，已切换TickFlow");
             } catch (RuntimeException exception) {
                 log.warn("AKShare标的清单不可用，切换TickFlow：{}", exception.getMessage());
+                dataSourceHealthService.recordFallback(AkshareMarketDataClient.SOURCE_CODE, "AKShare标的清单不可用，已切换TickFlow：" + exception.getMessage());
             }
         }
         return getTickFlowInstruments();
@@ -61,8 +80,10 @@ public class QuantSecurityDataClient {
                         symbol, securityType, count, adjustType, forceRefresh);
                 if (result != null && CollectionUtils.isNotEmpty(result.getItems())) return result;
                 log.warn("AKShare日K为空，切换TickFlow：{}", symbol);
+                dataSourceHealthService.recordFallback(AkshareMarketDataClient.SOURCE_CODE, "AKShare日K为空，已切换TickFlow：" + symbol);
             } catch (RuntimeException exception) {
                 log.warn("AKShare日K不可用，切换TickFlow：{} {}", symbol, exception.getMessage());
+                dataSourceHealthService.recordFallback(AkshareMarketDataClient.SOURCE_CODE, "AKShare日K不可用，已切换TickFlow：" + symbol + " " + exception.getMessage());
             }
         }
         List<TickFlowKlineDTO> items = tickFlowClient.getDailyKlines(symbol, count, adjustType);

@@ -52,7 +52,7 @@ public class QuantPortfolioBacktestEngine {
         result.setInitialCapital(money(form.getInitialCapital())); result.setSecurityCount(securities.size());
         String adjustType = normalizeAdjustType(form.getAdjustType());
         result.setAdjustType(adjustType);
-        result.setIndustryConcentrationStatus("行业归属数据尚未接入，当前不生成虚假的行业集中度");
+        result.setIndustryConcentrationStatus("回测结束后根据每日真实持仓计算行业集中度");
 
         BacktestForm tradeForm = toTradeForm(form);
         Map<Long, PositionState> positions = new LinkedHashMap<>();
@@ -71,6 +71,10 @@ public class QuantPortfolioBacktestEngine {
         BigDecimal maxDrawdown = BigDecimal.ZERO;
         int tradeCount = 0;
         int maxObservedPositions = 0;
+        BigDecimal maxIndustryConcentrationPct = BigDecimal.ZERO;
+        String maxIndustryName = null;
+        int maxIndustryPositionCount = 0;
+        boolean industryCoverageSeen = false;
 
         BenchmarkContext benchmark = createBenchmarkContext(benchmarkCloses, dates, form.getInitialCapital());
         for (int dayIndex = 0; dayIndex < dates.size(); dayIndex++) {
@@ -231,6 +235,15 @@ public class QuantPortfolioBacktestEngine {
             BigDecimal benchmarkEquity = benchmark.equity(date);
             result.getEquityCurve().add(point(date, cash, marketValue, equity, positions.size(), benchmarkEquity, form.getInitialCapital()));
             addHoldingSnapshots(result, date, positions, todayQuotes, lastClose, equity);
+            IndustryExposure industryExposure = industryExposure(positions, todayQuotes, lastClose, equity);
+            if (industryExposure.isAvailable()) {
+                industryCoverageSeen = true;
+                if (industryExposure.getPercent().compareTo(maxIndustryConcentrationPct) > 0) {
+                    maxIndustryConcentrationPct = industryExposure.getPercent();
+                    maxIndustryName = industryExposure.getIndustryName();
+                    maxIndustryPositionCount = industryExposure.getPositionCount();
+                }
+            }
             maxObservedPositions = Math.max(maxObservedPositions, positions.size());
         }
 
@@ -266,6 +279,8 @@ public class QuantPortfolioBacktestEngine {
         result.setCorporateActionCashAmount(money(corporateActionCashAmount));
         result.setCorporateActionShareDelta(corporateActionShareDelta);
         result.setCorporateActionNote(resolveCorporateActionNote(adjustType, corporateActionNote));
+        result.setIndustryConcentrationStatus(industryConcentrationStatus(industryCoverageSeen, maxIndustryName,
+                maxIndustryConcentrationPct, maxIndustryPositionCount));
         result.setExecutionAuditNote("前一交易日信号、下一交易日开盘撮合；执行T+1、停牌、涨跌停、100股整手、佣金最低值、印花税、过户费、滑点、成交额参与率、现金与仓位上限；复权口径：" + adjustTypeName(adjustType) + "。");
         return result;
     }
@@ -405,6 +420,49 @@ public class QuantPortfolioBacktestEngine {
         return result;
     }
 
+    private IndustryExposure industryExposure(Map<Long, PositionState> positions, Map<Long, QuantDailyQuoteEntity> today,
+                                              Map<Long, BigDecimal> lastClose, BigDecimal equity) {
+        IndustryExposure exposure = new IndustryExposure();
+        if (positions == null || positions.isEmpty() || equity == null || equity.signum() <= 0) return exposure;
+        Map<String, BigDecimal> amountMap = new HashMap<>();
+        Map<String, Integer> countMap = new HashMap<>();
+        for (PositionState position : positions.values()) {
+            String industryName = industryName(position);
+            if (industryName == null) continue;
+            Long id = position.data.security.getSecurityId();
+            QuantDailyQuoteEntity quote = today.get(id);
+            BigDecimal close = quote != null && quote.getClosePrice() != null ? quote.getClosePrice() : lastClose.get(id);
+            if (close == null || close.signum() <= 0 || position.quantity == null || position.quantity.signum() <= 0) continue;
+            BigDecimal marketValue = close.multiply(position.quantity);
+            amountMap.put(industryName, amountMap.getOrDefault(industryName, BigDecimal.ZERO).add(marketValue));
+            countMap.put(industryName, countMap.getOrDefault(industryName, 0) + 1);
+        }
+        for (Map.Entry<String, BigDecimal> entry : amountMap.entrySet()) {
+            BigDecimal pct = percent(entry.getValue(), equity);
+            if (!exposure.isAvailable() || pct.compareTo(exposure.getPercent()) > 0) {
+                exposure.setIndustryName(entry.getKey());
+                exposure.setPercent(pct);
+                exposure.setPositionCount(countMap.getOrDefault(entry.getKey(), 0));
+            }
+        }
+        return exposure;
+    }
+
+    private String industryConcentrationStatus(boolean available, String industryName, BigDecimal percent, int count) {
+        if (!available || industryName == null) return "行业集中度不可计算：回测持仓标的缺少行业字段，请先在标的中心补齐行业/风格";
+        String level = percent.compareTo(new BigDecimal("40")) >= 0 ? "偏高，建议复核组合行业暴露"
+                : percent.compareTo(new BigDecimal("30")) >= 0 ? "需关注" : "可接受";
+        return "最大行业集中度：" + industryName + " " + percent.stripTrailingZeros().toPlainString()
+                + "%；峰值行业持仓 " + count + " 只，状态：" + level;
+    }
+
+    private String industryName(PositionState position) {
+        if (position == null || position.data == null || position.data.security == null) return null;
+        String industryName = position.data.security.getIndustryName();
+        if (industryName == null) return null;
+        industryName = industryName.trim();
+        return industryName.isEmpty() ? null : industryName;
+    }
     private void addHoldingSnapshots(PortfolioBacktestResultVO result, LocalDate date, Map<Long, PositionState> positions,
                                      Map<Long, QuantDailyQuoteEntity> today, Map<Long, BigDecimal> lastClose, BigDecimal equity) {
         List<PositionState> states = new ArrayList<>(positions.values());
@@ -480,6 +538,13 @@ public class QuantPortfolioBacktestEngine {
     private BigDecimal money(BigDecimal value) { return value == null ? BigDecimal.ZERO : value.setScale(2, RoundingMode.HALF_UP); }
     private BigDecimal price(BigDecimal value) { return value == null ? null : value.max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP); }
 
+    @Data
+    private static class IndustryExposure {
+        private String industryName;
+        private BigDecimal percent = BigDecimal.ZERO;
+        private int positionCount;
+        private boolean isAvailable() { return industryName != null && percent != null; }
+    }
     @Data
     public static class SecurityData {
         private final QuantSecurityEntity security;

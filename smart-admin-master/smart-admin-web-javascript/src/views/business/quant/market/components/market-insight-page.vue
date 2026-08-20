@@ -29,7 +29,7 @@
       </a-form-item>
     </a-form>
 
-    <a-alert class="source-note" type="info" show-icon :message="`AKShare公开数据 · ${result.tradeDate || tradeDate}`" :description="result.dataNote || '盘中数据会持续变化。'" />
+    <a-alert class="source-note" type="info" show-icon :message="`AKShare公开数据 · ${result.tradeDate || tradeDate}`" :description="cacheDescription" />
     <a-alert v-if="warnings.length" class="warning-note" type="warning" show-icon :message="warningTitle" :description="warnings.join('；')" />
 
     <MarketHeatOverview v-if="view === 'heat' && heatActivity" :section="heatActivity" :data-time="result.dataTime" />
@@ -53,6 +53,7 @@ import { computed, onMounted, ref } from 'vue';
 import dayjs from 'dayjs';
 import { ReloadOutlined } from '@ant-design/icons-vue';
 import { quantApi } from '/@/api/business/quant/quant-api';
+import { cacheTime, hasRows, readCache, writeCache } from '/@/utils/stale-cache';
 import InsightDataTable from './insight-data-table.vue';
 import MarketHeatOverview from './market-heat-overview.vue';
 
@@ -65,6 +66,8 @@ const props = defineProps({
 const today = dayjs().format('YYYY-MM-DD');
 const tradeDate = ref(today);
 const loading = ref(false);
+const cacheMeta = ref({ savedAt: 0, stale: false });
+const currentCacheKey = ref('');
 const result = ref({ sections: [], warnings: [] });
 const scope = ref({ flow: 'industry', changes: 'stock', limit: 'pool' }[props.view] || '');
 const changeType = ref('大笔买入');
@@ -80,7 +83,10 @@ const downCount = computed(() => Number(heatActivity.value?.rows?.find((item) =>
 const upShare = computed(() => upCount.value + downCount.value ? upCount.value / (upCount.value + downCount.value) * 100 : 0);
 const marketMood = computed(() => upShare.value >= 55 ? '偏强' : upShare.value >= 45 ? '均衡' : upShare.value >= 35 ? '偏弱' : '弱势');
 const warningTitle = computed(() => `${warnings.value.length}个补充榜单暂不可用，核心市场统计正常`);
-const heroValue = computed(() => props.view === 'heat' && heatActivity.value ? activityValue.value : totalRows.value);
+const cacheDescription = computed(() => {
+  const base = result.value.dataNote || '盘中数据会持续变化。';
+  return cacheMeta.value.savedAt ? base + ' · 先显示缓存 ' + cacheTime(cacheMeta.value.savedAt) + (cacheMeta.value.stale ? '，后台刷新中' : '') : base;
+});const heroValue = computed(() => props.view === 'heat' && heatActivity.value ? activityValue.value : totalRows.value);
 const heroLabel = computed(() => props.view === 'heat' && heatActivity.value ? `市场活跃度 · ${marketMood.value}` : '当前记录');
 
 const flowScopes = [
@@ -100,8 +106,19 @@ const changeTypes = [
 ].map((value) => ({ label: value, value }));
 const limitOptions = [50, 100, 200, 500].map((value) => ({ label: value, value }));
 
+function cacheKey() {
+  return ['pc:market-insight', props.view, scope.value, tradeDate.value, changeType.value, limit.value].join(':');
+}
 async function loadData(forceRefresh = false) {
-  loading.value = true;
+  const key = cacheKey();
+  const cached = !forceRefresh ? readCache(key) : null;
+  if (cached?.data) {
+    result.value = cached.data;
+    cacheMeta.value = { savedAt: cached.savedAt, stale: cached.stale };
+  }
+  const keyChanged = currentCacheKey.value !== key;
+  const showLoading = forceRefresh || (!cached && (keyChanged || !sections.value.length));
+  if (showLoading) loading.value = true;
   try {
     const response = await quantApi.getMarketInsight(props.view, {
       scope: scope.value,
@@ -110,9 +127,13 @@ async function loadData(forceRefresh = false) {
       limit: limit.value,
       forceRefresh,
     });
-    result.value = response.data || { sections: [], warnings: [] };
+    const data = response.data || { sections: [], warnings: [] };
+    result.value = data;
+    currentCacheKey.value = key;
+    cacheMeta.value = { savedAt: 0, stale: false };
+    if (hasRows(data, ['sections'])) writeCache(key, data);
   } finally {
-    loading.value = false;
+    if (showLoading) loading.value = false;
   }
 }
 function disabledFutureDate(current) { return current && current > dayjs().endOf('day'); }

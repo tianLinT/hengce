@@ -7,11 +7,14 @@ import net.lab1024.sa.admin.module.business.quant.notification.domain.entity.Qua
 import net.lab1024.sa.admin.module.business.quant.notification.domain.entity.QuantPushNotificationEntity;
 import net.lab1024.sa.admin.module.business.quant.notification.domain.entity.QuantPushNotificationSilenceEntity;
 import net.lab1024.sa.admin.module.business.quant.notification.domain.form.QuantPushPlusSelfManualForm;
+import net.lab1024.sa.admin.module.business.quant.notification.domain.form.QuantPushNotificationPreferenceToggleForm;
 import net.lab1024.sa.admin.module.business.quant.notification.domain.vo.QuantPushPlusSelfBindingVO;
+import net.lab1024.sa.admin.module.business.quant.notification.domain.vo.QuantPushNotificationPreferenceVO;
 import net.lab1024.sa.admin.module.business.quant.notification.service.QuantPushPlusFriendInviteService;
 import net.lab1024.sa.admin.module.business.quant.notification.service.QuantPushPlusRecipientBindingService;
 import net.lab1024.sa.admin.module.business.quant.notification.service.QuantPositionNotificationService;
 import net.lab1024.sa.admin.module.business.quant.notification.service.QuantPushNotificationSilenceService;
+import net.lab1024.sa.admin.module.business.quant.notification.service.QuantPushNotificationPreferenceService;
 import net.lab1024.sa.admin.util.AdminRequestUtil;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import net.lab1024.sa.base.common.exception.BusinessException;
@@ -31,6 +34,7 @@ public class QuantPushPlusSelfBindingController {
     @Resource private QuantPushPlusRecipientBindingService bindingService;
     @Resource private QuantPositionNotificationService notificationService;
     @Resource private QuantPushNotificationSilenceService silenceService;
+    @Resource private QuantPushNotificationPreferenceService preferenceService;
 
     @GetMapping
     @Operation(summary = "查询我的PushPlus绑定状态")
@@ -81,6 +85,17 @@ public class QuantPushPlusSelfBindingController {
         bindingService.deleteForEmployee(employeeId); inviteService.cancelCurrent(employeeId); return ResponseDTO.ok();
     }
 
+    @GetMapping("/preference")
+    @Operation(summary = "查询我的PushPlus提醒类型偏好")
+    public ResponseDTO<List<QuantPushNotificationPreferenceVO>> preferences() {
+        return ResponseDTO.ok(preferenceService.list(currentEmployeeId()));
+    }
+
+    @PostMapping("/preference/toggle")
+    @Operation(summary = "启用或暂停我的某类PushPlus提醒")
+    public ResponseDTO<QuantPushNotificationPreferenceVO> togglePreference(@Valid @RequestBody QuantPushNotificationPreferenceToggleForm form) {
+        return ResponseDTO.ok(preferenceService.toggle(currentEmployeeId(), form));
+    }
     @GetMapping("/history")
     @Operation(summary = "查询我的最近持仓提醒")
     public ResponseDTO<List<QuantPushNotificationEntity>> history(

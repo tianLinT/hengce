@@ -19,6 +19,78 @@ import LocalStorageKeyConst from '/@/constants/local-storage-key-const.js';
 // token的消息头
 const TOKEN_HEADER = 'x-access-token';
 
+const API_ERROR_TOAST_STATE = new Map();
+const TICKFLOW_RATE_LIMIT_REG = /TickFlow.*(免费额度|调用上限|每分钟|限流)/i;
+const DATA_SOURCE_ERROR_REG = /^【数据源：([^】]+)】(.+)$/;
+const DATA_SOURCE_ERROR_TEXT = {
+  限流: '数据源限流，系统已暂停重复请求，可稍后刷新',
+  超时: '数据源响应超时，建议稍后重试或查看运维监控',
+  空数据: '数据源返回空数据，可能当前标的、日期或周期暂无覆盖',
+  字段变更: '上游字段疑似变化，需要检查 AKShare / TickFlow 服务',
+  无覆盖: '当前标的或周期暂未覆盖',
+  服务不可用: '数据源服务不可用，请检查 AKShare / TickFlow',
+  配置未启用: '数据源配置未启用或缺少必要配置',
+  熔断中: '数据源熔断保护中，请等待自动恢复',
+  未知异常: '数据源异常',
+};
+const DATA_SOURCE_COOLDOWN = {
+  限流: 60_000,
+  字段变更: 60_000,
+  配置未启用: 60_000,
+  熔断中: 30_000,
+  无覆盖: 30_000,
+  超时: 10_000,
+  空数据: 10_000,
+  服务不可用: 10_000,
+};
+
+function parseDataSourceError(rawMessage) {
+  const match = String(rawMessage || '').match(DATA_SOURCE_ERROR_REG);
+  return match ? { category: match[1], detail: match[2] } : null;
+}
+
+function dataSourceToastText(parsed) {
+  if (!parsed) return '';
+  return `${DATA_SOURCE_ERROR_TEXT[parsed.category] || DATA_SOURCE_ERROR_TEXT.未知异常}：${parsed.detail}`;
+}
+
+function showApiErrorToast(rawMessage, fallback = '请求失败') {
+  const text = rawMessage || fallback;
+  const now = Date.now();
+  const dataSourceError = parseDataSourceError(text);
+  const isTickFlowRateLimit = TICKFLOW_RATE_LIMIT_REG.test(text);
+  const isRateLimit = dataSourceError?.category === '限流' || isTickFlowRateLimit;
+  const key = dataSourceError ? `data-source:${dataSourceError.category}:${dataSourceError.detail.slice(0, 80)}`
+    : (isRateLimit ? 'tickflow-rate-limit' : `api-error:${text}`);
+  const cooldown = dataSourceError ? (DATA_SOURCE_COOLDOWN[dataSourceError.category] || 10_000)
+    : (isRateLimit ? 60_000 : 3_000);
+  const lastTime = API_ERROR_TOAST_STATE.get(key) || 0;
+  if (now - lastTime < cooldown) {
+    return;
+  }
+  API_ERROR_TOAST_STATE.set(key, now);
+
+  if (dataSourceError) {
+    message.warning({
+      key,
+      content: dataSourceToastText(dataSourceError),
+      duration: 4,
+    });
+    return;
+  }
+
+  if (isRateLimit) {
+    message.warning({
+      key,
+      content: 'TickFlow 免费额度达到每分钟上限，已暂停重复提醒 60 秒；稍后刷新即可。',
+      duration: 4,
+    });
+    return;
+  }
+
+  message.destroy();
+  message.error(text);
+}
 // 创建axios对象
 const smartAxios = axios.create({
   baseURL: import.meta.env.VITE_APP_API_URL,
@@ -103,8 +175,7 @@ smartAxios.interceptors.response.use(
         setTimeout(logout, 3000);
         return Promise.reject(response);
       }
-      message.destroy();
-      message.error(res.msg);
+      showApiErrorToast(res.msg);
       return Promise.reject(response);
     } else {
       return Promise.resolve(res);
@@ -113,14 +184,11 @@ smartAxios.interceptors.response.use(
   (error) => {
     // 对响应错误做点什么
     if (error.message.indexOf('timeout') !== -1) {
-      message.destroy();
-      message.error('网络超时');
+      showApiErrorToast('网络超时');
     } else if (error.message === 'Network Error') {
-      message.destroy();
-      message.error('网络连接错误');
+      showApiErrorToast('网络连接错误');
     } else if (error.message.indexOf('Request') !== -1) {
-      message.destroy();
-      message.error('网络发生错误');
+      showApiErrorToast('网络发生错误');
     }
     return Promise.reject(error);
   }
@@ -209,12 +277,10 @@ function handleDownloadError(error) {
     fileReader.onload = () => {
       const msg = fileReader.result;
       const jsonMsg = JSON.parse(msg);
-      message.destroy();
-      message.error(jsonMsg.msg);
+      showApiErrorToast(jsonMsg.msg);
     };
   } else {
-    message.destroy();
-    message.error('网络发生错误', error);
+    showApiErrorToast('网络发生错误');
   }
 }
 
