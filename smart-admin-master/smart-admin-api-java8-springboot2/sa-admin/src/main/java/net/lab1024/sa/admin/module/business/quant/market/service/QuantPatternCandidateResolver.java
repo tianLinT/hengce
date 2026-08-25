@@ -31,14 +31,18 @@ final class QuantPatternCandidateResolver {
         List<QuantPatternAnalysisVO> result = new ArrayList<>();
         for (QuantPatternAnalysisVO candidate : ordered) {
             QuantPatternAnalysisVO duplicate = findSameDirectionOverlap(result, candidate, config.getOverlapThreshold());
-            if (duplicate == null) {
-                result.add(candidate);
-            } else {
+            if (duplicate != null) {
                 duplicate.getEvidence().add("重叠裁决：同区间的" + candidate.getPatternName()
                         + "作为子结构合并，不重复生成主信号");
+                continue;
             }
+            QuantPatternAnalysisVO conflict = findOppositeDirectionOverlap(result, candidate, config.getOverlapThreshold());
+            if (conflict != null) {
+                appendSuppressedConflict(conflict, candidate);
+                continue;
+            }
+            result.add(candidate);
         }
-        appendOppositeDirectionConflicts(result, config.getOverlapThreshold());
         return result;
     }
 
@@ -57,18 +61,37 @@ final class QuantPatternCandidateResolver {
         return null;
     }
 
-    private void appendOppositeDirectionConflicts(List<QuantPatternAnalysisVO> candidates, double threshold) {
-        for (int left = 0; left < candidates.size(); left++) {
-            for (int right = left + 1; right < candidates.size(); right++) {
-                QuantPatternAnalysisVO first = candidates.get(left);
-                QuantPatternAnalysisVO second = candidates.get(right);
-                if (first.getDirection() == null || first.getDirection().equals(second.getDirection())) continue;
-                if (overlap(first, second) < threshold) continue;
-                String note = "同一区间存在反向形态冲突：" + first.getPatternName() + " / " + second.getPatternName();
-                first.getRisks().add(note);
-                second.getRisks().add(note);
-            }
+    private QuantPatternAnalysisVO findOppositeDirectionOverlap(List<QuantPatternAnalysisVO> accepted,
+            QuantPatternAnalysisVO candidate, double threshold) {
+        if (!isDirectional(candidate)) return null;
+        for (QuantPatternAnalysisVO current : accepted) {
+            if (!isDirectional(current) || current.getDirection().equals(candidate.getDirection())) continue;
+            if (overlap(current, candidate) >= threshold) return current;
         }
+        return null;
+    }
+
+    private void appendSuppressedConflict(QuantPatternAnalysisVO accepted, QuantPatternAnalysisVO suppressed) {
+        String note = "反向重叠裁决：同一区间出现" + suppressed.getPatternName()
+                + "（" + directionLabel(suppressed.getDirection()) + "，强度 " + confidence(suppressed) + "），"
+                + "已按优先级/确认状态/可信度降级为冲突风险，不再作为独立主信号";
+        accepted.getRisks().add(note);
+        accepted.getEvidence().add("重叠裁决保留：" + accepted.getPatternName()
+                + "（" + directionLabel(accepted.getDirection()) + "，强度 " + confidence(accepted) + "）");
+    }
+
+    private boolean isDirectional(QuantPatternAnalysisVO candidate) {
+        return "BULLISH".equals(candidate.getDirection()) || "BEARISH".equals(candidate.getDirection());
+    }
+
+    private String directionLabel(String direction) {
+        if ("BULLISH".equals(direction)) return "偏多";
+        if ("BEARISH".equals(direction)) return "偏空";
+        return "中性";
+    }
+
+    private int confidence(QuantPatternAnalysisVO candidate) {
+        return candidate.getConfidence() == null ? 0 : candidate.getConfidence();
     }
 
     private double overlap(QuantPatternAnalysisVO first, QuantPatternAnalysisVO second) {

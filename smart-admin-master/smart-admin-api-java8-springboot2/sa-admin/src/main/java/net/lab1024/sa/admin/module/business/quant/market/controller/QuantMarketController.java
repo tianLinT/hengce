@@ -4,6 +4,8 @@ import cn.dev33.satoken.annotation.SaCheckPermission;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.KlineQueryForm;
+import net.lab1024.sa.admin.module.business.quant.market.domain.form.QuantKlineDrawingQueryForm;
+import net.lab1024.sa.admin.module.business.quant.market.domain.form.QuantKlineDrawingSaveForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.QuantPatternAnalysisForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.QuantPatternBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.SecurityQueryForm;
@@ -12,8 +14,10 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlin
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecuritySyncDetailEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecuritySyncTaskEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantKlineDrawingVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternAnalysisVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternBacktestResultVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternForwardValidationSummaryVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeMarketSnapshotVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineBatchSyncStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityVO;
@@ -22,6 +26,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituBatchRef
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituStockDataVO;
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantKlineDrawingService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantPatternAnalysisService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantPatternBacktestService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantRealtimeMarketService;
@@ -53,6 +58,8 @@ public class QuantMarketController {
     @Resource
     private QuantMarketService marketService;
     @Resource
+    private QuantKlineDrawingService klineDrawingService;
+    @Resource
     private QuantPatternAnalysisService patternAnalysisService;
     @Resource
     private QuantPatternBacktestService patternBacktestService;
@@ -72,7 +79,7 @@ public class QuantMarketController {
     private QuantSecuritySyncService quantSecuritySyncService;
 
     @PostMapping("/query")
-    @Operation(summary = "分页查询标的", description = "按代码、名称、证券类型和市场查询本地A股及ETF主数据。")
+    @Operation(summary = "分页查询标的", description = "按代码、名称、证券类型和市场查询本地A股、ETF、可转债及指数主数据。")
     @SaCheckPermission("quant:security:query")
     public ResponseDTO<PageResult<SecurityVO>> query(@RequestBody @Valid SecurityQueryForm form) {
         return marketService.query(form);
@@ -86,14 +93,14 @@ public class QuantMarketController {
         return marketService.coverage();
     }
     @GetMapping("/sync")
-    @Operation(summary = "增量同步A股、ETF与可转债标的", description = "AKShare优先、TickFlow降级拉取A股/ETF/可转债资料；只写入新增或变更标的，并保留任务与失败明细。")
+    @Operation(summary = "增量同步A股、ETF、可转债与指数标的", description = "AKShare优先、TickFlow降级拉取A股/ETF/可转债/指数资料；只写入新增或变更标的，并保留任务与失败明细。")
     @SaCheckPermission("quant:security:sync")
     public ResponseDTO<String> sync() {
         return quantSecuritySyncService.syncIncremental();
     }
 
     @GetMapping("/sync/tasks")
-    @Operation(summary = "查询标的主数据同步任务", description = "查看A股/ETF/可转债主数据同步任务列表。")
+    @Operation(summary = "查询标的主数据同步任务", description = "查看A股/ETF/可转债/指数主数据同步任务列表。")
     @SaCheckPermission("quant:security:query")
     public ResponseDTO<List<QuantSecuritySyncTaskEntity>> securitySyncTasks(@RequestParam(defaultValue = "20") int limit) {
         return ResponseDTO.ok(quantSecuritySyncService.listTasks(limit));
@@ -184,6 +191,27 @@ public class QuantMarketController {
         return marketService.getKlines(form);
     }
 
+    @PostMapping("/drawing/get")
+    @Operation(summary = "查询K线画线快照", description = "按当前登录用户、标的、图表模式、周期和复权方式查询已保存的画线标注。")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantKlineDrawingVO> getDrawing(@RequestBody @Valid QuantKlineDrawingQueryForm form) {
+        return klineDrawingService.get(form);
+    }
+
+    @PostMapping("/drawing/save")
+    @Operation(summary = "保存K线画线快照", description = "保存或覆盖当前登录用户在指定标的和周期下的K线画线标注。")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantKlineDrawingVO> saveDrawing(@RequestBody @Valid QuantKlineDrawingSaveForm form) {
+        return klineDrawingService.save(form);
+    }
+
+    @PostMapping("/drawing/delete")
+    @Operation(summary = "删除K线画线快照", description = "删除当前登录用户在指定标的和周期下的K线画线标注。")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<String> deleteDrawing(@RequestBody @Valid QuantKlineDrawingQueryForm form) {
+        return klineDrawingService.delete(form);
+    }
+
     @PostMapping("/pattern/analyze")
     @Operation(summary = "智能K线形态研判", description = "识别头肩顶底、双顶底和趋势状态，返回确认、失效、目标区间及条件化情景路径。")
     @SaCheckPermission("quant:security:query")
@@ -197,6 +225,17 @@ public class QuantMarketController {
     public ResponseDTO<QuantPatternBacktestResultVO> backtestPattern(
             @RequestBody @Valid QuantPatternBacktestForm form) {
         return patternBacktestService.run(form);
+    }
+
+    @GetMapping("/pattern/forward/summary")
+    @Operation(summary = "K线形态前向样本池统计", description = "汇总当前用户已落库的形态验证事件，按市场环境和形态类型拆分命中率、方向收益和硬失效率。")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantPatternForwardValidationSummaryVO> patternForwardSummary(
+            @RequestParam(required = false) Long securityId,
+            @RequestParam(required = false) String period,
+            @RequestParam(required = false) String adjustType,
+            @RequestParam(defaultValue = "30") Integer limit) {
+        return patternBacktestService.forwardSummary(securityId, period, adjustType, limit);
     }
     @GetMapping("/realtime/{securityId}")
     @Operation(summary = "查询AKShare单标的盘中行情", description = "按需返回现价、当天动态日K和指定周期分钟K；未收盘数据不写入正式日K表。")
@@ -252,3 +291,4 @@ public class QuantMarketController {
         return ResponseDTO.ok(quantZhituBatchRefreshService.getStatus());
     }
 }
+

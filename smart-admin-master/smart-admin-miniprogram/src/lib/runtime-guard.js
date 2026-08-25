@@ -21,13 +21,57 @@ export function ensureTabBarVisible() {
   uni.showTabBar({ animation: false, fail: () => {} });
 }
 
+function normalizeErrorMessage(error) {
+  const rawError = error?.reason || error;
+  const message = rawError?.msg || rawError?.message || rawError?.errMsg || rawError;
+  return String(message || '页面暂时不可用，请稍后重试。').replace(/\s+/g, ' ').slice(0, 120);
+}
+
+function currentPageUrl() {
+  const pages = getCurrentPages?.() || [];
+  const current = pages[pages.length - 1];
+  if (!current?.route) return '/pages/home/index';
+  const options = current.options || {};
+  const query = Object.keys(options)
+    .filter((key) => options[key] != null && options[key] !== '')
+    .map((key) => `${encodeURIComponent(key)}=${encodeURIComponent(options[key])}`)
+    .join('&');
+  return query ? `/${current.route}?${query}` : `/${current.route}`;
+}
+
+let lastDialogTime = 0;
+
+export function retryCurrentPage() {
+  const target = currentPageUrl();
+  const path = String(target).split('?')[0];
+  if (isTabPage(path)) {
+    uni.reLaunch({ url: path, fail: () => uni.switchTab({ url: path }) });
+    return;
+  }
+  uni.redirectTo({ url: target, fail: () => uni.reLaunch({ url: target }) });
+}
+
 export function reportRuntimeError(error, title = '页面异常') {
   const rawError = error?.reason || error;
   console.error(`[${title}]`, rawError?.errMsg || rawError);
   ensureTabBarVisible();
-  // 全局兜底只负责兜住页面和恢复 tabBar，不再前台 toast。
-  // 具体接口错误已经在 http.js 里统一提示，并做了重复冷却。
+  if (rawError?.__apiHandled) return;
+  const now = Date.now();
+  if (now - lastDialogTime < 2500) return;
+  lastDialogTime = now;
+  uni.showModal({
+    title,
+    content: normalizeErrorMessage(rawError),
+    confirmText: '重试当前页',
+    cancelText: '留在当前页',
+    success: (result) => {
+      ensureTabBarVisible();
+      if (result.confirm) retryCurrentPage();
+    },
+    fail: () => ensureTabBarVisible(),
+  });
 }
+
 export async function safeRun(task, title = '操作异常') {
   try {
     if (typeof task === 'function') return await task();

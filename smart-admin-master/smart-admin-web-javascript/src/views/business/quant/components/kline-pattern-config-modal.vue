@@ -99,6 +99,26 @@
       </a-form>
       <a-tabs v-model:activeKey="editorTab">
         <a-tab-pane key="parameters" tab="参数配置">
+          <div class="swing-visual-guide">
+            <div class="guide-heading">
+              <div>
+                <strong>摆动高低点参数解读</strong>
+                <span>窗口越小越灵敏，振幅/ATR过滤越大越稳健；这里用于理解参数方向，不代表真实胜率。</span>
+              </div>
+              <a-tag color="blue">普通用户建议只读</a-tag>
+            </div>
+            <div class="guide-card-grid">
+              <div v-for="card in swingGuideCards" :key="card.period" class="guide-card">
+                <div class="guide-card-title"><strong>{{ card.label }}</strong><a-tag :color="card.color">{{ card.sensitivity }}</a-tag></div>
+                <div class="guide-bars">
+                  <div><span>摆动窗口</span><i><b :style="{ width: card.windowWidth }"></b></i><em>{{ card.window }} 根</em></div>
+                  <div><span>最低振幅</span><i><b :style="{ width: card.swingWidth }"></b></i><em>{{ card.minSwingText }}</em></div>
+                  <div><span>ATR过滤</span><i><b :style="{ width: card.atrWidth }"></b></i><em>{{ card.atrText }}</em></div>
+                </div>
+                <p>{{ card.explain }}</p>
+              </div>
+            </div>
+          </div>
           <div v-for="group in parameterGroups" :key="group.key" class="parameter-group">
             <div class="group-heading"><strong>{{ group.label }}</strong><span>{{ group.description }}</span></div>
             <div class="parameter-grid">
@@ -318,6 +338,51 @@
     return `${group.description}。${range}`;
   }
 
+  const swingGuideCards = computed(() => [
+    buildSwingGuide('day', '日线', editor.parameters.swingWindowDay, editor.parameters.minSwingPctDay),
+    buildSwingGuide('week', '周线', editor.parameters.swingWindowWeek, editor.parameters.minSwingPctWeek),
+    buildSwingGuide('month', '月线', editor.parameters.swingWindowMonth, editor.parameters.minSwingPctMonth),
+  ]);
+
+  function buildSwingGuide(period, label, windowValue, minSwingPct) {
+    const window = Number(windowValue || 0);
+    const swingPct = Number(minSwingPct || 0);
+    const atr = Number(editor.parameters.minSwingAtrMultiplier || 0);
+    const sensitivityScore = Math.max(0, Math.min(100, 100 - window * 4 - swingPct * 180 - atr * 5));
+    const sensitivity = sensitivityScore >= 68 ? '较灵敏' : sensitivityScore >= 42 ? '均衡' : '较稳健';
+    const color = sensitivityScore >= 68 ? 'orange' : sensitivityScore >= 42 ? 'blue' : 'green';
+    const explain = sensitivityScore >= 68
+      ? `${label}会识别更多局部高低点，适合观察早期结构，但小波动误识别也会增加。`
+      : sensitivityScore >= 42
+        ? `${label}在识别数量和噪声过滤之间较均衡，适合作为默认观察口径。`
+        : `${label}会过滤更多短期毛刺，形态数量更少但结构通常更稳定。`;
+    return {
+      period,
+      label,
+      window,
+      sensitivity,
+      color,
+      windowWidth: percentWidth(window, 20),
+      swingWidth: percentWidth(swingPct, 0.3),
+      atrWidth: percentWidth(atr, 10),
+      minSwingText: formatRatioPercent(swingPct),
+      atrText: `${Number.isFinite(atr) ? atr.toFixed(2) : '--'} ATR`,
+      explain,
+    };
+  }
+
+  function percentWidth(value, max) {
+    const number = Number(value);
+    if (!Number.isFinite(number) || max <= 0) return '0%';
+    return `${Math.max(4, Math.min(100, number / max * 100))}%`;
+  }
+
+  function formatRatioPercent(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return '--';
+    return `${(number * 100).toFixed(number < 0.01 ? 2 : 1)}%`;
+  }
+
   const fieldMap = computed(() => {
     const result = {};
     parameterGroups.forEach((group) => group.fields.forEach((field) => { result[field.key] = field.label; }));
@@ -512,6 +577,21 @@
   .version-base-form { display: grid; grid-template-columns: minmax(240px, 0.7fr) minmax(360px, 1.3fr); gap: 14px; }
   .parameter-group { margin-bottom: 18px; border-top: 1px solid #e5e9ee; }
   .group-heading { display: flex; align-items: baseline; gap: 12px; padding: 12px 0 8px; }
+  .swing-visual-guide { margin: 12px 0 18px; padding: 14px; border: 1px solid #d9e6f5; border-radius: 10px; background: linear-gradient(135deg, #f7fbff, #f9fbfd); }
+  .guide-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+  .guide-heading strong { display: block; color: #1f2d3d; font-size: 15px; }
+  .guide-heading span { display: block; margin-top: 4px; color: #748094; font-size: 12px; }
+  .guide-card-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .guide-card { min-width: 0; padding: 12px; border: 1px solid #e1e8f0; border-radius: 10px; background: #fff; box-shadow: 0 4px 14px rgba(24, 39, 75, .04); }
+  .guide-card-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .guide-card-title strong { color: #2f3b4a; }
+  .guide-card-title :deep(.ant-tag) { margin-inline-end: 0; }
+  .guide-bars { display: grid; gap: 8px; }
+  .guide-bars > div { display: grid; grid-template-columns: 58px minmax(0, 1fr) 58px; align-items: center; gap: 8px; color: #697586; font-size: 12px; }
+  .guide-bars i { height: 7px; overflow: hidden; border-radius: 999px; background: #edf2f7; }
+  .guide-bars b { display: block; height: 100%; min-width: 4px; border-radius: inherit; background: linear-gradient(90deg, #2f80ed, #56ccf2); }
+  .guide-bars em { color: #344054; font-style: normal; text-align: right; white-space: nowrap; }
+  .guide-card p { min-height: 40px; margin: 10px 0 0; color: #667085; font-size: 12px; line-height: 1.65; }
   .parameter-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 12px; }
   .parameter-grid :deep(.ant-form-item) { margin-bottom: 12px; }
   .parameter-label { max-width: 100%; color: #424b57; }
@@ -519,6 +599,7 @@
   @media (max-width: 980px) {
     .active-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .active-strip > .ant-btn { width: 116px; }
+    .guide-card-grid { grid-template-columns: 1fr; }
     .parameter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 </style>

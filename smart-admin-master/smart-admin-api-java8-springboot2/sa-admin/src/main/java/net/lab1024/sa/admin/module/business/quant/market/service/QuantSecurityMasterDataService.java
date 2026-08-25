@@ -52,6 +52,7 @@ public class QuantSecurityMasterDataService {
         String code = StringUtils.defaultString(security.getCode());
         String market = StringUtils.upperCase(StringUtils.defaultString(security.getMarket()));
         if ("ETF".equals(type)) return "ETF";
+        if ("INDEX".equals(type)) return "INDEX";
         if ("CONVERTIBLE_BOND".equals(type) || "CBOND".equals(type) || "BOND".equals(type)
                 || code.matches("^(11|12)\\d{4}$")) return "CONVERTIBLE_BOND";
         if ("STOCK".equals(type) && code.matches("^(688|689)\\d{3}$")) return "STAR";

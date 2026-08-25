@@ -93,7 +93,7 @@ D:\guupiao\smart-admin\smart-admin-master
 如果需要，只生成 MySQL 5.7/8.0 兼容的幂等增量 SQL，
 文件放在 D:\guupiao\smart-admin\smart-admin-master\sql\，
 不要修改全量数据库备份，不要删除历史数据。
-同时说明：执行顺序、是否需要停机、验证 SQL 和回滚风险。
+同时说明：执行顺序、是否需要停机、验证 SQL、是否应通过 apply-sql-upgrade.sh 登记执行，以及回滚风险。
 如果我要把 SQL 与应用包一起发布，请将指定 SQL 复制到发布包的 sql/ 目录，
 更新 manifest.txt，并检查压缩包内确实存在该 SQL。
 ```
@@ -157,7 +157,7 @@ npm run build:prod
 ```text
 请用 OrcaTerm 将发布包上传到 /opt/hengce-quant/deploy/。
 进入 /opt/hengce-quant/deploy 后，先执行 docker compose ps。
-如果包内含 SQL，先执行备份，再通过 docker compose exec -T mysql 执行 SQL。
+如果包内含 SQL，先执行备份，优先使用 bash scripts/apply-sql-upgrade.sh sql/xxx.sql 版本号 "说明" 执行并登记；脚本不可用时才通过 docker compose exec -T mysql 手工执行 SQL。
 SQL 执行成功后，再执行：
 sudo bash scripts/apply-update.sh /opt/hengce-quant/deploy/包名.tar.gz
 最后执行：

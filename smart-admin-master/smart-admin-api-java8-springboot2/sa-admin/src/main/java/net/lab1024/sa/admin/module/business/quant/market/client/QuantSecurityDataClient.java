@@ -45,7 +45,21 @@ public class QuantSecurityDataClient {
             return akshareClient.getConvertibleBonds();
         } catch (RuntimeException exception) {
             log.warn("AKShare可转债主数据暂不可用，本次跳过可转债同步：{}", exception.getMessage());
-            dataSourceHealthService.recordFallback(AkshareMarketDataClient.SOURCE_CODE, "AKShare可转债主数据不可用，本次只同步A股/ETF：" + exception.getMessage());
+            dataSourceHealthService.recordFallback(AkshareMarketDataClient.SOURCE_CODE, "AKShare可转债主数据不可用，本次只同步A股/ETF/指数：" + exception.getMessage());
+            return Collections.emptyList();
+        }
+    }
+
+    /** 查询主要指数主数据；指数行情走指数专用链路，失败不影响证券基础同步。 */
+    public List<TickFlowInstrumentDTO> getIndexInstruments() {
+        if (!akshareClient.isConfigured()) {
+            return Collections.emptyList();
+        }
+        try {
+            return akshareClient.getIndexInstruments();
+        } catch (RuntimeException exception) {
+            log.warn("AKShare指数主数据暂不可用，本次跳过指数同步：{}", exception.getMessage());
+            dataSourceHealthService.recordFallback(AkshareMarketDataClient.SOURCE_CODE, "AKShare指数主数据不可用，本次只同步A股/ETF/可转债：" + exception.getMessage());
             return Collections.emptyList();
         }
     }

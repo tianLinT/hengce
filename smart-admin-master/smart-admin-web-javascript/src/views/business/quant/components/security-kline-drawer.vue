@@ -9,6 +9,33 @@
     </template>
 
     <section :class="['market-terminal', { 'drawing-open': drawingPanelOpen, 'pattern-open': patternVisible }]">
+      <div class="instrument-strip">
+        <div class="instrument-identity">
+          <div class="identity-line">
+            <span :class="['market-dot', marketStatusMeta.dot]"></span>
+            <strong>{{ security?.securityName || '--' }}</strong>
+            <span>{{ security?.symbol || '--' }}</span>
+            <a-tag :color="marketStatusMeta.color">{{ marketStatusMeta.label }}</a-tag>
+          </div>
+          <small>{{ activePeriodLabel }} · {{ activeChartType === 'line' ? '折线' : 'K线' }}</small>
+        </div>
+        <div class="live-price">
+          <strong :class="priceClass(displayChangeAmount)">{{ formatChartPrice(displayPrice) }}</strong>
+          <span :class="priceClass(displayChangeAmount)">{{ formatSigned(displayChangeAmount) }}　{{ formatPercent(displayChangePct) }}</span>
+        </div>
+        <div class="quote-metric-list">
+          <div v-for="item in quoteMetricItems" :key="item.label">
+            <span>{{ item.label }}</span>
+            <strong>{{ item.value }}</strong>
+          </div>
+        </div>
+        <div class="quote-clock">
+          <span>行情时间</span>
+          <strong>{{ realtimeQuote?.quoteTime || latestHistory?.tradeDate || '--' }}</strong>
+          <small>{{ viewMode === 'minute' ? `服务刷新 ${intradayFetchedAt || '--'}` : '前复权历史行情' }}</small>
+        </div>
+      </div>
+
       <header class="terminal-toolbar">
         <nav class="period-tabs" aria-label="行情周期">
           <button
@@ -43,98 +70,82 @@
           </a-dropdown>
         </nav>
         <div class="terminal-actions">
-          <a-select
-            v-if="viewMode === 'history'"
-            v-model:value="adjustType"
-            size="small"
-            class="adjust-select"
-            :options="adjustOptions"
-            @change="handleAdjustTypeChange"
-          />
-          <span class="source-badge"><i></i>AKShare</span><span v-if="cacheBadgeText" class="cache-badge">{{ cacheBadgeText }}</span>
-          <div class="chart-type-switch">
-            <a-tooltip title="折线图">
-              <a-button size="small" type="text" :class="{ active: activeChartType === 'line' }" @click="selectChartType('line')">
-                <LineChartOutlined />
-              </a-button>
+          <div class="toolbar-group data-group">
+            <a-select
+              v-if="viewMode === 'history'"
+              v-model:value="adjustType"
+              size="small"
+              class="adjust-select"
+              :options="adjustOptions"
+              @change="handleAdjustTypeChange"
+            />
+            <span class="source-badge"><i></i>AKShare</span>
+            <span v-if="cacheBadgeText" class="cache-badge">{{ cacheBadgeText }}</span>
+          </div>
+          <div class="toolbar-group chart-group">
+            <span class="toolbar-label">图形</span>
+            <div class="chart-type-switch">
+              <a-tooltip title="折线图">
+                <a-button size="small" type="text" :class="{ active: activeChartType === 'line' }" @click="selectChartType('line')">
+                  <LineChartOutlined />
+                </a-button>
+              </a-tooltip>
+              <a-tooltip title="K线图">
+                <a-button
+                  size="small"
+                  type="text"
+                  :disabled="viewMode === 'history' && historyPeriod === '5d'"
+                  :class="{ active: activeChartType === 'candlestick' }"
+                  @click="selectChartType('candlestick')"
+                >
+                  <StockOutlined />
+                </a-button>
+              </a-tooltip>
+            </div>
+          </div>
+          <div class="toolbar-group analysis-group">
+            <span class="toolbar-label">分析</span>
+            <a-tooltip title="画线分析工具">
+              <a-button size="small" type="text" :class="['tool-icon', { active: drawingPanelOpen }]" @click="toggleDrawingPanel"><EditOutlined /></a-button>
             </a-tooltip>
-            <a-tooltip title="K线图">
-              <a-button
-                size="small"
-                type="text"
-                :disabled="viewMode === 'history' && historyPeriod === '5d'"
-                :class="{ active: activeChartType === 'candlestick' }"
-                @click="selectChartType('candlestick')"
-              >
-                <StockOutlined />
-              </a-button>
+            <a-tooltip :title="patternToolTip">
+              <a-button size="small" type="text" :loading="patternLoading" :disabled="!patternSupported" :class="['tool-icon', { active: patternPanelOpen }]" @click="togglePatternAnalysis"><RadarChartOutlined /></a-button>
+            </a-tooltip>
+            <a-tooltip title="形态历史验证">
+              <a-button size="small" type="text" :disabled="!patternSupported" class="tool-icon" @click="openPatternBacktest"><ExperimentOutlined /></a-button>
+            </a-tooltip>
+            <a-tooltip title="形态参数版本">
+              <a-button v-privilege="'quant:factor:update'" size="small" type="text" class="tool-icon" @click="openPatternConfig"><SettingOutlined /></a-button>
             </a-tooltip>
           </div>
-          <a-tooltip title="画线分析工具">
-            <a-button size="small" type="text" :class="['tool-icon', { active: drawingPanelOpen }]" @click="toggleDrawingPanel"><EditOutlined /></a-button>
-          </a-tooltip>
-          <a-tooltip :title="patternToolTip">
-            <a-button size="small" type="text" :loading="patternLoading" :disabled="!patternSupported" :class="['tool-icon', { active: patternPanelOpen }]" @click="togglePatternAnalysis"><RadarChartOutlined /></a-button>
-          </a-tooltip>
-          <a-tooltip title="形态历史验证">
-            <a-button size="small" type="text" :disabled="!patternSupported" class="tool-icon" @click="openPatternBacktest"><ExperimentOutlined /></a-button>
-          </a-tooltip>
-          <a-tooltip title="形态参数版本">
-            <a-button v-privilege="'quant:factor:update'" size="small" type="text" class="tool-icon" @click="openPatternConfig"><SettingOutlined /></a-button>
-          </a-tooltip>
-          <a-tooltip :title="viewMode === 'minute' ? '刷新实时行情' : '重新加载历史数据'">
-            <a-button size="small" type="text" class="tool-icon" @click="refreshActiveView"><SyncOutlined /></a-button>
-          </a-tooltip>
-          <a-tooltip v-if="viewMode === 'history'" title="同步1500根历史日K">
-            <a-button size="small" type="text" class="tool-icon" :loading="syncing" @click="syncData"><CloudDownloadOutlined /></a-button>
-          </a-tooltip>
+          <div class="toolbar-group refresh-group">
+            <a-tooltip :title="viewMode === 'minute' ? '刷新实时行情' : '重新加载历史数据'">
+              <a-button size="small" type="text" class="tool-icon" @click="refreshActiveView"><SyncOutlined /></a-button>
+            </a-tooltip>
+            <a-tooltip v-if="viewMode === 'history'" title="同步1500根历史日K">
+              <a-button size="small" type="text" class="tool-icon" :loading="syncing" @click="syncData"><CloudDownloadOutlined /></a-button>
+            </a-tooltip>
+          </div>
         </div>
       </header>
 
-      <div class="instrument-strip">
-        <div class="instrument-identity">
-          <div class="identity-line">
-            <span :class="['market-dot', marketStatusMeta.dot]"></span>
-            <strong>{{ security?.securityName || '--' }}</strong>
-            <span>{{ security?.symbol || '--' }}</span>
-            <a-tag :color="marketStatusMeta.color">{{ marketStatusMeta.label }}</a-tag>
-          </div>
-          <small>{{ activePeriodLabel }} · {{ activeChartType === 'line' ? '折线' : 'K线' }}</small>
-        </div>
-        <div class="live-price">
-          <strong :class="priceClass(displayChangeAmount)">{{ formatChartPrice(displayPrice) }}</strong>
-          <span :class="priceClass(displayChangeAmount)">{{ formatSigned(displayChangeAmount) }}　{{ formatPercent(displayChangePct) }}</span>
-        </div>
-        <div class="quote-metric-list">
-          <div v-for="item in quoteMetricItems" :key="item.label">
+      <div class="analysis-strip">
+        <div class="detail-health-strip">
+          <div v-for="item in detailHealthItems" :key="item.label" :class="['detail-health-item', item.level]">
             <span>{{ item.label }}</span>
             <strong>{{ item.value }}</strong>
+            <small>{{ item.tip }}</small>
           </div>
         </div>
-        <div class="quote-clock">
-          <span>行情时间</span>
-          <strong>{{ realtimeQuote?.quoteTime || latestHistory?.tradeDate || '--' }}</strong>
-          <small>{{ viewMode === 'minute' ? `服务刷新 ${intradayFetchedAt || '--'}` : '前复权历史行情' }}</small>
+        <div class="indicator-strip">
+          <strong>{{ activePeriodLabel }}</strong>
+          <span class="indicator-symbol">{{ security?.securityName || '--' }}</span>
+          <span v-for="item in indicatorItems" :key="item.name" :style="{ color: item.color }">
+            {{ item.name }}:{{ formatChartPrice(item.value) }}
+          </span>
+          <span class="indicator-count">{{ activeRows.length }} 根</span>
         </div>
       </div>
-
-
-      <div class="detail-health-strip">
-        <div v-for="item in detailHealthItems" :key="item.label" :class="['detail-health-item', item.level]">
-          <span>{{ item.label }}</span>
-          <strong>{{ item.value }}</strong>
-          <small>{{ item.tip }}</small>
-        </div>
-      </div>
-      <div class="indicator-strip">
-        <strong>{{ activePeriodLabel }}</strong>
-        <span class="indicator-symbol">{{ security?.securityName || '--' }}</span>
-        <span v-for="item in indicatorItems" :key="item.name" :style="{ color: item.color }">
-          {{ item.name }}:{{ formatChartPrice(item.value) }}
-        </span>
-        <span class="indicator-count">{{ activeRows.length }} 根</span>
-      </div>
-
       <div v-if="viewMode === 'minute' && selectedMinuteRow" class="selected-point-strip">
         <div class="selected-point-title">
           <strong>{{ selectedMinuteTitle }}</strong>
@@ -156,6 +167,10 @@
         @command="handleDrawingCommand"
         @close="closeDrawingPanel"
       />
+      <div v-if="drawingPanelOpen" :class="['drawing-sync-strip', drawingSaveState.status]">
+        <span>{{ drawingSaveState.label }}</span>
+        <small>{{ drawingSaveState.message }}</small>
+      </div>
 
       <KlinePatternAnalysisPanel
         v-if="patternVisible"
@@ -212,19 +227,19 @@
 
   const terminalPeriods = [
     { key: 'minute-1', label: '分时', mode: 'minute', period: '1', chartType: 'candlestick' },
-    { key: 'history-day', label: '日线', mode: 'history', period: 'day', chartType: 'candlestick' },
-    { key: 'history-week', label: '周线', mode: 'history', period: 'week', chartType: 'candlestick' },
-    { key: 'history-month', label: '月线', mode: 'history', period: 'month', chartType: 'candlestick' },
+    { key: 'history-day', label: '日K', mode: 'history', period: 'day', chartType: 'candlestick' },
+    { key: 'history-week', label: '周K', mode: 'history', period: 'week', chartType: 'candlestick' },
+    { key: 'history-month', label: '月K', mode: 'history', period: 'month', chartType: 'candlestick' },
     { key: 'history-5d', label: '5日', mode: 'history', period: '5d', chartType: 'line' },
-    { key: 'history-quarter', label: '季线', mode: 'history', period: 'quarter', chartType: 'candlestick' },
-    { key: 'history-year', label: '年线', mode: 'history', period: 'year', chartType: 'candlestick' },
+    { key: 'history-quarter', label: '季K', mode: 'history', period: 'quarter', chartType: 'candlestick' },
+    { key: 'history-year', label: '年K', mode: 'history', period: 'year', chartType: 'candlestick' },
     { key: 'minute-5', label: '5分', mode: 'minute', period: '5', chartType: 'candlestick' },
     { key: 'minute-15', label: '15分', mode: 'minute', period: '15', chartType: 'candlestick' },
     { key: 'minute-30', label: '30分', mode: 'minute', period: '30', chartType: 'candlestick' },
     { key: 'minute-60', label: '60分', mode: 'minute', period: '60', chartType: 'candlestick' },
   ];
-  const primaryPeriods = terminalPeriods.filter((item) => ['minute-1', 'history-day', 'history-week', 'history-month'].includes(item.key));
-  const extendedHistoryPeriods = terminalPeriods.filter((item) => ['history-5d', 'history-quarter', 'history-year'].includes(item.key));
+  const primaryPeriods = terminalPeriods.filter((item) => ['minute-1', 'history-5d', 'history-day', 'history-week', 'history-month'].includes(item.key));
+  const extendedHistoryPeriods = terminalPeriods.filter((item) => ['history-quarter', 'history-year'].includes(item.key));
   const extendedMinutePeriods = terminalPeriods.filter((item) => item.mode === 'minute' && item.period !== '1');
   const adjustOptions = [
     { label: '前复权', value: 'forward' },
@@ -283,7 +298,13 @@
     tool: 'select', style: { color: '#f4c20d', width: 2, lineType: 'solid' }, selectedId: undefined,
     count: 0, canUndo: false, canRedo: false, locked: false, visible: true, drawing: false,
   });
-  const drawingManager = createKlineDrawingManager({ onStateChange: (state) => { drawingState.value = state; } });
+  const drawingSaveState = ref({ status: 'idle', label: '画线本地缓存', message: '打开画线工具后会自动加载服务器快照' });
+  let drawingSaveTimer;
+  let drawingRemoteContextKey = '';
+  const drawingManager = createKlineDrawingManager({
+    onStateChange: (state) => { drawingState.value = state; },
+    onSnapshotChange: (snapshot) => scheduleSaveDrawingSnapshot(snapshot),
+  });
   const patternBacktestModalRef = ref();
   const patternConfigModalRef = ref();
   const patternPanelOpen = ref(false);
@@ -409,6 +430,7 @@ const marketStatusMeta = computed(() => {
 
   function close() {
     visible.value = false;
+    if (drawingSaveTimer) clearTimeout(drawingSaveTimer);
     drawingManager.cancel();
     stopRealtimeTimer();
   }
@@ -766,15 +788,84 @@ const marketStatusMeta = computed(() => {
     }
   }
 
+  function drawingContext(mode = viewMode.value, period = mode === 'history' ? historyPeriod.value : minutePeriod.value) {
+    if (!security.value?.securityId) return undefined;
+    return {
+      securityId: security.value.securityId,
+      chartMode: mode,
+      period,
+      adjustType: mode === 'history' ? adjustType.value : 'realtime',
+    };
+  }
+
+  function drawingContextKey(context) {
+    if (!context) return '';
+    return [context.securityId, context.chartMode, context.period, context.adjustType].join(':');
+  }
+
   function drawingStorageKey(mode, period) {
     const employeeId = userStore.employeeId || 'anonymous';
-    const securityId = security.value?.securityId || security.value?.symbol || 'unknown';
-    const adjustment = mode === 'history' ? adjustType.value : 'realtime';
-    return ['hengce:kline-drawings:v1', employeeId, securityId, mode, period, adjustment].join(':');
+    const context = drawingContext(mode, period);
+    return ['hengce:kline-drawings:v1', employeeId, context?.securityId || 'unknown', context?.chartMode || mode, context?.period || period, context?.adjustType || 'forward'].join(':');
   }
 
   function attachDrawingChart(chartInstance, labels, mode, period) {
+    const context = drawingContext(mode, period);
     drawingManager.attach(chartInstance, { labels, storageKey: drawingStorageKey(mode, period) });
+    loadServerDrawingSnapshot(context);
+  }
+
+  async function loadServerDrawingSnapshot(context) {
+    const key = drawingContextKey(context);
+    if (!key || drawingRemoteContextKey === key) return;
+    drawingRemoteContextKey = key;
+    drawingSaveState.value = { status: 'loading', label: '正在加载画线', message: '优先读取服务器保存的标注，本地缓存作为兜底' };
+    try {
+      const response = await quantApi.getKlineDrawing(context);
+      if (drawingContextKey(drawingContext()) !== key) return;
+      const payloadJson = response?.data?.payloadJson;
+      if (payloadJson) {
+        drawingManager.replaceSnapshot(JSON.parse(payloadJson));
+        drawingSaveState.value = { status: 'synced', label: '画线已同步', message: `服务器快照 ${response.data.drawingCount || 0} 个标注` };
+      } else {
+        drawingSaveState.value = { status: 'idle', label: '使用本地画线', message: '服务器暂无快照，新画线会自动保存' };
+      }
+    } catch (error) {
+      smartSentry.captureError(error);
+      drawingSaveState.value = { status: 'local', label: '画线本地暂存', message: '服务器快照加载失败，当前使用浏览器本地缓存' };
+    }
+  }
+
+  function scheduleSaveDrawingSnapshot(snapshot) {
+    const context = drawingContext();
+    if (!context) return;
+    const key = drawingContextKey(context);
+    if (drawingSaveTimer) clearTimeout(drawingSaveTimer);
+    drawingSaveState.value = { status: 'saving', label: '画线待保存', message: '正在准备同步到服务器' };
+    drawingSaveTimer = setTimeout(() => saveDrawingSnapshot(context, key, snapshot), 800);
+  }
+
+  async function saveDrawingSnapshot(context, key, snapshot) {
+    try {
+      const drawingCount = Array.isArray(snapshot?.drawings) ? snapshot.drawings.length : 0;
+      if (!drawingCount && !snapshot?.locked && !snapshot?.hidden) {
+        await quantApi.deleteKlineDrawing(context);
+        if (drawingContextKey(drawingContext()) === key) drawingSaveState.value = { status: 'synced', label: '画线已清空', message: '服务器快照已删除' };
+        return;
+      }
+      const payloadJson = JSON.stringify(snapshot || { version: 1, drawings: [] });
+      await quantApi.saveKlineDrawing({
+        ...context,
+        drawingCount,
+        lockedFlag: Boolean(snapshot?.locked),
+        hiddenFlag: Boolean(snapshot?.hidden),
+        payloadJson,
+      });
+      if (drawingContextKey(drawingContext()) === key) drawingSaveState.value = { status: 'synced', label: '画线已同步', message: `${drawingCount} 个标注已保存到服务器` };
+    } catch (error) {
+      smartSentry.captureError(error);
+      if (drawingContextKey(drawingContext()) === key) drawingSaveState.value = { status: 'local', label: '画线本地暂存', message: '服务器保存失败，已保留在本地缓存' };
+    }
   }
 
   function handleMinuteChartClick(params) {
@@ -910,7 +1001,22 @@ const marketStatusMeta = computed(() => {
       animation: false,
       backgroundColor: terminalColors.background,
       textStyle: { color: terminalColors.text, fontFamily: 'Arial, Microsoft YaHei, sans-serif' },
-      axisPointer: { link: [{ xAxisIndex: 'all' }], label: { backgroundColor: '#2f83aa' } },
+      axisPointer: {
+        link: [{ xAxisIndex: 'all' }],
+        snap: true,
+        label: {
+          show: true,
+          margin: 6,
+          padding: [3, 7],
+          borderRadius: 4,
+          backgroundColor: '#0f1720',
+          color: '#dbe6f3',
+          borderColor: '#405061',
+          borderWidth: 1,
+          fontSize: 11,
+        },
+        lineStyle: { color: 'rgba(219,230,243,.68)', width: 1, type: 'dashed' },
+      },
     };
   }
 
@@ -929,7 +1035,11 @@ const marketStatusMeta = computed(() => {
     const common = {
       type: 'category', data: labels, boundaryGap: true,
       axisLine: { lineStyle: { color: '#3a4049' } }, axisTick: { show: false },
-      axisPointer: { lineStyle: { color: '#9ba4af', type: 'dashed' } },
+      axisPointer: {
+        snap: true,
+        lineStyle: { color: 'rgba(219,230,243,.68)', width: 1, type: 'dashed' },
+        label: { backgroundColor: '#0f1720', color: '#dbe6f3', borderColor: '#405061', borderWidth: 1 },
+      },
     };
     return [
       { ...common, axisLabel: { show: false } },
@@ -960,7 +1070,25 @@ const marketStatusMeta = computed(() => {
   }
 
   function createTooltip(formatter) {
-    return { trigger: 'axis', axisPointer: { type: 'cross' }, backgroundColor: 'rgba(20,23,29,.96)', borderColor: '#45505d', textStyle: { color: '#e4e8ee', fontSize: 12 }, extraCssText: 'box-shadow:0 8px 28px rgba(0,0,0,.35);', formatter };
+    return {
+      trigger: 'axis',
+      confine: true,
+      transitionDuration: 0,
+      axisPointer: {
+        type: 'cross',
+        snap: true,
+        crossStyle: { color: 'rgba(219,230,243,.72)', width: 1, type: 'dashed' },
+        lineStyle: { color: 'rgba(219,230,243,.72)', width: 1, type: 'dashed' },
+        label: { backgroundColor: '#101820', borderColor: '#425061', borderWidth: 1, color: '#e8eef7', padding: [3, 7] },
+      },
+      backgroundColor: 'rgba(11,15,20,.98)',
+      borderColor: 'rgba(76,91,110,.95)',
+      borderWidth: 1,
+      padding: 0,
+      textStyle: { color: '#e4e8ee', fontSize: 12 },
+      extraCssText: 'border-radius:10px;box-shadow:0 12px 34px rgba(0,0,0,.45);backdrop-filter:blur(8px);',
+      formatter,
+    };
   }
 
   function createPriceLine(name, rows) {
@@ -1170,7 +1298,8 @@ const marketStatusMeta = computed(() => {
   }
 
   function tooltipHtml(title, status, rows) {
-    return [`<div class="kline-tooltip-title"><strong>${title || '--'}</strong><span>${status}</span></div>`, ...rows.map(([label, value, color]) => `<div class="kline-tooltip-row"><span>${label}</span><strong${color ? ` style="color:${color}"` : ''}>${value}</strong></div>`)].join('');
+    const content = rows.map(([label, value, color], index) => `<div class="kline-tooltip-row ${index < 6 ? 'major' : ''}"><span>${label}</span><strong${color ? ` style="color:${color}"` : ''}>${value}</strong></div>`).join('');
+    return `<div class="kline-tooltip-card"><div class="kline-tooltip-title"><strong>${title || '--'}</strong><span>${status || '行情'}</span></div><div class="kline-tooltip-grid">${content}</div><div class="kline-tooltip-hint">十字光标定位 · 滚轮缩放 · 拖拽平移</div></div>`;
   }
 
   function formatHistoryAxis(value) {
@@ -1221,6 +1350,7 @@ const marketStatusMeta = computed(() => {
   onMounted(() => window.addEventListener('resize', resizeCharts));
   onBeforeUnmount(() => {
     stopRealtimeTimer();
+    if (drawingSaveTimer) clearTimeout(drawingSaveTimer);
     window.removeEventListener('resize', resizeCharts);
     drawingManager.destroy();
     historyChart?.dispose();
@@ -1237,52 +1367,59 @@ const marketStatusMeta = computed(() => {
   .drawer-title strong { overflow: hidden; color: #f1f4f8; font-size: 16px; text-overflow: ellipsis; white-space: nowrap; }
   .drawer-title span { color: #929ba7; font-size: 12px; }
   .drawer-title :deep(.ant-tag) { margin-inline-end: 0; }
-  .market-terminal { min-width: 900px; min-height: calc(100vh - 56px); color: #d8dde6; background: #16181d; }
-  .terminal-toolbar { display: flex; align-items: center; justify-content: space-between; min-height: 42px; padding: 5px 14px; border-bottom: 1px solid #30353d; background: #202329; }
-  .period-tabs { display: flex; align-items: stretch; gap: 3px; }
-  .period-tab { min-width: 48px; height: 28px; padding: 0 10px; border: 1px solid #3a4049; border-radius: 2px; outline: 0; color: #bdc4cd; background: #292d34; font-size: 12px; cursor: pointer; transition: border-color .15s, color .15s, background .15s; }
-  .period-tab:hover { border-color: #4986a8; color: #fff; }
-  .period-tab.active { border-color: #168cc5; color: #fff; background: #126b98; }
-  .more-period-tab { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 78px; }
-  .terminal-actions { display: flex; align-items: center; gap: 6px; }
-  .adjust-select { width: 104px; }
-  .adjust-select :deep(.ant-select-selector) { border-color: #3a4049 !important; color: #d5dbe3 !important; background: #292d34 !important; }
-  .adjust-select :deep(.ant-select-arrow) { color: #89929d; }
-  .source-badge { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border: 1px solid #343b44; color: #8f99a5; font-size: 11px; }
-  .cache-badge { height: 24px; padding: 0 8px; border: 1px solid #3a414b; color: #f0b849; font-size: 11px; line-height: 22px; background: #262a31; }
-  .source-badge i { width: 6px; height: 6px; border-radius: 50%; background: #00d16f; box-shadow: 0 0 0 3px rgba(0,209,111,.12); }
-  .chart-type-switch { display: flex; border: 1px solid #3a4049; }
-  .chart-type-switch :deep(.ant-btn) { width: 30px; height: 26px; border-radius: 0; color: #89929d; }
-  .chart-type-switch :deep(.ant-btn + .ant-btn) { border-left: 1px solid #3a4049; }
-  .chart-type-switch :deep(.ant-btn.active) { color: #29b6f6; background: #263844; }
-  .tool-icon { width: 30px; color: #a7afb9 !important; }
-  .tool-icon:hover { color: #29b6f6 !important; background: #2a3038 !important; }
-  .tool-icon.active { color: #29b6f6 !important; background: #263844 !important; }
-  .instrument-strip { display: grid; grid-template-columns: minmax(190px, 1.1fr) 170px minmax(520px, 3fr) minmax(190px, 1fr); min-height: 78px; border-bottom: 1px solid #30353d; background: #1b1e24; }
-  .instrument-strip > div { min-width: 0; padding: 13px 18px; border-right: 1px solid #30353d; }
+  .market-terminal { min-width: 900px; min-height: calc(100vh - 56px); color: #d8dde6; background: radial-gradient(circle at 18% 0, rgba(41,182,246,.08), transparent 28%), #14171c; }
+  .instrument-strip { position: sticky; top: 0; z-index: 6; display: grid; grid-template-columns: minmax(210px, 1.05fr) 176px minmax(500px, 2.7fr) minmax(210px, .95fr); min-height: 86px; border-bottom: 1px solid #303844; background: linear-gradient(135deg, #1d2128 0%, #171a20 68%, #15181e 100%); box-shadow: 0 10px 28px rgba(0,0,0,.18); }
+  .instrument-strip > div { position: relative; min-width: 0; padding: 15px 18px; border-right: 1px solid rgba(68,78,92,.72); }
   .instrument-strip > div:last-child { border-right: 0; }
-  .identity-line { display: flex; align-items: center; gap: 7px; }
-  .identity-line strong { overflow: hidden; color: #f2f5f8; font-size: 16px; text-overflow: ellipsis; white-space: nowrap; }
-  .identity-line > span:not(.market-dot) { color: #8e98a4; font-size: 12px; }
-  .identity-line :deep(.ant-tag) { margin-inline-end: 0; }
-  .instrument-identity small { display: block; margin-top: 8px; color: #717b87; }
+  .instrument-identity::before { position: absolute; left: 0; top: 16px; bottom: 16px; width: 3px; border-radius: 0 3px 3px 0; background: linear-gradient(180deg, #29b6f6, #f0b849); content: ''; }
+  .identity-line { display: flex; align-items: center; gap: 8px; }
+  .identity-line strong { overflow: hidden; color: #f5f7fa; font-size: 17px; letter-spacing: .2px; text-overflow: ellipsis; white-space: nowrap; }
+  .identity-line > span:not(.market-dot) { color: #8f9aaa; font-size: 12px; }
+  .identity-line :deep(.ant-tag) { margin-inline-end: 0; border-radius: 999px; }
+  .instrument-identity small { display: block; margin-top: 9px; color: #778393; }
   .market-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: #68717d; }
-  .market-dot.online { background: #ff3b3b; box-shadow: 0 0 0 4px rgba(255,59,59,.1); }
-  .market-dot.waiting { background: #f4c20d; }
-  .market-dot.closed { background: #00d16f; }
+  .market-dot.online { background: #ff3b3b; box-shadow: 0 0 0 5px rgba(255,59,59,.11); }
+  .market-dot.waiting { background: #f4c20d; box-shadow: 0 0 0 5px rgba(244,194,13,.1); }
+  .market-dot.closed { background: #00d16f; box-shadow: 0 0 0 5px rgba(0,209,111,.1); }
   .live-price { display: flex; flex-direction: column; justify-content: center; }
-  .live-price strong { color: #eef2f6; font-size: 28px; line-height: 1; }
+  .live-price strong { color: #eef2f6; font-size: 31px; line-height: 1; font-family: DINAlternate, DIN, Arial, sans-serif; letter-spacing: .4px; }
   .live-price span { margin-top: 8px; color: #9ba4af; font-size: 12px; }
-  .quote-metric-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 18px; }
-  .quote-metric-list > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .quote-metric-list span, .quote-clock span, .quote-clock small { color: #757f8b; font-size: 11px; white-space: nowrap; }
-  .quote-metric-list strong { overflow: hidden; color: #cdd3db; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+  .quote-metric-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px 18px; align-content: center; }
+  .quote-metric-list > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; padding: 0 2px 6px; border-bottom: 1px dashed rgba(73,84,98,.42); }
+  .quote-metric-list span, .quote-clock span, .quote-clock small { color: #758191; font-size: 11px; white-space: nowrap; }
+  .quote-metric-list strong { overflow: hidden; color: #d5dbe4; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
   .quote-clock { display: flex; flex-direction: column; justify-content: center; }
-  .quote-clock strong { margin: 5px 0; overflow: hidden; color: #cfd5dd; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+  .quote-clock strong { margin: 6px 0; overflow: hidden; color: #dbe1e8; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
   .price-up { color: #ff4d4f !important; }
   .price-down { color: #00d16f !important; }
-  .detail-health-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; padding: 10px 12px; border-bottom: 1px solid #2d323a; background: #181b20; }
-  .detail-health-item { min-width: 0; padding: 8px 10px; border: 1px solid #303844; border-radius: 8px; background: #20242b; }
+  .terminal-toolbar { position: sticky; top: 86px; z-index: 5; display: flex; align-items: center; justify-content: space-between; min-height: 46px; padding: 7px 14px; border-bottom: 1px solid #2f3742; background: rgba(28,32,39,.96); backdrop-filter: blur(10px); }
+  .period-tabs { display: flex; align-items: stretch; gap: 5px; }
+  .period-tab { min-width: 50px; height: 30px; padding: 0 11px; border: 1px solid #3b4450; border-radius: 7px; outline: 0; color: #bdc6d1; background: #252a32; font-size: 12px; cursor: pointer; transition: border-color .15s, color .15s, background .15s, box-shadow .15s; }
+  .period-tab:hover { border-color: #4fa8d8; color: #fff; background: #2b333d; }
+  .period-tab.active { border-color: #29b6f6; color: #fff; background: linear-gradient(135deg, #126b98, #0f89bd); box-shadow: 0 6px 16px rgba(41,182,246,.18); }
+  .more-period-tab { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 84px; }
+  .terminal-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; }
+  .toolbar-group { display: inline-flex; align-items: center; gap: 5px; min-height: 31px; padding: 3px 5px; border: 1px solid rgba(63,73,86,.86); border-radius: 10px; background: linear-gradient(180deg, rgba(39,45,54,.96), rgba(29,34,42,.96)); box-shadow: inset 0 1px 0 rgba(255,255,255,.035); }
+  .toolbar-label { padding: 0 4px 0 3px; color: #788493; font-size: 11px; line-height: 1; white-space: nowrap; }
+  .data-group { padding-left: 7px; }
+  .refresh-group { padding: 3px; }
+  .adjust-select { width: 104px; }
+  .adjust-select :deep(.ant-select-selector) { height: 25px !important; border-color: #3a4049 !important; color: #d5dbe3 !important; background: #20262e !important; border-radius: 8px !important; }
+  .adjust-select :deep(.ant-select-selection-item) { line-height: 23px !important; }
+  .adjust-select :deep(.ant-select-arrow) { color: #89929d; }
+  .source-badge { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border: 1px solid #37414c; border-radius: 999px; color: #93a0ad; font-size: 11px; background: rgba(255,255,255,.02); white-space: nowrap; }
+  .cache-badge { height: 24px; padding: 0 9px; border: 1px solid #42402d; border-radius: 999px; color: #f0b849; font-size: 11px; line-height: 22px; background: rgba(240,184,73,.08); white-space: nowrap; }
+  .source-badge i { width: 6px; height: 6px; border-radius: 50%; background: #00d16f; box-shadow: 0 0 0 3px rgba(0,209,111,.12); }
+  .chart-type-switch { display: flex; overflow: hidden; border: 1px solid #3a4049; border-radius: 8px; background: #20262e; }
+  .chart-type-switch :deep(.ant-btn) { width: 31px; height: 25px; border-radius: 0; color: #89929d; }
+  .chart-type-switch :deep(.ant-btn + .ant-btn) { border-left: 1px solid #3a4049; }
+  .chart-type-switch :deep(.ant-btn.active) { color: #38bdf8; background: linear-gradient(180deg, #263d4b, #21323d); }
+  .tool-icon { width: 29px; height: 25px; border-radius: 8px; color: #a7afb9 !important; }
+  .tool-icon:hover { color: #38bdf8 !important; background: #27313c !important; }
+  .tool-icon.active { color: #38bdf8 !important; background: #243a48 !important; box-shadow: inset 0 0 0 1px rgba(56,189,248,.18); }
+  .analysis-strip { display: grid; grid-template-columns: minmax(410px, 1.35fr) minmax(360px, 1fr); gap: 10px; padding: 10px 12px; border-bottom: 1px solid #2d323a; background: linear-gradient(180deg, #171a20 0%, #15181d 100%); }
+  .detail-health-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; min-width: 0; }
+  .detail-health-item { min-width: 0; padding: 8px 10px; border: 1px solid #303844; border-radius: 10px; background: linear-gradient(180deg, #20252d, #1b2027); }
   .detail-health-item span { display: block; color: #77808c; font-size: 11px; }
   .detail-health-item strong { display: block; margin-top: 4px; overflow: hidden; color: #dce2ea; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
   .detail-health-item small { display: block; margin-top: 4px; overflow: hidden; color: #747e8a; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
@@ -1292,18 +1429,25 @@ const marketStatusMeta = computed(() => {
   .detail-health-item.warn strong { color: #f4c20d; }
   .detail-health-item.bad { border-color: rgba(255,77,79,.35); }
   .detail-health-item.bad strong { color: #ff4d4f; }
-  .indicator-strip { display: flex; align-items: center; gap: 13px; min-height: 34px; padding: 5px 16px; border-bottom: 1px solid #2d323a; color: #aeb6c0; background: #181b20; font-size: 12px; }
+  .indicator-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 100%; padding: 10px 12px; border: 1px solid #303844; border-radius: 10px; color: #aeb6c0; background: linear-gradient(180deg, #20242b, #1b1f26); font-size: 12px; }
   .indicator-strip > strong { color: #f0b849; }
   .indicator-symbol { color: #edf1f5; }
   .indicator-count { margin-left: auto; color: #6f7884; }
-  .chart-stage { min-width: 0; background: #16181d; }
-  .kline-chart { width: 100%; height: calc(100vh - 215px); min-height: 570px; max-height: 760px; }
-  .market-terminal.drawing-open .kline-chart { height: calc(100vh - 257px); min-height: 528px; }
-  .market-terminal.pattern-open .kline-chart { height: calc(100vh - 303px); min-height: 482px; }
-  .market-terminal.drawing-open.pattern-open .kline-chart { height: calc(100vh - 345px); min-height: 440px; }
+  .chart-stage { min-width: 0; margin: 10px 12px 12px; border: 1px solid #262d36; border-radius: 12px; background: #111419; box-shadow: inset 0 1px 0 rgba(255,255,255,.03); }
+  .chart-stage :deep(.ant-spin-nested-loading), .chart-stage :deep(.ant-spin-container) { min-height: inherit; }
+  .kline-chart { width: 100%; height: calc(100vh - 280px); min-height: 540px; max-height: 790px; }
+  .market-terminal.drawing-open .kline-chart { height: calc(100vh - 322px); min-height: 500px; }
+  .market-terminal.pattern-open .kline-chart { height: calc(100vh - 368px); min-height: 450px; }
+  .market-terminal.drawing-open.pattern-open .kline-chart { height: calc(100vh - 410px); min-height: 420px; }
   .chart-empty { height: 520px; padding-top: 150px; background: #16181d; }
   .chart-empty :deep(.ant-empty-description) { color: #727c88; }
-  :global(.period-dropdown-menu.ant-dropdown-menu) { min-width: 230px; padding: 8px; border: 1px solid #3a414b; border-radius: 3px; background: #20242a; box-shadow: 0 10px 28px rgba(0,0,0,.4); }
+  .drawing-sync-strip { display: flex; align-items: center; gap: 10px; height: 25px; padding: 0 14px; border-bottom: 1px solid #30353d; background: #1d2128; font-size: 11px; }
+  .drawing-sync-strip span { color: #d8dde6; }
+  .drawing-sync-strip small { color: #7f8996; }
+  .drawing-sync-strip.synced span { color: #67d39a; }
+  .drawing-sync-strip.saving span, .drawing-sync-strip.loading span { color: #f4c20d; }
+  .drawing-sync-strip.local span { color: #ff9f43; }
+  :global(.period-dropdown-menu.ant-dropdown-menu) { min-width: 230px; padding: 8px; border: 1px solid #3a414b; border-radius: 8px; background: #20242a; box-shadow: 0 10px 28px rgba(0,0,0,.4); }
   :global(.period-dropdown-menu .ant-dropdown-menu-item-group-title) { padding: 5px 8px; color: #8f99a6 !important; font-size: 11px; }
   :global(.period-dropdown-menu .ant-dropdown-menu-item-group-list) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px; margin: 0; }
   :global(.period-dropdown-menu .ant-dropdown-menu-item) { display: flex; align-items: center; min-height: 31px; padding: 5px 9px; color: #d7dde5 !important; font-size: 12px; }
@@ -1312,26 +1456,33 @@ const marketStatusMeta = computed(() => {
   :global(.period-dropdown-menu .ant-dropdown-menu-item.selected) { color: #38bdf8 !important; background: #243642; }
   :global(.period-dropdown-menu .ant-dropdown-menu-item-divider) { border-color: #343a43; }
   :global(.period-dropdown-menu .anticon), :global(.period-check-space) { width: 13px; margin-right: 5px; }
-  :global(.kline-tooltip-title) { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding-bottom: 7px; border-bottom: 1px solid #3b424c; margin-bottom: 5px; }
-  :global(.kline-tooltip-title span) { color: #f0b849; font-size: 11px; }
-  :global(.kline-tooltip-row) { display: flex; justify-content: space-between; gap: 28px; min-width: 178px; line-height: 21px; }
-  :global(.kline-tooltip-row span) { color: #89939f; }
+  :global(.kline-tooltip-card) { width: 248px; overflow: hidden; border-radius: 10px; font-family: Arial, Microsoft YaHei, sans-serif; }
+  :global(.kline-tooltip-title) { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 9px 10px 8px; border-bottom: 1px solid rgba(67,78,92,.82); background: linear-gradient(180deg, rgba(28,35,45,.98), rgba(18,23,31,.98)); }
+  :global(.kline-tooltip-title strong) { overflow: hidden; color: #edf4ff; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+  :global(.kline-tooltip-title span) { flex: 0 0 auto; color: #f0b849; font-size: 11px; }
+  :global(.kline-tooltip-grid) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; padding: 6px 8px 7px; }
+  :global(.kline-tooltip-row) { display: flex; justify-content: space-between; gap: 10px; min-width: 0; padding: 3px 4px; line-height: 18px; }
+  :global(.kline-tooltip-row.major strong) { color: #f2f6fb; font-size: 12px; }
+  :global(.kline-tooltip-row span) { flex: 0 0 auto; color: #89939f; font-size: 11px; }
+  :global(.kline-tooltip-row strong) { overflow: hidden; color: #d5dce6; font-size: 11px; font-weight: 600; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+  :global(.kline-tooltip-hint) { padding: 6px 10px 7px; border-top: 1px solid rgba(67,78,92,.62); color: #6f7a87; background: rgba(255,255,255,.018); font-size: 10px; }
   @media (max-width: 1100px) {
     .market-terminal { min-width: 760px; }
-    .terminal-toolbar { align-items: flex-start; flex-direction: column; gap: 7px; }
-    .period-tabs { overflow-x: auto; width: 100%; padding-bottom: 2px; }
-    .terminal-actions { width: 100%; }
     .instrument-strip { grid-template-columns: 1.2fr .8fr 2fr; }
     .quote-clock { display: none; }
     .instrument-strip > div:nth-child(3) { border-right: 0; }
+    .terminal-toolbar { align-items: flex-start; flex-direction: column; gap: 7px; top: 86px; }
+    .period-tabs { overflow-x: auto; width: 100%; padding-bottom: 2px; }
+    .terminal-actions { width: 100%; justify-content: flex-start; }
+    .analysis-strip { grid-template-columns: 1fr; }
     .kline-chart { height: 620px; }
   }
-.selected-point-strip { margin: 10px 12px 0; padding: 10px 12px; border: 1px solid #2a313b; border-radius: 10px; background: linear-gradient(135deg, rgba(39,169,255,.09), rgba(22,24,29,.96)); display: flex; align-items: center; justify-content: space-between; gap: 14px; }
-.selected-point-title { min-width: 190px; display: flex; flex-direction: column; gap: 4px; }
-.selected-point-title strong { color: #e8edf4; font-size: 13px; }
-.selected-point-title span { color: #7f8a96; font-size: 11px; }
-.selected-point-metrics { flex: 1; display: grid; grid-template-columns: repeat(8, minmax(70px, 1fr)); gap: 8px; }
-.selected-point-metrics div { min-width: 0; }
-.selected-point-metrics span { display: block; color: #76818e; font-size: 11px; }
-.selected-point-metrics strong { display: block; margin-top: 3px; color: #dce2ea; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .selected-point-strip { margin: 10px 12px 0; padding: 10px 12px; border: 1px solid #2a313b; border-radius: 10px; background: linear-gradient(135deg, rgba(39,169,255,.09), rgba(22,24,29,.96)); display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+  .selected-point-title { min-width: 190px; display: flex; flex-direction: column; gap: 4px; }
+  .selected-point-title strong { color: #e8edf4; font-size: 13px; }
+  .selected-point-title span { color: #7f8a96; font-size: 11px; }
+  .selected-point-metrics { flex: 1; display: grid; grid-template-columns: repeat(8, minmax(70px, 1fr)); gap: 8px; }
+  .selected-point-metrics div { min-width: 0; }
+  .selected-point-metrics span { display: block; color: #76818e; font-size: 11px; }
+  .selected-point-metrics strong { display: block; margin-top: 3px; color: #dce2ea; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>

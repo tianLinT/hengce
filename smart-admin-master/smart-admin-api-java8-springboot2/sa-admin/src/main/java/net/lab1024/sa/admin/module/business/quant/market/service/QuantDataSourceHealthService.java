@@ -46,7 +46,7 @@ public class QuantDataSourceHealthService {
      * 请求外部数据源前调用。若熔断未恢复，直接抛出可读业务异常，避免继续打到不可用源。
      */
     public void assertRequestAllowed(String sourceCode, String sourceName, String baseUrl, String operation) {
-        if (!circuitBreakerConfig.isEnabled()) {
+        if (circuitBreakerConfig == null || !circuitBreakerConfig.isEnabled()) {
             return;
         }
         HealthState state = state(sourceCode, sourceName);
@@ -60,7 +60,7 @@ public class QuantDataSourceHealthService {
                     state.lastOperation = StringUtils.defaultIfBlank(operation, state.lastOperation);
                     state.lastCheckTime = now;
                     state.note = circuitMessage(state, now);
-        notifyCircuitOpen(state, operation, now);
+                    notifyCircuitOpen(state, operation, now);
                     throw new BusinessException(QuantDataSourceErrorClassifier.format(
                             QuantDataSourceErrorClassifier.Category.CIRCUIT_OPEN,
                             state.sourceName, state.lastOperation, state.note));
@@ -208,6 +208,9 @@ public class QuantDataSourceHealthService {
 
     public List<QuantDataSourceHealthTrendVO> trends(int hours) {
         int safeHours = Math.max(1, Math.min(hours, 168));
+        if (healthRecordDao == null) {
+            return Collections.emptyList();
+        }
         try {
             return healthRecordDao.trendSummary(LocalDateTime.now().minusHours(safeHours), safeHours);
         } catch (DataAccessException exception) {
@@ -217,6 +220,9 @@ public class QuantDataSourceHealthService {
 
     public int cleanupHistory(int keepDays) {
         int safeDays = Math.max(7, keepDays);
+        if (healthRecordDao == null) {
+            return 0;
+        }
         try {
             return healthRecordDao.deleteBefore(LocalDateTime.now().minusDays(safeDays));
         } catch (DataAccessException exception) {
@@ -233,7 +239,7 @@ public class QuantDataSourceHealthService {
     }
 
     private void maybeOpenCircuit(HealthState state, String operation, String error, LocalDateTime now) {
-        if (!circuitBreakerConfig.isEnabled()) {
+        if (circuitBreakerConfig == null || !circuitBreakerConfig.isEnabled()) {
             return;
         }
         int threshold = Math.max(1, circuitBreakerConfig.getFailureThreshold());
@@ -265,6 +271,9 @@ public class QuantDataSourceHealthService {
 
 
     private void notifyCircuitOpen(HealthState state, String operation, LocalDateTime now) {
+        if (opsNotificationService == null) {
+            return;
+        }
         try {
             String content = opsNotificationService.htmlLine("数据源", state.sourceName + " / " + state.sourceCode)
                     + opsNotificationService.htmlLine("操作", StringUtils.defaultIfBlank(operation, state.lastOperation))
@@ -299,6 +308,7 @@ public class QuantDataSourceHealthService {
             // 兼容未执行增量SQL的环境：健康趋势落库失败不影响行情请求主链路。
         }
     }
+
     private void persistCache(String sourceCode, boolean hit) {
         if (healthRecordDao == null) {
             return;
@@ -309,6 +319,7 @@ public class QuantDataSourceHealthService {
             // 同上，表不存在时静默降级为内存统计。
         }
     }
+
     private void persistFallback(String sourceCode, String reason) {
         if (healthRecordDao == null) {
             return;
@@ -319,6 +330,7 @@ public class QuantDataSourceHealthService {
             // 同上，表不存在时静默降级为内存统计。
         }
     }
+
     private LocalDateTime bucketNow() {
         return LocalDateTime.now().withSecond(0).withNano(0);
     }

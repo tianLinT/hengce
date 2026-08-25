@@ -17,7 +17,7 @@
       <template #bodyCell="{ column, record }">
         <template v-if="column.dataIndex === 'periods'"><a-tag color="blue">MA{{ record.shortPeriod }}</a-tag><a-tag color="orange">MA{{ record.longPeriod }}</a-tag></template>
         <template v-else-if="column.dataIndex === 'actions'">
-          <div class="action-summary"><span>短线下破：{{ actionLabel(record.belowShortAction) }}</span><span>长线下破：{{ actionLabel(record.belowLongAction) }}</span><span>双线上方：{{ actionLabel(record.aboveBothAction) }}</span></div>
+          <div class="action-summary"><span>短线下破：<a-tag :color="actionColor(record.belowShortAction)">{{ actionLabel(record.belowShortAction) }}</a-tag></span><span>长线下破：<a-tag :color="actionColor(record.belowLongAction)">{{ actionLabel(record.belowLongAction) }}</a-tag></span><span>双线上方：<a-tag :color="actionColor(record.aboveBothAction)">{{ actionLabel(record.aboveBothAction) }}</a-tag></span></div>
         </template>
         <template v-else-if="column.dataIndex === 'enabledFlag'"><a-badge :status="record.enabledFlag ? 'success' : 'default'" :text="record.enabledFlag ? '已启用' : '已停用'" /></template>
         <template v-else-if="column.dataIndex === 'action'">
@@ -54,7 +54,7 @@
   import { message, Modal } from 'ant-design-vue';
   import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue';
   import { quantApi } from '/@/api/business/quant/quant-api';
-  import { SIGNAL_ACTION_MAP, SIGNAL_ACTION_OPTIONS } from '/@/constants/business/quant/quant-const';
+  import { SIGNAL_ACTION_OPTIONS, quantActionColor, quantActionLabel } from '/@/constants/business/quant/quant-const';
   import { smartSentry } from '/@/lib/smart-sentry';
 
   const queryForm = reactive({ searchWord: '', enabledFlag: undefined, pageNum: 1, pageSize: 20 });
@@ -86,7 +86,8 @@
     finally { loading.value = false; }
   }
   function search() { queryForm.pageNum = 1; loadData(); }
-  function actionLabel(value) { return SIGNAL_ACTION_MAP[value] || value; }
+  function actionLabel(value) { return quantActionLabel(value); }
+  function actionColor(value) { return quantActionColor(value); }
 
   async function openModal(record) {
     if (!groups.value.length) { const result = await quantApi.listWatchlistGroups(); groups.value = result.data; }

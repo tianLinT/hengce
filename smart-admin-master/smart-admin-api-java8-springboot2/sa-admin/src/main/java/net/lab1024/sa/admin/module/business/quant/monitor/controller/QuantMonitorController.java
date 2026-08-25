@@ -5,10 +5,13 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import net.lab1024.sa.admin.module.business.quant.monitor.domain.form.AlertAcknowledgeForm;
 import net.lab1024.sa.admin.module.business.quant.monitor.domain.form.MonitorPolicySaveForm;
+import net.lab1024.sa.admin.module.business.quant.monitor.domain.form.QuantResourceAlertNotifyForm;
 import net.lab1024.sa.admin.module.business.quant.monitor.domain.form.MonitorReportGenerateForm;
 import net.lab1024.sa.admin.module.business.quant.monitor.domain.form.StrategyStateChangeForm;
 import net.lab1024.sa.admin.module.business.quant.monitor.domain.vo.QuantMonitorOverviewVO;
 import net.lab1024.sa.admin.module.business.quant.monitor.service.QuantMonitorService;
+import net.lab1024.sa.admin.module.business.quant.monitor.service.QuantResourceAlertNotifyService;
+import net.lab1024.sa.base.common.annoation.NoNeedLogin;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -25,6 +28,7 @@ import javax.validation.Valid;
 public class QuantMonitorController {
 
     @Resource private QuantMonitorService monitorService;
+    @Resource private QuantResourceAlertNotifyService resourceAlertNotifyService;
 
     @GetMapping("/overview")
     @Operation(summary = "评估统一买入门禁并查询运行监控全景")
@@ -59,5 +63,12 @@ public class QuantMonitorController {
     @SaCheckPermission("quant:monitor:update")
     public ResponseDTO<QuantMonitorOverviewVO> generateReport(@RequestBody @Valid MonitorReportGenerateForm form) {
         return monitorService.generateReport(form);
+    }
+
+    @NoNeedLogin
+    @PostMapping("/internal/resource-alert/pushplus")
+    @Operation(summary = "服务器资源告警上报PushPlus管理员通知", description = "仅供服务器 deploy/scripts/ops-alert-check.sh 使用，必须携带内部密钥。")
+    public ResponseDTO<String> resourceAlertPushPlus(@RequestBody QuantResourceAlertNotifyForm form) {
+        return resourceAlertNotifyService.notifyAdmin(form);
     }
 }

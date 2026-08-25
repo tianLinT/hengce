@@ -93,6 +93,18 @@ def convertible_bond_universe(
         )
     except SecuritySyncDataError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+@app.get("/api/security/indexes")
+def index_universe(
+    force_refresh: bool = Query(False, alias="forceRefresh"),
+) -> dict:
+    try:
+        return SECURITY_SYNC_DATA_SERVICE.indexes(
+            force_refresh=force_refresh
+        )
+    except SecuritySyncDataError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
 @app.get("/api/security/{symbol}/daily")
 def security_daily(
     symbol: str,

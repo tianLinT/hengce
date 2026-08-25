@@ -46,6 +46,7 @@ public class QuantTradabilityEvaluator {
         if (marketRuleService.isSuspendedLike(quote)) return blocked("SUSPENDED_OR_NO_TRADE", "当前盘口无有效成交量/成交额，按疑似停牌或无成交处理");
         if (isBuy(action) && atUpperLimit(security, quote)) return limitBlocked("LIMIT_UP_PRICE", quote, true);
         if (isSell(action) && atLowerLimit(security, quote)) return limitBlocked("LIMIT_DOWN_PRICE", quote, false);
+        if (isBuy(action) && brokeUpperLimit(security, quote)) return blocked("LIMIT_UP_BROKEN_RISK", "盘中曾触及涨停但当前已经打开，属于炸板/弱封风险，保守禁止新增买入");
         BigDecimal minimum = config.getMinAvgMinuteAmount() == null ? BigDecimal.ZERO : config.getMinAvgMinuteAmount();
         BigDecimal average = averageAmount(bars, 20);
         if (minimum.signum() > 0 && average.compareTo(minimum) < 0) return blocked("LOW_LIQUIDITY", "最近完成分钟K平均成交额低于策略门槛");
@@ -64,12 +65,13 @@ public class QuantTradabilityEvaluator {
         BigDecimal ratio = limitOrderRatio(quote);
         boolean strongSeal = ratio != null && ratio.compareTo(STRONG_SEAL_RATIO) >= 0;
         boolean extremeSeal = ratio != null && ratio.compareTo(EXTREME_SEAL_RATIO) >= 0;
-        String code = upper ? (extremeSeal ? "LIMIT_UP_STRONG_SEAL" : strongSeal ? "LIMIT_UP_SEALED" : "LIMIT_UP_PRICE")
-                : (extremeSeal ? "LIMIT_DOWN_STRONG_SEAL" : strongSeal ? "LIMIT_DOWN_SEALED" : "LIMIT_DOWN_PRICE");
+        boolean weakSeal = ratio != null && ratio.signum() >= 0 && !strongSeal;
+        String code = upper ? (extremeSeal ? "LIMIT_UP_STRONG_SEAL" : strongSeal ? "LIMIT_UP_SEALED" : weakSeal ? "LIMIT_UP_WEAK_SEAL" : "LIMIT_UP_PRICE")
+                : (extremeSeal ? "LIMIT_DOWN_STRONG_SEAL" : strongSeal ? "LIMIT_DOWN_SEALED" : weakSeal ? "LIMIT_DOWN_WEAK_SEAL" : "LIMIT_DOWN_PRICE");
         String ratioText = ratio == null ? "封单比不可得" : "封单比约" + ratio.multiply(new BigDecimal("100")).setScale(2, RoundingMode.HALF_UP).toPlainString() + "%";
         String reason;
         if (upper) {
-            reason = "当前价格触及涨停，" + ratioText + "；买入可能排队无法成交或面临炸板风险，保守禁止新增买入";
+            reason = "当前价格触及涨停，" + ratioText + "；买入可能排队无法成交，封单偏弱时还面临炸板风险，保守禁止新增买入";
         } else {
             reason = "当前价格触及跌停，" + ratioText + "；退出风险仍需提示，但不能标记为可稳定成交";
         }
@@ -92,6 +94,18 @@ public class QuantTradabilityEvaluator {
         }
         if (sealVolume == null || sealVolume <= 0) return null;
         return BigDecimal.valueOf(sealVolume).divide(BigDecimal.valueOf(quote.getVolume()), 4, RoundingMode.HALF_UP);
+    }
+    private boolean brokeUpperLimit(QuantSecurityEntity security, RealtimeQuoteVO quote) {
+        if (quote == null || !positive(quote.getHighPrice()) || !positive(quote.getLastPrice())) return false;
+        BigDecimal upper = null;
+        if (security != null) {
+            QuantMarketRuleService.PriceBand band = marketRuleService.priceBand(security, quote);
+            if (band != null) upper = band.getUpper();
+        }
+        if (!positive(upper)) upper = quote.getUpperLimitPrice();
+        return positive(upper)
+                && quote.getHighPrice().compareTo(upper.subtract(new BigDecimal("0.001"))) >= 0
+                && quote.getLastPrice().compareTo(upper.subtract(new BigDecimal("0.001"))) < 0;
     }
     private boolean atUpperLimit(QuantSecurityEntity security, RealtimeQuoteVO quote) {
         if (security != null) return marketRuleService.atUpperLimit(security, quote);

@@ -1,6 +1,9 @@
 package net.lab1024.sa.admin.module.business.quant.watchlist.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import lombok.extern.slf4j.Slf4j;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeQuoteVO;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
@@ -21,6 +24,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import javax.annotation.Resource;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -35,6 +42,7 @@ import java.util.stream.Collectors;
  *
  * <p>负责自选分组和条目的归属校验、增删改查，以及分组行情的批量获取。</p>
  */
+@Slf4j
 @Service
 public class QuantWatchlistService {
 
@@ -44,6 +52,8 @@ public class QuantWatchlistService {
     private QuantWatchlistItemDao itemDao;
     @Resource
     private QuantMarketService marketService;
+    @Resource
+    private QuantDailyQuoteDao dailyQuoteDao;
 
     @Transactional(rollbackFor = Exception.class)
     public ResponseDTO<List<WatchlistGroupVO>> listGroups() {
@@ -152,8 +162,17 @@ public class QuantWatchlistService {
         List<QuantSecurityEntity> securities = marketService.getSecurities(securityIds);
         Map<Long, QuantSecurityEntity> securityMap = securities.stream()
                 .collect(Collectors.toMap(QuantSecurityEntity::getSecurityId, Function.identity()));
-        Map<Long, RealtimeQuoteVO> quoteMap = marketService.getRealtimeQuotes(securities, forceRefresh).stream()
-                .collect(Collectors.toMap(RealtimeQuoteVO::getSecurityId, Function.identity(), (a, b) -> a));
+        Map<Long, RealtimeQuoteVO> quoteMap = new HashMap<>();
+        try {
+            List<RealtimeQuoteVO> realtimeQuotes = marketService.getRealtimeQuotes(securities, forceRefresh);
+            if (realtimeQuotes != null) {
+                quoteMap = realtimeQuotes.stream()
+                        .collect(Collectors.toMap(RealtimeQuoteVO::getSecurityId, Function.identity(), (a, b) -> a));
+            }
+        } catch (Exception e) {
+            log.warn("自选分组实时行情刷新失败，降级为本地自选与最近日K参考 groupId={}, forceRefresh={}, error={}",
+                    groupId, forceRefresh, e.getMessage());
+        }
         List<WatchlistQuoteVO> result = new ArrayList<>();
         for (QuantWatchlistItemEntity item : items) {
             RealtimeQuoteVO quote = quoteMap.get(item.getSecurityId());
@@ -170,14 +189,89 @@ public class QuantWatchlistService {
                 vo.setSecurityType(security.getSecurityType());
             }
             if (quote == null) {
-                vo.setDelayedFlag(true);
-                vo.setTrendStatus("行情暂不可用");
+                fillDailyFallbackQuote(vo, security);
             }
             result.add(vo);
         }
         return ResponseDTO.ok(result);
     }
 
+
+    /**
+     * TickFlow 等实时数据源不可用时，仍然返回本地自选标的，并用最近一根日K做只读参考。
+     *
+     * <p>注意：这里会统一标记 delayedFlag=true，调用方不能把它当作盘中实时价格做交易信号。</p>
+     */
+    private void fillDailyFallbackQuote(WatchlistQuoteVO vo, QuantSecurityEntity security) {
+        vo.setDelayedFlag(true);
+        vo.setSession("DAILY_FALLBACK");
+        if (security == null || security.getSecurityId() == null) {
+            vo.setTrendStatus("行情暂不可用");
+            return;
+        }
+        List<QuantDailyQuoteEntity> history = dailyQuoteDao.selectRecentKlines(security.getSecurityId(), "forward", 60);
+        if (history == null || history.isEmpty()) {
+            vo.setTrendStatus("行情暂不可用");
+            return;
+        }
+        QuantDailyQuoteEntity latest = history.get(0);
+        vo.setLastPrice(latest.getClosePrice());
+        vo.setPrevClose(latest.getPrevClose());
+        vo.setOpenPrice(latest.getOpenPrice());
+        vo.setHighPrice(latest.getHighPrice());
+        vo.setLowPrice(latest.getLowPrice());
+        vo.setVolume(latest.getVolume());
+        vo.setAmount(latest.getAmount());
+        if (latest.getTradeDate() != null) {
+            vo.setQuoteTime(LocalDateTime.of(latest.getTradeDate(), LocalTime.of(15, 0)));
+        }
+        fillChange(vo, latest);
+        vo.setMa26(calculateMa(history, 26));
+        vo.setMa60(calculateMa(history, 60));
+        vo.setTrendStatus(resolveFallbackTrendStatus(vo.getLastPrice(), vo.getMa26(), vo.getMa60()));
+    }
+
+    private void fillChange(WatchlistQuoteVO vo, QuantDailyQuoteEntity latest) {
+        if (latest.getClosePrice() == null || latest.getPrevClose() == null
+                || latest.getPrevClose().compareTo(BigDecimal.ZERO) == 0) {
+            return;
+        }
+        BigDecimal changeAmount = latest.getClosePrice().subtract(latest.getPrevClose());
+        vo.setChangeAmount(changeAmount);
+        vo.setChangePct(changeAmount.divide(latest.getPrevClose(), 6, RoundingMode.HALF_UP));
+    }
+
+    private BigDecimal calculateMa(List<QuantDailyQuoteEntity> descHistory, int period) {
+        if (descHistory == null || descHistory.size() < period) {
+            return null;
+        }
+        BigDecimal sum = BigDecimal.ZERO;
+        int count = 0;
+        for (QuantDailyQuoteEntity item : descHistory) {
+            if (item.getClosePrice() == null) {
+                return null;
+            }
+            sum = sum.add(item.getClosePrice());
+            count++;
+            if (count >= period) {
+                break;
+            }
+        }
+        return count < period ? null : sum.divide(BigDecimal.valueOf(period), 4, RoundingMode.HALF_UP);
+    }
+
+    private String resolveFallbackTrendStatus(BigDecimal price, BigDecimal ma26, BigDecimal ma60) {
+        if (price == null) {
+            return "行情暂不可用";
+        }
+        if (ma60 != null && price.compareTo(ma60) < 0) {
+            return "高风险";
+        }
+        if (ma26 != null && price.compareTo(ma26) < 0) {
+            return "减仓观察";
+        }
+        return "收盘参考";
+    }
     /**
      * 查询当前用户全部自选股票，不触发行情请求。
      *
@@ -256,3 +350,5 @@ public class QuantWatchlistService {
         return employeeId;
     }
 }
+
+

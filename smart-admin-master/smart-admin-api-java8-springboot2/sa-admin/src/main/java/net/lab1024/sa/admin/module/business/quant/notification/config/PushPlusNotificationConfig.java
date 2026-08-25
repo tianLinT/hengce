@@ -44,6 +44,8 @@ public class PushPlusNotificationConfig {
     private int accessKeyRefreshAheadSeconds = 300;
     /** 配置到PushPlus回调URL查询参数secret中，防止公开回调地址被伪造调用。 */
     private String callbackSecret = "";
+    /** 服务器资源告警脚本上报密钥；仅允许运维脚本调用后端内部接口触发管理员通知。 */
+    private String opsAlertSecret = "";
 
     public boolean isOwnerEmployee(Long employeeId) {
         return employeeId != null && employeeId.equals(ownerEmployeeId);
@@ -75,5 +77,9 @@ public class PushPlusNotificationConfig {
     public boolean isOpenApiConfigured() {
         return openApiEnabled && StringUtils.isNotBlank(openApiToken())
                 && StringUtils.isNotBlank(secretKey) && StringUtils.isNotBlank(callbackSecret);
+    }
+
+    public boolean isOpsAlertConfigured() {
+        return StringUtils.isNotBlank(opsAlertSecret);
     }
 }

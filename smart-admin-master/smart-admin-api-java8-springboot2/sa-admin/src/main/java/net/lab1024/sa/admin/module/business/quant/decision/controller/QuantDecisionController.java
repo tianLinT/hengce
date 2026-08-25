@@ -25,6 +25,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayer
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RollingBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioBacktestRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRollingBacktestRunEntity;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorLayerValidationRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantDecisionService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorScoreSnapshotService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorLayerValidationService;
@@ -112,6 +113,12 @@ public class QuantDecisionController {
         return ResponseDTO.ok(factorScoreSnapshotService.listRecent(AdminRequestUtil.getRequestUserId(), securityId, limit));
     }
 
+    @GetMapping("/factor-layer/history")
+    @Operation(summary = "查询因子分层收益验证批次", description = "返回当前用户最近的因子验证批次摘要，用于长期追踪策略参数稳定性。")
+    @SaCheckPermission("quant:decision:query")
+    public ResponseDTO<List<QuantFactorLayerValidationRunEntity>> factorLayerHistory(@RequestParam(defaultValue = "20") int limit) {
+        return ResponseDTO.ok(factorLayerValidationService.history(limit));
+    }
     @PostMapping("/factor-layer/validate")
     @Operation(summary = "执行因子分层收益验证", description = "按历史T日评分和T+n日收益分层，验证高分组是否稳定跑赢低分组。")
     @SaCheckPermission("quant:decision:analyze")

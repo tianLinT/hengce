@@ -1,11 +1,11 @@
 <template>
-  <a-form class="smart-query-form">
+  <a-form class="smart-query-form security-query-panel quant-card">
     <a-row class="smart-query-form-row">
       <a-form-item label="标的" class="smart-query-form-item">
         <a-input v-model:value="queryForm.searchWord" allow-clear placeholder="代码或名称" style="width: 220px" @pressEnter="search" />
       </a-form-item>
       <a-form-item label="类型" class="smart-query-form-item">
-        <a-select v-model:value="queryForm.securityType" allow-clear :options="SECURITY_TYPE_OPTIONS" style="width: 120px" />
+        <a-select v-model:value="queryForm.securityType" allow-clear :options="SECURITY_FILTER_OPTIONS" style="width: 120px" />
       </a-form-item>
       <a-form-item label="市场" class="smart-query-form-item">
         <a-select v-model:value="queryForm.market" allow-clear :options="MARKET_OPTIONS" style="width: 120px" />
@@ -26,12 +26,19 @@
     </a-row>
   </a-form>
 
-  <a-card size="small" :bordered="false">
+  <a-card class="security-center-card quant-card" size="small" :bordered="false">
     <div v-if="coverage.totalCount" class="coverage-panel">
       <div class="coverage-main">
         <span>主数据覆盖率</span>
         <strong>{{ coverage.coveragePct || 0 }}%</strong>
         <em>总标的 {{ coverage.totalCount }}，已覆盖 {{ coverage.availableCount }}，部分覆盖 {{ coverage.partialCount }}，待补齐 {{ coverage.pendingCount }}</em>
+      </div>
+      <div class="coverage-kpis">
+        <article v-for="item in coverageCards" :key="item.label" :class="item.tone">
+          <span>{{ item.label }}</span>
+          <strong>{{ item.value }}</strong>
+          <small>{{ item.note }}</small>
+        </article>
       </div>
       <div class="coverage-types">
         <a-tooltip v-for="item in coverage.typeCoverages" :key="item.securityType" :title="item.note || '基础主数据覆盖情况'">
@@ -42,7 +49,7 @@
       </div>
       <span class="coverage-time">最近同步 {{ coverage.latestMasterDataUpdateTime || '-' }}</span>
     </div>
-    <div class="table-toolbar">
+    <div class="table-toolbar security-toolbar">
       <a-button type="primary" :loading="syncing" v-privilege="'quant:security:sync'" @click="syncSecurities">
         <template #icon><CloudSyncOutlined /></template>同步主数据
       </a-button>
@@ -86,10 +93,20 @@
       <CheckCircleOutlined v-else />
       <span>{{ zhituBatchNote }}</span>
     </div>
-    <a-table size="small" bordered row-key="securityId" :loading="loading" :columns="columns" :data-source="tableData" :pagination="false" :scroll="{ x: 2000 }">
+    <a-table class="security-table quant-table" size="small" bordered row-key="securityId" :loading="loading" :columns="columns" :data-source="tableData" :pagination="false" :scroll="{ x: 2200 }">
+      <template #headerCell="{ column }">
+        <QuantTermLabel :label="column.title" :term="column.dataIndex || column.key" :help="column.help" />
+      </template>
       <template #bodyCell="{ column, record }">
-        <template v-if="column.dataIndex === 'securityType'">
-          <a-tag :color="record.securityType === 'ETF' ? 'cyan' : 'blue'">{{ typeLabel(record.securityType) }}</a-tag>
+        <template v-if="column.dataIndex === 'security'">
+          <div class="security-cell is-clickable" role="button" tabindex="0" @click="openKline(record)" @keydown.enter="openKline(record)">
+            <strong>{{ record.securityName || '-' }}</strong>
+            <span>{{ record.symbol || '-' }} · {{ record.market || '-' }}</span>
+            <small>{{ record.industryName || '行业待补充' }}</small>
+          </div>
+        </template>
+        <template v-else-if="column.dataIndex === 'securityType'">
+          <a-tag :color="typeColor(record.securityType)">{{ typeLabel(record.securityType) }}</a-tag>
         </template>
         <template v-else-if="column.dataIndex === 'industryName'">
           <a-tooltip :title="record.conceptNames ? `概念：${record.conceptNames}` : '暂无概念数据'">
@@ -132,12 +149,14 @@
           </div>
         </template>
         <template v-else-if="column.dataIndex === 'action'">
-          <a-button type="link" size="small" @click="openKline(record)">K线</a-button>
-          <a-button v-if="record.securityType === 'STOCK'" type="link" size="small" @click="openZhituData(record)">知兔资料</a-button>
-          <a-button type="link" size="small" :loading="syncingSecurityId === record.securityId" v-privilege="'quant:security:sync'" @click="syncDailyKline(record)">
-            <CloudDownloadOutlined />同步日K
-          </a-button>
-          <a-button type="link" size="small" v-privilege="'quant:watchlist:update'" @click="openAdd(record)">加入自选</a-button>
+          <div class="row-action-group">
+            <a-button type="primary" size="small" ghost @click="openKline(record)"><LineChartOutlined />K线</a-button>
+            <a-button type="link" size="small" :loading="syncingSecurityId === record.securityId" v-privilege="'quant:security:sync'" @click="syncDailyKline(record)">
+              <CloudDownloadOutlined />同步日K
+            </a-button>
+            <a-button type="link" size="small" v-privilege="'quant:watchlist:update'" @click="openAdd(record)">加自选</a-button>
+            <a-button v-if="record.securityType === 'STOCK'" type="link" size="small" @click="openZhituData(record)">知兔</a-button>
+          </div>
         </template>
       </template>
     </a-table>
@@ -159,6 +178,9 @@
     <a-tabs v-model:activeKey="taskHistoryTab">
       <a-tab-pane key="kline" tab="日K同步">
         <a-table size="small" row-key="taskId" :loading="taskHistoryLoading" :columns="taskColumns" :data-source="taskHistory" :pagination="false" :scroll="{ x: 980 }">
+          <template #headerCell="{ column }">
+            <QuantTermLabel :label="column.title" :term="column.dataIndex || column.key" :help="column.help" />
+          </template>
           <template #bodyCell="{ column, record }">
             <template v-if="column.dataIndex === 'taskStatus'">
               <a-tag :color="taskStatusColor(record.taskStatus)">{{ taskStatusLabel(record.taskStatus) }}</a-tag>
@@ -169,11 +191,18 @@
           </template>
         </a-table>
         <a-divider v-if="selectedTask">任务 {{ selectedTask.taskId }} 明细</a-divider>
-        <a-table v-if="selectedTask" size="small" row-key="detailId" :loading="taskDetailLoading" :columns="detailColumns" :data-source="taskDetails" :pagination="{ pageSize: 10 }" :scroll="{ x: 850 }" />
+        <a-table v-if="selectedTask" size="small" row-key="detailId" :loading="taskDetailLoading" :columns="detailColumns" :data-source="taskDetails" :pagination="{ pageSize: 10 }" :scroll="{ x: 850 }">
+          <template #headerCell="{ column }">
+            <QuantTermLabel :label="column.title" :term="column.dataIndex || column.key" :help="column.help" />
+          </template>
+        </a-table>
       </a-tab-pane>
       <a-tab-pane key="security" tab="主数据同步">
         <a-alert class="mb12" type="info" show-icon message="主数据同步只写入新增或变更标的，未变化会跳过；失败原因会保留在明细里。" />
         <a-table size="small" row-key="taskId" :loading="securityTaskHistoryLoading" :columns="securityTaskColumns" :data-source="securityTaskHistory" :pagination="false" :scroll="{ x: 1060 }">
+          <template #headerCell="{ column }">
+            <QuantTermLabel :label="column.title" :term="column.dataIndex || column.key" :help="column.help" />
+          </template>
           <template #bodyCell="{ column, record }">
             <template v-if="column.dataIndex === 'taskStatus'">
               <a-tag :color="taskStatusColor(record.taskStatus)">{{ taskStatusLabel(record.taskStatus) }}</a-tag>
@@ -185,6 +214,9 @@
         </a-table>
         <a-divider v-if="selectedSecurityTask">主数据任务 {{ selectedSecurityTask.taskId }} 明细</a-divider>
         <a-table v-if="selectedSecurityTask" size="small" row-key="detailId" :loading="securityTaskDetailLoading" :columns="securityDetailColumns" :data-source="securityTaskDetails" :pagination="{ pageSize: 10 }" :scroll="{ x: 1020 }">
+          <template #headerCell="{ column }">
+            <QuantTermLabel :label="column.title" :term="column.dataIndex || column.key" :help="column.help" />
+          </template>
           <template #bodyCell="{ column, record }">
             <template v-if="column.dataIndex === 'syncAction'">
               <a-tag :color="syncActionColor(record.syncAction)">{{ syncActionLabel(record.syncAction) }}</a-tag>
@@ -298,6 +330,9 @@
             <div class="drawer-section-title"><div><FundProjectionScreenOutlined />财务指标</div><span>按披露日可见 · {{ zhituData.financialFetchedAt || '--' }}</span></div>
             <a-alert class="table-note" type="info" show-icon message="回测仅使用当时已披露的数据，避免引用未来财务信息。" />
             <a-table size="small" row-key="reportDate" :columns="financialColumns" :data-source="zhituData.financialMetrics" :pagination="{ pageSize: 8, hideOnSinglePage: true }" :scroll="{ x: 900, y: 420 }">
+              <template #headerCell="{ column }">
+                <QuantTermLabel :label="column.title" :term="column.dataIndex || column.key" :help="column.help" />
+              </template>
               <template #bodyCell="{ column, record }">
                 <template v-if="column.dataIndex.endsWith('Pct')">{{ formatPercent(record[column.dataIndex]) }}</template>
                 <template v-else-if="column.dataIndex === 'operatingCashRevenueRatio'">{{ formatNumber(record.operatingCashRevenueRatio) }}</template>
@@ -327,7 +362,11 @@
               :data-source="filteredLimitPrices"
               :pagination="limitPricePagination"
               @change="changeLimitTable"
-            />
+            >
+              <template #headerCell="{ column }">
+                <QuantTermLabel :label="column.title" :term="column.dataIndex || column.key" :help="column.help" />
+              </template>
+            </a-table>
           </section>
           <a-empty v-else description="暂无历史涨跌停价格" />
         </a-tab-pane>
@@ -348,6 +387,8 @@
   } from '@ant-design/icons-vue';
   import { quantApi } from '/@/api/business/quant/quant-api';
   import { MARKET_OPTIONS, SECURITY_TYPE_OPTIONS } from '/@/constants/business/quant/quant-const';
+  import { withQuantColumnHelp } from '/@/constants/business/quant/quant-term-glossary';
+  import QuantTermLabel from '/@/views/business/quant/components/QuantTermLabel.vue';
   import { smartSentry } from '/@/lib/smart-sentry';
   import SecurityKlineDrawer from '../components/security-kline-drawer.vue';
 
@@ -357,9 +398,14 @@
     { label: '科创板', value: 'STAR' },
     { label: '北交所', value: 'BSE' },
     { label: 'ETF', value: 'ETF' },
+    { label: '指数', value: 'INDEX' },
     { label: '可转债', value: 'CONVERTIBLE_BOND' },
     { label: '其他', value: 'OTHER' },
   ];
+
+  const SECURITY_FILTER_OPTIONS = SECURITY_TYPE_OPTIONS.some((item) => item.value === 'CONVERTIBLE_BOND')
+    ? SECURITY_TYPE_OPTIONS
+    : [...SECURITY_TYPE_OPTIONS, { label: '可转债', value: 'CONVERTIBLE_BOND' }];
 
   const QUALITY_STATUS_OPTIONS = [
     { label: '完整', value: 'COMPLETE' },
@@ -449,27 +495,33 @@
     ? `${zhituBatchStatus.message} ${zhituBatchStatus.processed}/${zhituBatchStatus.total}，成功 ${zhituBatchStatus.success}，失败 ${zhituBatchStatus.failed}，今日剩余 ${zhituBatchStatus.remainingToday} 次${zhituBatchStatus.currentSecurity ? ` · ${zhituBatchStatus.currentSecurity} / ${zhituBatchStatus.currentDataType}` : ''}`
     : `${zhituBatchStatus.message || '知兔资料补全未执行'}；今日已用 ${zhituBatchStatus.usedToday}/${zhituBatchStatus.dailyLimit} 次`);
 
-  const columns = [
-    { title: '代码', dataIndex: 'symbol', width: 130 },
-    { title: '名称', dataIndex: 'securityName', width: 150 },
-    { title: '类型', dataIndex: 'securityType', width: 85 },
-    { title: '市场', dataIndex: 'market', width: 70 },
-    { title: '行业', dataIndex: 'industryName', width: 120 },
+  const latestKlineDate = computed(() => tableData.value.map((item) => item.latestKlineDate).filter(Boolean).sort().slice(-1)[0] || '-');
+  const coverageCards = computed(() => [
+    { label: '总标的', value: coverage.totalCount || total.value || 0, note: `当前查询 ${total.value || 0} 条`, tone: 'brand' },
+    { label: 'A股/ETF', value: `${coverageTypeCount('STOCK')}/${coverageTypeCount('ETF')}`, note: '股票 / ETF 主研究池', tone: 'info' },
+    { label: '可转债', value: coverageTypeCount('CONVERTIBLE_BOND'), note: '转债主数据与转股信息', tone: 'bond' },
+    { label: '最近日K', value: latestKlineDate.value, note: `完整度 ${coverage.coveragePct || 0}%`, tone: Number(coverage.coveragePct || 0) >= 90 ? 'ok' : 'warn' },
+  ]);
+
+  const columns = withQuantColumnHelp([
+    { title: '标的', dataIndex: 'security', width: 220, fixed: 'left' },
+    { title: '类型', dataIndex: 'securityType', width: 85, fixed: 'left' },
+    { title: '行业/概念', dataIndex: 'industryName', width: 150 },
     { title: '风格', dataIndex: 'styleTag', width: 95 },
     { title: '来源', dataIndex: 'industrySource', width: 90 },
     { title: '上市日期', dataIndex: 'listingDate', width: 105 },
     { title: '状态', dataIndex: 'listedFlag', width: 95 },
     { title: '主数据', dataIndex: 'masterDataStatus', width: 105 },
-    { title: '可转债信息', dataIndex: 'convertibleInfo', width: 230 },
+    { title: '可转债信息', dataIndex: 'convertibleInfo', width: 220 },
+    { title: '最后交易日', dataIndex: 'latestKlineDate', width: 110, align: 'center' },
+    { title: '应有最新日', dataIndex: 'expectedLatestKlineDate', width: 110, align: 'center' },
+    { title: '实际/应有K线', dataIndex: 'klineCount', width: 125, align: 'right' },
     { title: '数据质量', dataIndex: 'qualityStatus', width: 120 },
-    { title: '实际/应有K线', dataIndex: 'klineCount', width: 125 },
-        { title: '最后交易日', dataIndex: 'latestKlineDate', width: 110 },
-    { title: '应有最新日', dataIndex: 'expectedLatestKlineDate', width: 110 },
-    { title: '异常明细', dataIndex: 'qualityDiagnostics', width: 280 },
-    { title: '问题原因', dataIndex: 'qualityProblemReason', ellipsis: true, width: 300 },
-    { title: '操作', dataIndex: 'action', fixed: 'right', width: 325 },
-  ];
-  const financialColumns = [
+    { title: '异常明细', dataIndex: 'qualityDiagnostics', width: 240 },
+    { title: '问题原因', dataIndex: 'qualityProblemReason', ellipsis: true, width: 260 },
+    { title: '操作', dataIndex: 'action', fixed: 'right', width: 285 },
+  ]);
+  const financialColumns = withQuantColumnHelp([
     { title: '报告期', dataIndex: 'reportDate', width: 110 },
     { title: '披露日', dataIndex: 'disclosureDate', width: 110 },
     { title: 'ROE', dataIndex: 'roePct', width: 90 },
@@ -479,13 +531,13 @@
     { title: '净利率', dataIndex: 'netMarginPct', width: 90 },
     { title: '负债率', dataIndex: 'debtRatioPct', width: 90 },
     { title: '经营现金/营收', dataIndex: 'operatingCashRevenueRatio', width: 130 },
-  ];
-  const limitPriceColumns = [
+  ]);
+  const limitPriceColumns = withQuantColumnHelp([
     { title: '交易日', dataIndex: 'tradeDate' },
     { title: '涨停价', dataIndex: 'upperLimitPrice', customRender: ({ text }) => formatNumber(text) },
     { title: '跌停价', dataIndex: 'lowerLimitPrice', customRender: ({ text }) => formatNumber(text) },
-  ];
-  const taskColumns = [
+  ]);
+  const taskColumns = withQuantColumnHelp([
     { title: '任务', dataIndex: 'taskId', width: 65 },
     { title: '类型', dataIndex: 'taskType', width: 135 },
     { title: '状态', dataIndex: 'taskStatus', width: 105 },
@@ -496,8 +548,8 @@
     { title: '开始时间', dataIndex: 'startTime', width: 165 },
     { title: '说明', dataIndex: 'message', ellipsis: true, width: 250 },
     { title: '操作', dataIndex: 'action', width: 85 },
-  ];
-  const detailColumns = [
+  ]);
+  const detailColumns = withQuantColumnHelp([
     { title: '代码', dataIndex: 'symbol', width: 120 },
     { title: '请求', dataIndex: 'requestCount', width: 65 },
     { title: '返回', dataIndex: 'returnCount', width: 65 },
@@ -505,9 +557,9 @@
     { title: '结果', dataIndex: 'syncResult', width: 85 },
     { title: '错误原因', dataIndex: 'errorMessage', ellipsis: true, width: 280 },
     { title: '完成时间', dataIndex: 'finishTime', width: 165 },
-  ];
+  ]);
 
-  const securityTaskColumns = [
+  const securityTaskColumns = withQuantColumnHelp([
     { title: '任务', dataIndex: 'taskId', width: 70 },
     { title: '类型', dataIndex: 'taskType', width: 110 },
     { title: '状态', dataIndex: 'taskStatus', width: 105 },
@@ -520,8 +572,8 @@
     { title: '开始时间', dataIndex: 'startTime', width: 165 },
     { title: '说明', dataIndex: 'message', ellipsis: true, width: 260 },
     { title: '操作', dataIndex: 'action', width: 85 },
-  ];
-  const securityDetailColumns = [
+  ]);
+  const securityDetailColumns = withQuantColumnHelp([
     { title: '代码', dataIndex: 'symbol', width: 125 },
     { title: '名称', dataIndex: 'securityName', width: 150 },
     { title: '类型', dataIndex: 'securityType', width: 110 },
@@ -530,11 +582,13 @@
     { title: '变更字段', dataIndex: 'changeFields', ellipsis: true, width: 240 },
     { title: '说明/失败原因', dataIndex: 'errorMessage', ellipsis: true, width: 300 },
     { title: '完成时间', dataIndex: 'finishTime', width: 165 },
-  ];
-  function typeLabel(type) { return SECURITY_TYPE_OPTIONS.find((item) => item.value === type)?.label || type; }
+  ]);
+  function typeLabel(type) { return SECURITY_FILTER_OPTIONS.find((item) => item.value === type)?.label || type; }
+  function coverageTypeCount(type) { return coverage.typeCoverages?.find((item) => item.securityType === type)?.totalCount || 0; }
+  function typeColor(type) { return { ETF: 'cyan', CONVERTIBLE_BOND: 'gold', INDEX: 'purple', STOCK: 'blue' }[type] || 'blue'; }
   function qualityLabel(status) { return QUALITY_STATUS_OPTIONS.find((item) => item.value === status)?.label || '未检查'; }
   function styleLabel(tag) { return STYLE_TAG_OPTIONS.find((item) => item.value === tag)?.label || tag || '待补充'; }
-  function styleColor(tag) { return { MAIN_BOARD: 'blue', CHINEXT: 'purple', STAR: 'magenta', BSE: 'orange', ETF: 'cyan', CONVERTIBLE_BOND: 'gold', OTHER: 'default' }[tag] || 'default'; }
+  function styleColor(tag) { return { MAIN_BOARD: 'blue', CHINEXT: 'purple', STAR: 'magenta', BSE: 'orange', ETF: 'cyan', INDEX: 'purple', CONVERTIBLE_BOND: 'gold', OTHER: 'default' }[tag] || 'default'; }
   function masterStatusLabel(status) { return { AVAILABLE: '已覆盖', PARTIAL: '部分覆盖', NO_COVERAGE: '未覆盖', PENDING: '待补齐' }[status] || status || '待补齐'; }
   function masterStatusColor(status) { return { AVAILABLE: 'green', PARTIAL: 'gold', NO_COVERAGE: 'red', PENDING: 'default' }[status] || 'default'; }
   function sourceLabel(source) { return { ZHITU: '知兔', AKSHARE: 'AKShare', EASTMONEY: '东财', FINANCIAL: '财务回填', MANUAL: '人工', RULE: '规则' }[source] || source; }
@@ -799,12 +853,41 @@
 </script>
 
 <style scoped lang="less">
-  .coverage-panel { display: grid; grid-template-columns: minmax(220px, 330px) 1fr auto; align-items: center; gap: 14px; padding: 12px 14px; border: 1px solid #e6edf5; border-radius: 8px; margin-bottom: 12px; background: linear-gradient(135deg, #f8fbff 0%, #f7faf9 100%); }
+  .security-query-panel { margin-bottom: 14px; padding: 14px 16px 0; }
+  .security-query-panel :deep(.ant-form-item) { margin-bottom: 14px; }
+  .security-center-card :deep(.ant-card-body) { padding: 16px; }
+  .coverage-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .coverage-kpis article { position: relative; min-height: 78px; padding: 13px 14px 12px 16px; border: 1px solid #e6edf5; border-radius: 10px; background: #fff; overflow: hidden; }
+  .coverage-kpis article::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 4px; background: #98a2b3; }
+  .coverage-kpis span, .coverage-kpis strong, .coverage-kpis small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .coverage-kpis span { color: #667085; font-size: 12px; }
+  .coverage-kpis strong { margin-top: 4px; color: #202939; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .coverage-kpis small { margin-top: 4px; color: #8a94a3; font-size: 12px; }
+  .coverage-kpis .brand::before { background: #b42330; }
+  .coverage-kpis .info::before { background: #1677ff; }
+  .coverage-kpis .bond::before { background: #d48806; }
+  .coverage-kpis .ok::before { background: #16845b; }
+  .coverage-kpis .warn::before { background: #d48806; }
+  .security-toolbar { padding: 12px; border: 1px solid #edf1f5; border-radius: 10px; background: #fbfcfe; }
+  .security-toolbar :deep(.ant-btn) { border-radius: 6px; }
+  .security-table :deep(.ant-table-thead > tr > th) { background: #f6f8fb; color: #526070; font-weight: 650; }
+  .security-table :deep(.ant-table-tbody > tr:hover > td) { background: #f7faf9; }
+  .security-cell { display: flex; min-width: 0; flex-direction: column; gap: 2px; line-height: 1.45; }
+  .security-cell.is-clickable { cursor: pointer; }
+  .security-cell.is-clickable:hover strong { color: #b42330; }
+  .security-cell strong { overflow: hidden; color: #202939; text-overflow: ellipsis; white-space: nowrap; }
+  .security-cell span { color: #667085; font-size: 12px; }
+  .security-cell small { width: fit-content; max-width: 150px; padding: 1px 7px; border-radius: 999px; background: #f2f4f7; color: #667085; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-action-group { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; }
+  .row-action-group :deep(.ant-btn) { padding-inline: 4px; }
+  .row-action-group :deep(.ant-btn-primary.ant-btn-background-ghost) { padding-inline: 8px; color: #b42330; border-color: #f0b4ba; background: #fffafa; }
+  .coverage-panel { display: grid; grid-template-columns: minmax(220px, 300px) minmax(420px, 1fr) auto; align-items: start; gap: 12px 14px; padding: 12px 14px; border: 1px solid #e6edf5; border-radius: 8px; margin-bottom: 12px; background: linear-gradient(135deg, #f8fbff 0%, #f7faf9 100%); }
   .coverage-main { display: flex; flex-direction: column; gap: 2px; }
   .coverage-main span, .coverage-time { color: #7a8089; font-size: 12px; }
+  .coverage-time { grid-column: 3; grid-row: 1 / 3; white-space: nowrap; }
   .coverage-main strong { color: #172b3a; font-size: 24px; line-height: 1.15; }
   .coverage-main em { color: #59636e; font-size: 12px; font-style: normal; }
-  .coverage-types { display: flex; flex-wrap: wrap; gap: 6px; }
+  .coverage-types { grid-column: 1 / 3; display: flex; flex-wrap: wrap; gap: 6px; }
   .coverage-types :deep(.ant-tag) { margin-inline-end: 0; }
   .convertible-info { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
   .convertible-info span { overflow: hidden; color: #334155; text-overflow: ellipsis; white-space: nowrap; }
@@ -866,6 +949,7 @@
   .limit-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
   .limit-toolbar > span { color: #7a8089; font-size: 12px; }
   .zhitu-empty { padding-top: 80px; }
+  @media (max-width: 1180px) { .coverage-panel { grid-template-columns: 1fr; } .coverage-types, .coverage-time { grid-column: auto; grid-row: auto; } .coverage-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 700px) {
     .zhitu-title { align-items: flex-start; flex-direction: column; gap: 2px; }
     .zhitu-status { grid-template-columns: 1fr; gap: 16px; padding: 16px; }

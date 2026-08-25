@@ -407,16 +407,19 @@ class QuantPatternAnalysisEngineTest {
     }
 
     @Test
-    void shouldRetainOppositeDirectionOverlapAndExposeConflict() {
+    void shouldSuppressWeakerOppositeDirectionOverlap() {
         QuantPatternAnalysisVO bearish = overlapCandidate("HEAD_SHOULDERS_TOP", "头肩顶", "BEARISH", 72, 20, 60);
         QuantPatternAnalysisVO bullish = overlapCandidate("DOUBLE_BOTTOM", "双底", "BULLISH", 75, 24, 58);
 
         List<QuantPatternAnalysisVO> resolved = new QuantPatternCandidateResolver().resolve(
                 Arrays.asList(bearish, bullish), new QuantPatternStrategyConfig());
 
-        assertEquals(2, resolved.size());
-        assertTrue(resolved.stream().allMatch(item -> item.getRisks().stream()
-                .anyMatch(risk -> risk.contains("反向形态冲突"))));
+        assertEquals(1, resolved.size());
+        assertEquals("HEAD_SHOULDERS_TOP", resolved.get(0).getPatternType());
+        assertTrue(resolved.get(0).getRisks().stream()
+                .anyMatch(risk -> risk.contains("反向重叠裁决") && risk.contains("双底")));
+        assertTrue(resolved.get(0).getEvidence().stream()
+                .anyMatch(item -> item.contains("重叠裁决保留")));
     }
 
     private QuantPatternAnalysisVO overlapCandidate(String type, String name, String direction,

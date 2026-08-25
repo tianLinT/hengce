@@ -1,7 +1,7 @@
 <template>
   <view v-if="visible" class="overlay">
-    <scroll-view scroll-y enhanced :show-scrollbar="false" class="sheet kline-sheet">
-      <view class="sheet-head"><text>{{ security?.securityName || '个股行情' }}</text><button class="text-button" @tap="close">关闭</button></view>
+    <scroll-view scroll-y enhanced :show-scrollbar="false" :class="['sheet', 'kline-sheet', largeChart ? 'is-large-chart' : '']">
+      <view class="sheet-head"><view class="sheet-title-main"><text>{{ security?.securityName || '个股行情' }}</text><text class="sheet-symbol">{{ security?.symbol || '--' }}</text></view><view class="sheet-actions"><button class="text-button" @tap="toggleLargeChart">{{ largeChart ? '退出横屏' : '横屏大图' }}</button><button class="text-button" @tap="close">关闭</button></view></view>
       <view class="detail-health-card">
         <view v-for="item in detailHealthItems" :key="item.label" :class="item.level">
           <text>{{ item.label }}</text><text class="health-value">{{ item.value }}</text><text class="health-tip">{{ item.tip }}</text>
@@ -27,7 +27,7 @@
         <button :class="chartType === 'candle' ? 'primary-button' : 'secondary-button'" @tap="switchChart('candle')">K线</button>
         <button class="secondary-button" :loading="loading" @tap="loadCurrent(true)">刷新</button>
       </view>
-      <canvas v-if="displayRows.length" id="minuteChart" canvas-id="minuteChart" type="2d" class="chart-canvas" :style="chartCanvasStyle" @touchstart="handleChartTouch" @touchmove.stop.prevent="handleChartTouch" />
+      <view v-if="displayRows.length" class="chart-frame"><canvas id="minuteChart" canvas-id="minuteChart" type="2d" class="chart-canvas" :style="chartCanvasStyle" @touchstart="handleChartTouch" @touchmove.stop.prevent="handleChartTouch" /><button class="chart-expand-fab" @tap.stop="toggleLargeChart">{{ largeChart ? '退出' : '放大' }}</button></view>
       <view v-else-if="!loading" class="empty">{{ viewMode === 'minute' ? '暂无当天分钟K数据' : '暂无历史K线，请先同步标的数据' }}</view>
       <view v-if="selectedRow" class="point-detail">
         <view class="point-detail-head"><text>{{ selectedTitle }}</text><text>{{ viewMode === 'minute' ? period + '分钟' : historyPeriodLabel }}</text></view>
@@ -43,7 +43,7 @@
           <text class="ma5">MA5</text><text class="ma10">MA10</text><text class="ma20">MA20</text><text class="ma60">MA60</text>
         </template>
       </view>
-      <view class="disclaimer">{{ viewMode === 'minute' ? '盘中行情用于观察与预警，正式策略信号以已收盘数据确认。' : '周K、月K由现有前复权日K聚合；五日为最近五个交易日收盘走势。' }}</view>
+      <view class="disclaimer">{{ viewMode === 'minute' ? '中中行情用于观察与预警，正式策略信号以已收中数据确认。' : '周K、月K由现有前复权日K聚合；五日为最近五个交易日收中走势。' }}</view>
     </scroll-view>
   </view>
 </template>
@@ -74,8 +74,12 @@ const historyData = ref([]);
 const quote = ref();
 const fetchedAt = ref('');
 const loading = ref(false);
-const chartHeight = 330;
-const chartCanvasStyle = computed(() => `height: ${chartHeight}px`);
+const largeChart = ref(false);
+const systemInfo = uni.getSystemInfoSync();
+const normalChartHeight = 360;
+const largeChartHeight = Math.max(250, Math.min(340, Number(systemInfo.windowWidth || 390) - 132));
+const chartHeight = computed(() => largeChart.value ? largeChartHeight : normalChartHeight);
+const chartCanvasStyle = computed(() => `height: ${chartHeight.value}px`);
 const instance = getCurrentInstance()?.proxy;
 let requestVersion = 0;
 let drawTimer;
@@ -117,7 +121,7 @@ const selectedMetrics = computed(() => {
     return [
       { label: '价格', value: price(row.closePrice), className: gainClass(change) },
       { label: '涨跌幅', value: signedPercent(change), className: gainClass(change) },
-      { label: '开盘', value: price(row.openPrice) },
+      { label: '开中', value: price(row.openPrice) },
       { label: '最高', value: price(row.highPrice) },
       { label: '最低', value: price(row.lowPrice) },
       { label: '成交量', value: formatVolume(row.volume) },
@@ -125,8 +129,8 @@ const selectedMetrics = computed(() => {
     ];
   }
   return [
-    { label: '开盘', value: price(row.openPrice) },
-    { label: '收盘', value: price(row.closePrice) },
+    { label: '开中', value: price(row.openPrice) },
+    { label: '收中', value: price(row.closePrice) },
     { label: '最高', value: price(row.highPrice) },
     { label: '最低', value: price(row.lowPrice) },
     { label: '成交量', value: formatVolume(row.volume) },
@@ -173,7 +177,7 @@ function persistState() {
   if (!visible.value || !security.value?.securityId) return;
   uni.setStorageSync(KLINE_PANEL_STATE_KEY, {
     page: currentPagePath(), security: security.value, viewMode: viewMode.value,
-    period: period.value, historyPeriod: historyPeriod.value, chartType: chartType.value,
+    period: period.value, historyPeriod: historyPeriod.value, chartType: chartType.value, largeChart: largeChart.value,
     updatedAt: Date.now(),
   });
 }
@@ -192,6 +196,7 @@ function restoreLast() {
   period.value = state.period || '1';
   historyPeriod.value = state.historyPeriod || 'day';
   chartType.value = state.chartType || (historyPeriod.value === '5d' && viewMode.value === 'history' ? 'line' : 'candle');
+  largeChart.value = Boolean(state.largeChart);
   selectedIndex.value = -1; chartGeometry = undefined;
   bars.value = []; historyData.value = []; quote.value = {}; fetchedAt.value = '';
   if (viewMode.value === 'history') loadHistory(); else loadMinute(false);
@@ -200,7 +205,7 @@ function restoreLast() {
 
 function open(item) {
   hidePageTabBar();
-  security.value = item; visible.value = true; viewMode.value = 'minute'; period.value = '1'; historyPeriod.value = 'day'; chartType.value = 'candle';
+  security.value = item; visible.value = true; viewMode.value = 'minute'; period.value = '1'; historyPeriod.value = 'day'; chartType.value = 'candle'; largeChart.value = false;
   selectedIndex.value = -1; chartGeometry = undefined;
   bars.value = []; historyData.value = []; quote.value = {}; fetchedAt.value = ''; persistState(); loadMinute(false);
 }
@@ -209,6 +214,7 @@ function close() {
   visible.value = false;
   clearPersistedState();
   selectedIndex.value = -1; chartGeometry = undefined;
+  largeChart.value = false;
   requestVersion += 1;
   if (drawTimer) clearTimeout(drawTimer);
   drawTimer = undefined;
@@ -271,6 +277,11 @@ function switchChart(value) {
   persistState();
   scheduleDraw();
 }
+function toggleLargeChart() {
+  largeChart.value = !largeChart.value;
+  persistState();
+  nextTick(scheduleDraw);
+}
 
 function scheduleDraw() {
   if (drawTimer) clearTimeout(drawTimer);
@@ -296,7 +307,7 @@ function draw() {
   const rows = displayRows.value;
   if (!rows.length || !visible.value) return;
   const fallbackWidth = Math.max(300, uni.getSystemInfoSync().windowWidth - 32);
-  const height = chartHeight;
+  const height = chartHeight.value;
   try {
     uni.createSelectorQuery().in(instance).select('#minuteChart').fields({ node: true, size: true }, (res) => {
       try {
@@ -580,24 +591,41 @@ defineExpose({ open, close, restoreLast });
 </script>
 
 <style scoped>
-.detail-health-card { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12rpx; margin-bottom: 16rpx; }
-.detail-health-card view { min-width: 0; padding: 14rpx 16rpx; border: 1rpx solid #e2e7ec; border-radius: 12rpx; background: #fafbfc; }
+.detail-health-card { display: flex; gap: 12rpx; overflow-x: auto; margin: 0 -2rpx 16rpx; padding: 2rpx 2rpx 6rpx; }
+.detail-health-card view { flex: 0 0 214rpx; min-width: 0; padding: 14rpx 16rpx; border: 1rpx solid #e2e7ec; border-radius: 20rpx; background: linear-gradient(180deg,#fff,#fafbfc); box-shadow: 0 8rpx 20rpx rgba(21,35,52,.05); }
 .detail-health-card text { display: block; color: #858d96; font-size: 19rpx; }
 .detail-health-card .health-value { margin-top: 5rpx; overflow: hidden; color: #28323c; font-size: 23rpx; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .detail-health-card .health-tip { margin-top: 5rpx; overflow: hidden; color: #929aa3; font-size: 19rpx; text-overflow: ellipsis; white-space: nowrap; }
 .detail-health-card .ok .health-value { color: #07885a; }
 .detail-health-card .warn .health-value { color: #ad6800; }
-.detail-health-card .bad .health-value { color: #cf1322; }.kline-sheet { height: 92vh; max-height: 92vh; padding-bottom: calc(30rpx + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
+.detail-health-card .bad .health-value { color: #cf1322; }
+.kline-sheet { height: 92vh; max-height: 92vh; padding-bottom: calc(30rpx + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
+.kline-sheet.is-large-chart { position: fixed; z-index: 80; top: 50%; left: 50%; width: 100vh; height: 100vw; max-height: none; padding: 18rpx 22rpx; border-radius: 0; transform: translate(-50%, -50%) rotate(90deg); transform-origin: center center; overflow: hidden; }
+.kline-sheet.is-large-chart .detail-health-card, .kline-sheet.is-large-chart .point-detail, .kline-sheet.is-large-chart .disclaimer { display: none; }
+.kline-sheet.is-large-chart .sheet-head { min-height: 58rpx; }
+.kline-sheet.is-large-chart .view-chips { padding-bottom: 6rpx; margin-bottom: 8rpx; }
+.kline-sheet.is-large-chart .chips { gap: 10rpx; margin-bottom: 8rpx; }
+.kline-sheet.is-large-chart .chip { min-height: 50rpx; padding: 0 20rpx; line-height: 50rpx; }
+.kline-sheet.is-large-chart .quote-head, .kline-sheet.is-large-chart .history-head { margin: 8rpx 0; padding: 10rpx 16rpx; }
+.kline-sheet.is-large-chart .button-row { margin: 8rpx 0; }
+.sheet-title-main { min-width: 0; display: flex; flex-direction: column; }
+.sheet-title-main > text:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet-symbol { margin-top: 4rpx; color: #8a929b; font-size: 20rpx; }
+.sheet-actions { flex: none; display: flex; align-items: center; gap: 10rpx; }
 .text-button { margin: 0; padding: 0 12rpx; background: transparent; color: #69727b; font-size: 24rpx; line-height: 56rpx; }
 .view-chips { padding-bottom: 12rpx; border-bottom: 1rpx solid #edf0f2; margin-bottom: 14rpx; }
-.quote-head, .history-head { margin: 20rpx 0; padding: 18rpx 20rpx; border: 1rpx solid #e2e6e9; border-radius: 10rpx; background: #fff; display: flex; justify-content: space-between; }
+.quote-head, .history-head { margin: 18rpx 0; padding: 20rpx 22rpx; border: 1rpx solid #e2e6e9; border-radius: 20rpx; background: linear-gradient(135deg,#fff8f8,#fbfdff); display: flex; justify-content: space-between; box-shadow: 0 8rpx 20rpx rgba(21,35,52,.045); }
 .quote-head > view { display: flex; flex-direction: column; }
 .quote-price { font-size: 42rpx; font-weight: 700; }
 .quote-meta { text-align: right; color: #69727b; font-size: 22rpx; gap: 8rpx; }
 .history-head { flex-direction: column; gap: 8rpx; color: #28333d; font-size: 24rpx; }
 .chart-switch button { min-height: 64rpx; line-height: 64rpx; font-size: 23rpx; }
-.chart-canvas { width: 100%; min-height: 660rpx; margin: 18rpx 0 8rpx; border: 1rpx solid #e0e5ea; background: #fff; border-radius: 8rpx; }
-.point-detail { margin: 0 0 14rpx; padding: 16rpx 18rpx; border: 1rpx solid #e0e4e8; border-radius: 8rpx; background: #f8f9fa; }
+.chart-frame { position: relative; overflow: hidden; border: 1rpx solid #e0e5ea; border-radius: 22rpx; background: #fff; box-shadow: 0 12rpx 28rpx rgba(21,35,52,.06); }
+.chart-canvas { width: 100%; min-height: 720rpx; margin: 10rpx 0 4rpx; background: #fff; border-radius: 22rpx; }
+.chart-expand-fab { position: absolute; right: 18rpx; bottom: 24rpx; min-width: 84rpx; height: 54rpx; padding: 0 16rpx; border-radius: 30rpx; background: rgba(255,255,255,.92); color: #69727b; font-size: 22rpx; line-height: 54rpx; box-shadow: 0 8rpx 24rpx rgba(31,45,61,.14); }
+.is-large-chart .chart-canvas { min-height: 0; margin: 8rpx 0 4rpx; }
+.is-large-chart .chart-expand-fab { right: 18rpx; bottom: 12rpx; }
+.point-detail { margin: 14rpx 0; padding: 18rpx 20rpx; border: 1rpx solid #e0e4e8; border-radius: 20rpx; background: linear-gradient(135deg,#fff7f0,#f8fbff); }
 .point-detail-head { padding-bottom: 10rpx; border-bottom: 1rpx solid #e4e7ea; display: flex; justify-content: space-between; color: #2d3339; font-size: 21rpx; font-weight: 700; }
 .point-detail-head text:last-child { color: #8a929b; font-weight: 400; }
 .point-detail-grid { padding-top: 10rpx; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10rpx 14rpx; }
@@ -607,3 +635,6 @@ defineExpose({ open, close, restoreLast });
 .legend { display: flex; justify-content: center; flex-wrap: wrap; gap: 18rpx; margin-bottom: 12rpx; font-size: 19rpx; }
 .legend-price { color: #b42330; } .legend-average, .ma20 { color: #d48806; } .ma5 { color: #7b61ff; } .ma10 { color: #1677ff; } .ma60 { color: #8c8c8c; }
 </style>
+
+
+

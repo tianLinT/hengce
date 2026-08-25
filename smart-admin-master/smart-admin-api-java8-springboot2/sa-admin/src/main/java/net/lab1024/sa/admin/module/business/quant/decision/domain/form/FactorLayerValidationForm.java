@@ -33,4 +33,10 @@ public class FactorLayerValidationForm {
     @Min(3)
     @Max(10)
     private Integer layerCount = 5;
+    /** 是否执行局部参数敏感性分析。 */
+    private Boolean sensitivityEnabled = true;
+    /** 持有天数扰动幅度，用于判断结论是否只在单一参数下成立。 */
+    @Min(1)
+    @Max(10)
+    private Integer sensitivityStep = 2;
 }

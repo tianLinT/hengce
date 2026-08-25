@@ -6,6 +6,9 @@
       <a-tooltip title="默认50用于先确认本地数据是否完整；正式筛选可调到70或75以上。"><a-input-number v-model:value="form.minScore" :min="50" :max="95" addon-before="最低评分" /></a-tooltip>
       <a-tooltip title="20日日均成交额下限，设为0可先排查是否有日K数据。"><a-input-number v-model:value="minAverageAmountWan" :min="0" :step="1000" addon-before="日均成交额" addon-after="万" /></a-tooltip>
       <a-input-number v-model:value="form.limit" :min="5" :max="100" addon-before="显示" addon-after="只" />
+      <a-tooltip title="开启后同一行业超出配额的标的会后移，避免银行、证券等行业霸屏；不改变原始评分和导出数据。">
+        <a-switch v-model:checked="industryDiversified" checked-children="行业分散" un-checked-children="原始排序" />
+      </a-tooltip>
       <a-button type="primary" :loading="loading" @click="scan"><ScanOutlined />{{ form.mode === 'INTRADAY' ? '盘中复评' : '扫描候选' }}</a-button>
       <a-button :disabled="!pool.candidates.length" @click="exportExcel"><DownloadOutlined />导出Excel</a-button>
     </div>
@@ -34,11 +37,23 @@
       <a-tag>评分不足 {{ pool.belowScoreCount || 0 }}</a-tag>
     </div>
     <a-alert v-if="pool.generatedTime && diagnosticMessage" class="diagnostic-alert" type="warning" show-icon :message="diagnosticMessage" />
+    <a-alert v-if="pool.generatedTime && industryDistributionMessage" class="diagnostic-alert" type="info" show-icon :message="industryDistributionMessage" />
 
-    <a-table class="candidate-table" row-key="securityId" :loading="loading" :columns="columns" :data-source="pool.candidates" :scroll="{ x: 1700 }" :pagination="{ pageSize: 20 }">
+    <section v-if="pool.generatedTime && topIndustryStats.length" class="industry-ribbon">
+      <div class="industry-ribbon-head"><strong>行业机会分布</strong><span>{{ industryDiversified ? '分散展示，避免单一行业霸屏' : '原始评分排序，观察行业集中度' }}</span></div>
+      <div class="industry-pill-grid">
+        <div v-for="item in topIndustryStats" :key="item[0]" class="industry-pill">
+          <div><span>{{ item[0] }}</span><strong>{{ item[1] }}只</strong></div>
+          <i :style="{ width: industryShare(item[1]) + '%' }"></i>
+        </div>
+      </div>
+    </section>
+
+    <a-table class="candidate-table" row-key="securityId" :loading="loading" :columns="columns" :data-source="displayCandidates" :scroll="{ x: 1840 }" :pagination="{ pageSize: 20 }">
       <template #bodyCell="{ column, record }">
-        <template v-if="column.dataIndex === 'security'">
-          <div class="security-cell"><strong>{{ record.securityName }}</strong><span>{{ record.symbol }}</span></div>
+        <template v-if="column.dataIndex === 'rank'"><span class="rank-badge">{{ record.rank }}</span></template>
+        <template v-else-if="column.dataIndex === 'security'">
+          <div class="security-cell"><strong>{{ record.securityName }}</strong><span>{{ record.symbol }}</span><small>{{ record.industryName || '行业待补充' }}</small></div>
         </template>
         <template v-else-if="column.dataIndex === 'candidateLevel'"><a-tag :color="levelColor(record.candidateLevel)">{{ record.candidateLevel }}</a-tag><a-tag v-if="record.intraday" color="blue">盘中临时</a-tag></template>
         <template v-else-if="column.dataIndex === 'totalScore'"><div class="score-cell"><strong class="score-value">{{ record.totalScore }}</strong><small v-if="record.intraday">收盘{{ record.closeScore }} · {{ signedScore(record.scoreChange) }}</small></div></template>
@@ -60,7 +75,13 @@
             <a-tag :color="record.buyAllowed === false ? 'orange' : 'green'">{{ record.buyAllowed === false ? '仅观察' : '可分析' }}</a-tag>
           </a-tooltip>
         </template>
-        <template v-else-if="column.dataIndex === 'action'"><a-button type="link" size="small" @click="$emit('analyze', record)"><LineChartOutlined />详细分析</a-button></template>
+        <template v-else-if="column.dataIndex === 'action'">
+          <a-space size="small">
+            <a-button type="link" size="small" @click="emit('analyze', record)"><LineChartOutlined />详细分析</a-button>
+            <a-button type="link" size="small" @click="emit('open-kline', record)">K线</a-button>
+            <a-button type="link" size="small" @click="emit('add-watchlist', record)">加自选</a-button>
+          </a-space>
+        </template>
       </template>
       <template #emptyText><a-empty :description="emptyDescription" /></template>
     </a-table>
@@ -74,24 +95,58 @@
   import { smartSentry } from '/@/lib/smart-sentry';
   import { message } from 'ant-design-vue';
 
-  defineEmits(['analyze']);
+  const emit = defineEmits(['analyze', 'open-kline', 'add-watchlist']);
   const loading = ref(false);
   const minAverageAmountWan = ref(0);
+  const industryDiversified = ref(true);
   const form = reactive({ mode: 'CLOSE', securityType: 'STOCK', minScore: 50, limit: 20 });
   const pool = reactive({ mode: 'CLOSE', quoteDate: '', realtimeQuoteTime: '', generatedTime: '', totalUniverseCount: 0, localDataSecurityCount: 0, coveragePct: 0, fullMarketComparable: false, scannedCount: 0, qualifiedCount: 0, closeQualifiedCount: 0, realtimeRequestedCount: 0, realtimeAvailableCount: 0, realtimeDelayedCount: 0, intradayAvailable: false, insufficientHistoryCount: 0, staleQuoteCount: 0, excludedNameCount: 0, lowLiquidityCount: 0, insufficientMetricCount: 0, belowScoreCount: 0, highestScore: undefined, fundFlowAvailable: false, scanScope: '', dataNote: '', diagnostics: [], buyAllowed: true, buyBlockReason: '', candidates: [] });
   const modeOptions = [{ label: '收盘筛选', value: 'CLOSE' }, { label: '盘中判断', value: 'INTRADAY' }];
   const typeOptions = [{ label: 'A股', value: 'STOCK' }, { label: 'ETF', value: 'ETF' }, { label: '全部', value: 'ALL' }];
   const columns = [
-    { title: '#', dataIndex: 'rank', width: 52, fixed: 'left' }, { title: '标的', dataIndex: 'security', width: 170, fixed: 'left' },
+    { title: '#', dataIndex: 'rank', width: 52, fixed: 'left' }, { title: '标的', dataIndex: 'security', width: 190, fixed: 'left' },
     { title: '候选结论', dataIndex: 'candidateLevel', width: 125 }, { title: '评分', dataIndex: 'totalScore', width: 105, align: 'center' },
     { title: '价格', dataIndex: 'closePrice', width: 95, align: 'right' }, { title: '当日', dataIndex: 'changePct', width: 85, align: 'right' },
     { title: '近20日', dataIndex: 'return20Pct', width: 90, align: 'right' }, { title: '核心因子', dataIndex: 'factorScores', width: 180 },
     { title: '参考买入区间', dataIndex: 'entryRange', width: 150, align: 'right' }, { title: '止损', dataIndex: 'stopLoss', width: 90, align: 'right' },
     { title: '目标', dataIndex: 'targetPrice', width: 90, align: 'right' }, { title: '20日日均额', dataIndex: 'averageAmount20', width: 115, align: 'right' },
     { title: '资金板块共振', dataIndex: 'capitalFlowStatus', width: 140 }, { title: '波动风险', dataIndex: 'riskLevel', width: 90 },
-    { title: '买入状态', dataIndex: 'buyAllowed', width: 110 }, { title: '操作', dataIndex: 'action', width: 110, fixed: 'right' },
+    { title: '买入状态', dataIndex: 'buyAllowed', width: 110 }, { title: '操作', dataIndex: 'action', width: 210, fixed: 'right' },
   ];
   const diagnosticMessage = computed(() => (pool.diagnostics || []).join('；'));
+  const industryStats = computed(() => {
+    const map = new Map();
+    (pool.candidates || []).forEach((item) => {
+      const industry = item.industryName || '行业待补充';
+      map.set(industry, (map.get(industry) || 0) + 1);
+    });
+    return [...map.entries()].sort((left, right) => right[1] - left[1]);
+  });
+  const topIndustryStats = computed(() => industryStats.value.slice(0, 6));
+  const industryDistributionMessage = computed(() => {
+    if (!industryStats.value.length) return '';
+    const top = industryStats.value.slice(0, 5).map(([name, count]) => `${name}${count}只`).join('、');
+    return `${industryDiversified.value ? '已按行业分散展示' : '当前为原始评分排序'}；行业分布：${top}`;
+  });
+  const displayCandidates = computed(() => {
+    const rows = pool.candidates || [];
+    if (!industryDiversified.value || rows.length <= 8) return rows;
+    const maxPerIndustry = rows.length <= 20 ? 2 : 3;
+    const counter = new Map();
+    const preferred = [];
+    const overflow = [];
+    rows.forEach((item) => {
+      const industry = item.industryName || '行业待补充';
+      const count = counter.get(industry) || 0;
+      if (count < maxPerIndustry) {
+        counter.set(industry, count + 1);
+        preferred.push(item);
+      } else {
+        overflow.push(item);
+      }
+    });
+    return [...preferred, ...overflow];
+  });
   const emptyDescription = computed(() => {
     if (!pool.generatedTime) return '调整条件后扫描本地日K候选池';
     return pool.diagnostics?.[0] || '当前条件没有候选';
@@ -103,12 +158,18 @@
     catch (error) { smartSentry.captureError(error); }
     finally { loading.value = false; }
   }
+  function industryShare(count) {
+    const total = (pool.candidates || []).length;
+    return total ? Math.max(6, Math.round(Number(count || 0) / total * 100)) : 0;
+  }
+
   function exportExcel() {
     if (!pool.candidates.length) return message.warning('请先扫描出候选股票');
     const rows = pool.candidates.map((item) => ({
       排名: item.rank,
       股票名称: item.securityName,
       代码: item.symbol,
+      行业: item.industryName || '行业待补充',
       候选结论: item.candidateLevel,
       买入状态: item.buyAllowed === false ? '仅观察' : '可进入分析',
       风控原因: item.buyBlockReason || '',
@@ -166,28 +227,51 @@
 </script>
 
 <style scoped lang="less">
-  .candidate-pool { min-width: 0; border: 1px solid #e4eaf1; border-radius: 8px; padding: 14px; background: #fff; box-shadow: 0 8px 22px rgba(21, 35, 52, 0.05); }
-  .candidate-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-bottom: 1px solid #eef2f6; margin-bottom: 12px; padding-bottom: 12px; }
-  .candidate-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; min-height: 46px; margin: 10px 0; color: #707780; font-size: 12px; }
-  .candidate-summary span { border: 1px solid #e7edf3; border-radius: 8px; padding: 10px 12px; background: linear-gradient(180deg, #fff, #fbfcfe); }
-  .candidate-summary strong { display: block; margin-top: 4px; color: #1f2329; font-size: 16px; font-weight: 650; }
+  .candidate-pool { min-width: 0; border: 1px solid #e4eaf1; border-radius: 14px; padding: 14px; background: linear-gradient(180deg, #ffffff, #fbfcfe); box-shadow: 0 10px 24px rgba(21, 35, 52, 0.06); }
+  .candidate-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border: 1px solid #edf2f7; border-radius: 12px; margin-bottom: 12px; padding: 12px; background: #fbfdff; }
+  .candidate-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(126px, 1fr)); gap: 10px; min-height: 46px; margin: 12px 0; color: #707780; font-size: 12px; }
+  .candidate-summary span { border: 1px solid #e7edf3; border-radius: 12px; padding: 10px 12px; background: linear-gradient(180deg, #fff, #fbfcfe); box-shadow: 0 6px 14px rgba(21,35,52,.035); }
+  .candidate-summary strong { display: block; margin-top: 4px; color: #1f2329; font-size: 17px; font-weight: 650; }
   .candidate-summary small { display: block; margin-top: 2px; color: #8a929c; }
-  .candidate-diagnostics { display: flex; flex-wrap: wrap; gap: 8px; border: 1px dashed #dfe6ee; border-radius: 8px; margin: 10px 0 0; padding: 10px; background: #fbfcfe; }
+  .industry-ribbon { margin: 12px 0 0; padding: 13px 14px; border: 1px solid #e7edf5; border-radius: 14px; background: linear-gradient(135deg, #fff8f8, #fbfdff 58%, #fff); }
+  .industry-ribbon-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+  .industry-ribbon-head strong { color: #202631; font-size: 15px; }
+  .industry-ribbon-head span { color: #8a929c; font-size: 12px; }
+  .industry-pill-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .industry-pill { position: relative; overflow: hidden; min-height: 52px; padding: 10px 12px; border: 1px solid #ecf0f5; border-radius: 12px; background: #fff; }
+  .industry-pill > div { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .industry-pill span { overflow: hidden; color: #57606d; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+  .industry-pill strong { color: #cf1322; font-size: 16px; }
+  .industry-pill i { position: absolute; left: 0; bottom: 0; height: 4px; border-radius: 0 4px 4px 0; background: linear-gradient(90deg, #cf1322, #f0b849); }
+  .candidate-diagnostics { display: flex; flex-wrap: wrap; gap: 8px; border: 1px dashed #dfe6ee; border-radius: 12px; margin: 12px 0 0; padding: 10px; background: #fbfcfe; }
   .diagnostic-alert { margin-top: 10px; }
   .candidate-table { margin-top: 12px; }
-  .candidate-table :deep(.ant-table-thead > tr > th) { background: #f6f8fb; color: #526070; font-weight: 600; }
-  .candidate-table :deep(.ant-table-tbody > tr:hover > td) { background: #f4f9f8; }
+  .candidate-table :deep(.ant-table) { border-radius: 12px; overflow: hidden; }
+  .candidate-table :deep(.ant-table-thead > tr > th) { background: #f6f8fb; color: #526070; font-weight: 650; }
+  .candidate-table :deep(.ant-table-tbody > tr > td) { transition: background .18s, box-shadow .18s; }
+  .candidate-table :deep(.ant-table-tbody > tr:hover > td) { background: #fff8f8; }
+  .rank-badge { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: #f1f5f9; color: #526070; font-weight: 700; font-family: DINAlternate, DIN, Arial, sans-serif; }
+  .candidate-table :deep(.ant-table-row:nth-child(-n+3)) .rank-badge { color: #fff; background: linear-gradient(135deg, #cf1322, #f59e0b); }
   .security-cell { display: flex; flex-direction: column; line-height: 1.45; }
+  .security-cell strong { color: #202631; }
   .security-cell span { color: #7a8089; font-size: 12px; }
+  .security-cell small { width: fit-content; max-width: 128px; margin-top: 3px; border-radius: 10px; padding: 1px 7px; background: #f3f6fa; color: #68717b; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .score-cell, .price-cell { display: flex; flex-direction: column; align-items: center; gap: 3px; }
   .score-cell small, .price-cell small { color: #8a929c; font-size: 10px; white-space: nowrap; }
-  .score-value { display: inline-flex; align-items: center; justify-content: center; min-width: 42px; height: 28px; border-radius: 14px; background: #eef5ff; color: #1677ff; font-size: 17px; }
-  .factor-text { border-radius: 12px; padding: 3px 8px; background: #f5f7fa; color: #505761; white-space: nowrap; }
+  .score-value { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; height: 30px; border-radius: 15px; background: #fff1f0; color: #cf1322; font-size: 18px; font-family: DINAlternate, DIN, Arial, sans-serif; }
+  .factor-text { display: inline-block; border-radius: 999px; padding: 4px 9px; background: #f5f7fa; color: #505761; white-space: nowrap; }
+  .candidate-actions :deep(.ant-btn-link) { padding: 0 3px; }
   .price-up { color: #cf1322; font-weight: 600; }
   .price-down { color: #07885a; font-weight: 600; }
+  @media (max-width: 1100px) {
+    .industry-pill-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
   @media (max-width: 760px) {
     .candidate-pool { padding: 10px; }
     .candidate-toolbar { align-items: stretch; flex-direction: column; }
     .candidate-toolbar :deep(.ant-input-number-group-wrapper), .candidate-toolbar :deep(.ant-segmented), .candidate-toolbar :deep(.ant-btn) { width: 100%; }
+    .industry-pill-grid { grid-template-columns: 1fr; }
   }
 </style>
+
+

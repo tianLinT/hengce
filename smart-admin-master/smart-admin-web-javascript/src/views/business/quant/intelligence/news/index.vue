@@ -36,7 +36,8 @@
           <a-button v-else type="text" @click="showDetail(item)">详情 <RightOutlined /></a-button>
         </article>
       </section>
-      <a-empty v-else-if="!loading" description="所选日期和主题没有匹配资讯" />
+      <QuantState v-else-if="errorMessage" type="error" title="资讯加载失败" :description="errorMessage" action-text="重新加载" @action="loadNews(true)" />
+      <QuantState v-else-if="!loading" type="empty" title="所选日期和主题没有匹配资讯" description="可以换一个主题、日期或资讯来源再试。" />
     </a-spin>
 
     <p class="risk-note">新闻热度用于解释市场事件，不是买卖信号；重大消息需打开原文核对发布时间和上下文。</p>
@@ -53,11 +54,13 @@ import dayjs from 'dayjs';
 import { ExportOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons-vue';
 import { quantApi } from '/@/api/business/quant/quant-api';
 import { cacheTime, hasRows, readCache, writeCache } from '/@/utils/stale-cache';
+import QuantState from '/@/views/business/quant/components/QuantState.vue';
 
 const source = ref('aggregate');
 const tradeDate = ref(dayjs().format('YYYY-MM-DD'));
 const keyword = ref('A股');
 const loading = ref(false);
+const errorMessage = ref('');
 const cacheMeta = ref({ savedAt: 0, stale: false });
 const currentCacheKey = ref('');
 const result = ref({ items: [], warnings: [] });

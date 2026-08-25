@@ -25,6 +25,18 @@ public interface QuantDailyQuoteDao extends BaseMapper<QuantDailyQuoteEntity> {
     int upsertBatch(@Param("list") List<QuantDailyQuoteEntity> list);
 
     @Select({"<script>",
+            "SELECT q.trade_date, q.open_price, q.high_price, q.low_price, q.close_price, q.prev_close, q.volume, q.amount",
+            "FROM t_quant_daily_quote q",
+            "WHERE q.security_id = #{securityId}",
+            "AND q.adjust_type = #{adjustType}",
+            "ORDER BY q.trade_date DESC",
+            "LIMIT #{count}",
+            "</script>"})
+    List<QuantDailyQuoteEntity> selectRecentKlines(@Param("securityId") Long securityId,
+                                                    @Param("adjustType") String adjustType,
+                                                    @Param("count") int count);
+
+    @Select({"<script>",
             "SELECT q.* FROM t_quant_daily_quote q",
             "WHERE q.adjust_type = #{adjustType}",
             "AND q.security_id IN <foreach collection='securityIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>",

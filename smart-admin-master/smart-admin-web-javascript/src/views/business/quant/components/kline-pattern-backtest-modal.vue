@@ -14,6 +14,7 @@
       <a-input-number v-model:value="form.stepBars" :min="5" :max="500" addon-before="滚动步长" />
       <a-input-number v-model:value="form.maxWindows" :min="1" :max="12" addon-before="最大窗口" />
       <a-button type="primary" :loading="loading" @click="runBacktest">开始验证</a-button>
+      <a-button :loading="forwardLoading" @click="loadForwardSummary">刷新样本池</a-button>
       <a-button v-if="strategyVersionId" @click="returnToConfig">返回参数版本</a-button>
     </div>
 
@@ -97,6 +98,62 @@
             </template>
           </a-table>
         </a-tab-pane>
+        <a-tab-pane key="forward" tab="前向样本池">
+          <a-spin :spinning="forwardLoading">
+            <template v-if="forwardSummary">
+              <a-alert
+                class="forward-alert"
+                :type="forwardSummary.conclusion === 'OBSERVABLE' ? 'success' : forwardSummary.conclusion === 'NO_SAMPLE' ? 'info' : 'warning'"
+                show-icon
+                :message="forwardSummary.conclusionLabel"
+                :description="forwardSummary.note"
+              />
+              <section class="backtest-summary forward-summary">
+                <div><span>最近运行</span><strong>{{ forwardSummary.runCount || 0 }}</strong></div>
+                <div><span>累计样本</span><strong>{{ forwardSummary.sampleCount || 0 }}</strong></div>
+                <div><span>目标命中率</span><strong>{{ pct(forwardSummary.hitRatePct) }}</strong></div>
+                <div><span>平均方向收益</span><strong :class="numberClass(forwardSummary.averageDirectionReturnPct)">{{ signedPct(forwardSummary.averageDirectionReturnPct) }}</strong></div>
+                <div><span>硬失效率</span><strong>{{ pct(forwardSummary.falseBreakoutRatePct) }}</strong></div>
+                <div><span>最近验证时间</span><strong class="small-strong">{{ forwardSummary.lastRunTime || '--' }}</strong></div>
+              </section>
+              <a-divider orientation="left">市场环境统计</a-divider>
+              <a-table
+                size="small"
+                row-key="marketRegime"
+                :columns="forwardRegimeColumns"
+                :data-source="forwardSummary.regimeStats || []"
+                :pagination="false"
+              >
+                <template #bodyCell="{ column, record }">
+                  <template v-if="column.dataIndex === 'averageDirectionReturnPct'">
+                    <span :class="numberClass(record.averageDirectionReturnPct)">{{ signedPct(record.averageDirectionReturnPct) }}</span>
+                  </template>
+                  <template v-else-if="['hitRatePct', 'falseBreakoutRatePct'].includes(column.dataIndex)">{{ pct(record[column.dataIndex]) }}</template>
+                </template>
+              </a-table>
+              <a-divider orientation="left">形态 × 市场环境</a-divider>
+              <a-table
+                size="small"
+                :row-key="record => `${record.patternType}-${record.marketRegime}`"
+                :columns="forwardPatternColumns"
+                :data-source="forwardSummary.patternRegimeStats || []"
+                :pagination="{ pageSize: 8 }"
+                :scroll="{ x: 980 }"
+              >
+                <template #bodyCell="{ column, record }">
+                  <template v-if="column.dataIndex === 'direction'">
+                    <a-tag :color="record.direction === 'BULLISH' ? 'red' : 'green'">{{ record.direction === 'BULLISH' ? '偏多' : '偏空' }}</a-tag>
+                  </template>
+                  <template v-else-if="column.dataIndex === 'averageDirectionReturnPct'">
+                    <span :class="numberClass(record.averageDirectionReturnPct)">{{ signedPct(record.averageDirectionReturnPct) }}</span>
+                  </template>
+                  <template v-else-if="['hitRatePct', 'falseBreakoutRatePct'].includes(column.dataIndex)">{{ pct(record[column.dataIndex]) }}</template>
+                </template>
+              </a-table>
+            </template>
+            <a-empty v-else description="暂无前向样本池统计，点击刷新样本池或先执行一次历史验证" />
+          </a-spin>
+        </a-tab-pane>
       </a-tabs>
     </template>
     <a-empty v-else class="empty-state" description="设置区间后开始严格时点验证" />
@@ -125,7 +182,9 @@
 
   const visible = ref(false);
   const loading = ref(false);
+  const forwardLoading = ref(false);
   const result = ref();
+  const forwardSummary = ref();
   const dateRange = ref([dayjs().subtract(3, 'year'), dayjs()]);
   const form = reactive({
     forwardBars: 20,
@@ -166,6 +225,29 @@
     { title: '未通过原因', dataIndex: 'qualificationNotes', width: 260 },
   ];
 
+  const forwardRegimeColumns = [
+    { title: '市场环境', dataIndex: 'marketRegimeLabel', width: 120 },
+    { title: '样本', dataIndex: 'sampleCount', width: 80 },
+    { title: '目标命中率', dataIndex: 'hitRatePct', width: 105 },
+    { title: '平均方向收益', dataIndex: 'averageDirectionReturnPct', width: 120 },
+    { title: '硬失效率', dataIndex: 'falseBreakoutRatePct', width: 95 },
+    { title: '平均强度', dataIndex: 'averageConfidence', width: 90 },
+    { title: '最近确认', dataIndex: 'lastConfirmationDate', width: 110 },
+    { title: '结论', dataIndex: 'conclusion', width: 100 },
+  ];
+
+  const forwardPatternColumns = [
+    { title: '形态', dataIndex: 'patternName', width: 130, fixed: 'left' },
+    { title: '方向', dataIndex: 'direction', width: 75 },
+    { title: '市场环境', dataIndex: 'marketRegimeLabel', width: 115 },
+    { title: '样本', dataIndex: 'sampleCount', width: 75 },
+    { title: '目标命中率', dataIndex: 'hitRatePct', width: 105 },
+    { title: '平均方向收益', dataIndex: 'averageDirectionReturnPct', width: 120 },
+    { title: '硬失效率', dataIndex: 'falseBreakoutRatePct', width: 95 },
+    { title: '平均强度', dataIndex: 'averageConfidence', width: 90 },
+    { title: '最近确认', dataIndex: 'lastConfirmationDate', width: 110 },
+    { title: '结论', dataIndex: 'conclusion', width: 100 },
+  ];
   const tableHeaderHelp = {
     patternName: '在该段历史K线中识别并最终确认的经典技术形态，例如双底、双顶、楔形或三重底。',
     direction: '形态确认后的理论方向。偏多表示预期向上，偏空表示预期向下；偏空仅用于验证走势，不代表A股可直接做空。',
@@ -202,6 +284,7 @@
     result.value = undefined;
     applyPeriodDefaults();
     visible.value = true;
+    loadForwardSummary();
   }
 
   function returnToConfig() {
@@ -237,6 +320,7 @@
       result.value = response.data;
       emit('completed', { versionId: strategyVersionId.value, result: response.data });
       message.success('形态历史验证完成，运行编号 ' + response.data.runId);
+      loadForwardSummary();
     } catch (error) {
       smartSentry.captureError(error);
     } finally {
@@ -244,6 +328,23 @@
     }
   }
 
+  async function loadForwardSummary() {
+    if (!props.security?.securityId) return;
+    forwardLoading.value = true;
+    try {
+      const response = await quantApi.getKlinePatternForwardSummary({
+        securityId: props.security.securityId,
+        period: props.period,
+        adjustType: props.adjustType,
+        limit: 30,
+      });
+      forwardSummary.value = response.data;
+    } catch (error) {
+      smartSentry.captureError(error);
+    } finally {
+      forwardLoading.value = false;
+    }
+  }
   function outcomeMeta(value) {
     return {
       TARGET_HIT: { label: '目标命中', color: 'green' },
@@ -270,6 +371,9 @@
   .backtest-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin: 14px 0; }
   .backtest-toolbar :deep(.ant-input-number-group-wrapper) { width: 145px; }
   .result-conclusion { margin-bottom: 12px; }
+  .forward-alert { margin-bottom: 12px; }
+  .forward-summary { margin-bottom: 10px; }
+  .small-strong { font-size: 13px !important; }
   .backtest-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid #e5e9ef; }
   .backtest-summary > div { min-height: 72px; padding: 12px 15px; border-right: 1px solid #edf0f4; border-bottom: 1px solid #edf0f4; }
   .backtest-summary span { display: block; color: #7a828d; font-size: 12px; }
@@ -283,3 +387,6 @@
     .backtest-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 </style>
+
+
+

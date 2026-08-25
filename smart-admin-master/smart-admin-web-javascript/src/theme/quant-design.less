@@ -1,0 +1,179 @@
+/* 衡策量化视觉底座：仅提供页面展示样式，不包含任何业务逻辑 */
+:root {
+  --quant-bg: #f4f6f8;
+  --quant-surface: #ffffff;
+  --quant-surface-soft: #fafbfc;
+  --quant-border: #e3e7eb;
+  --quant-border-soft: #edf0f3;
+  --quant-text: #20242a;
+  --quant-text-secondary: #667085;
+  --quant-text-muted: #8a94a3;
+  --quant-rise: #c41f30;
+  --quant-fall: #16845b;
+  --quant-risk: #d48806;
+  --quant-info: #1677ff;
+  --quant-neutral: #59616b;
+  --quant-brand: #b42330;
+  --quant-radius-sm: 6px;
+  --quant-radius: 8px;
+  --quant-radius-lg: 12px;
+  --quant-shadow-card: 0 8px 20px rgba(18, 25, 38, .045);
+}
+
+.quant-page-surface {
+  min-height: 100%;
+  background: var(--quant-bg);
+  color: var(--quant-text);
+}
+
+.quant-number,
+.quant-price,
+.quant-money,
+.quant-percent,
+.quant-table-number,
+.quant-table .ant-table-cell[align='right'] {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
+}
+
+.quant-price-up,
+.quant-rise,
+.is-up,
+.price-up,
+.quote-up {
+  color: var(--quant-rise) !important;
+}
+
+.quant-price-down,
+.quant-fall,
+.is-down,
+.price-down,
+.quote-down {
+  color: var(--quant-fall) !important;
+}
+
+.quant-flat,
+.is-flat {
+  color: var(--quant-neutral) !important;
+}
+
+.quant-card {
+  min-width: 0;
+  border: 1px solid var(--quant-border);
+  border-radius: var(--quant-radius);
+  background: var(--quant-surface);
+  box-shadow: var(--quant-shadow-card);
+}
+
+.quant-section-head {
+  min-height: 64px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--quant-border-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.quant-section-head h2,
+.quant-section-head h3 {
+  margin: 0;
+  color: var(--quant-text);
+  font-size: 16px;
+  line-height: 1.35;
+}
+
+.quant-section-head p {
+  margin: 3px 0 0;
+  color: var(--quant-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.quant-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.quant-kpi-card {
+  min-width: 0;
+  min-height: 104px;
+  padding: 16px 18px;
+  border: 1px solid var(--quant-border);
+  border-radius: var(--quant-radius);
+  background: linear-gradient(180deg, var(--quant-surface), var(--quant-surface-soft));
+  box-shadow: var(--quant-shadow-card);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.quant-kpi-card span {
+  color: var(--quant-text-secondary);
+  font-size: 12px;
+}
+
+.quant-kpi-card strong {
+  margin-top: 3px;
+  overflow: hidden;
+  color: var(--quant-text);
+  font-size: 20px;
+  line-height: 1.22;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.quant-kpi-card small {
+  margin-top: 3px;
+  overflow: hidden;
+  color: var(--quant-text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quant-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+}
+
+.quant-status-card {
+  position: relative;
+  min-width: 0;
+  min-height: 106px;
+  padding: 15px 16px;
+  border: 1px solid var(--quant-border);
+  border-radius: var(--quant-radius-lg);
+  background: linear-gradient(180deg, var(--quant-surface), var(--quant-surface-soft));
+  box-shadow: var(--quant-shadow-card);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.quant-status-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 4px;
+  background: #98a2b3;
+}
+
+.quant-status-card.status-ok::before { background: var(--quant-fall); }
+.quant-status-card.status-warn::before { background: var(--quant-risk); }
+.quant-status-card.status-bad::before { background: var(--quant-rise); }
+.quant-status-card.status-unknown::before { background: #98a2b3; }
+
+.quant-table .ant-table-thead > tr > th {
+  background: #f6f8fb;
+  color: #526070;
+  font-weight: 600;
+}
+
+.quant-table .ant-table-tbody > tr:hover > td {
+  background: #f7faf9;
+}

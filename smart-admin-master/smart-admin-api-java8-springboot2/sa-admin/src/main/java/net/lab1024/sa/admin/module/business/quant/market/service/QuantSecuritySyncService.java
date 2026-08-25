@@ -67,13 +67,13 @@ public class QuantSecuritySyncService {
         if (CollectionUtils.isEmpty(instruments)) {
             task.setTaskStatus("FAILED");
             task.setFinishTime(LocalDateTime.now());
-            task.setMessage("AKShare和TickFlow均未返回A股、ETF或可转债标的");
+            task.setMessage("AKShare和TickFlow均未返回A股、ETF、可转债或指数标的");
             taskDao.updateById(task);
             return ResponseDTO.userErrorParam(task.getMessage());
         }
 
         task.setTotalCount(instruments.size());
-        task.setSourceSummary("AKShare优先：A股/ETF + 可转债");
+        task.setSourceSummary("AKShare优先：A股/ETF + 可转债 + 主要指数");
         task.setMessage("标的主数据增量同步进行中");
         taskDao.updateById(task);
 
@@ -134,6 +134,10 @@ public class QuantSecuritySyncService {
         List<TickFlowInstrumentDTO> convertibleBonds = securityDataClient.getConvertibleBonds();
         if (CollectionUtils.isNotEmpty(convertibleBonds)) {
             instruments.addAll(convertibleBonds);
+        }
+        List<TickFlowInstrumentDTO> indexes = securityDataClient.getIndexInstruments();
+        if (CollectionUtils.isNotEmpty(indexes)) {
+            instruments.addAll(indexes);
         }
         return instruments;
     }
@@ -199,12 +203,18 @@ public class QuantSecuritySyncService {
         compare(fields, "maturityDate", existing.getMaturityDate(), dto.getMaturityDate());
         compare(fields, "redemptionStatus", existing.getRedemptionStatus(), dto.getRedemptionStatus());
         String targetType = normalizeSecurityType(dto.getType());
-        String targetStatus = "CONVERTIBLE_BOND".equals(targetType)
-                ? StringUtils.defaultIfBlank(dto.getMasterDataStatus(), "PENDING")
-                : "AVAILABLE";
-        String targetMessage = "CONVERTIBLE_BOND".equals(targetType)
-                ? StringUtils.defaultIfBlank(dto.getMasterDataMessage(), "可转债主数据已同步；日K/分时行情待接入")
-                : "基础主数据已同步";
+        String targetStatus;
+        String targetMessage;
+        if ("CONVERTIBLE_BOND".equals(targetType)) {
+            targetStatus = StringUtils.defaultIfBlank(dto.getMasterDataStatus(), "PENDING");
+            targetMessage = StringUtils.defaultIfBlank(dto.getMasterDataMessage(), "可转债主数据已同步；日K/分时行情待接入");
+        } else if ("INDEX".equals(targetType)) {
+            targetStatus = StringUtils.defaultIfBlank(dto.getMasterDataStatus(), "AVAILABLE");
+            targetMessage = StringUtils.defaultIfBlank(dto.getMasterDataMessage(), "指数主数据已同步；实时/分时/历史走势使用指数行情链路");
+        } else {
+            targetStatus = "AVAILABLE";
+            targetMessage = "基础主数据已同步";
+        }
         compare(fields, "masterDataStatus", existing.getMasterDataStatus(), targetStatus);
         compare(fields, "masterDataMessage", existing.getMasterDataMessage(), targetMessage);
         return fields;
@@ -231,6 +241,15 @@ public class QuantSecuritySyncService {
             entity.setMasterDataStatus(StringUtils.defaultIfBlank(dto.getMasterDataStatus(), "PENDING"));
             entity.setMasterDataMessage(StringUtils.defaultIfBlank(dto.getMasterDataMessage(), "可转债主数据已同步；日K/分时行情待接入"));
             entity.setStyleTag("CONVERTIBLE_BOND");
+        } else if ("INDEX".equals(type)) {
+            entity.setUnderlyingCode(null);
+            entity.setUnderlyingName(null);
+            entity.setConversionPrice(null);
+            entity.setMaturityDate(null);
+            entity.setRedemptionStatus(null);
+            entity.setMasterDataStatus(StringUtils.defaultIfBlank(dto.getMasterDataStatus(), "AVAILABLE"));
+            entity.setMasterDataMessage(StringUtils.defaultIfBlank(dto.getMasterDataMessage(), "指数主数据已同步；实时/分时/历史走势使用指数行情链路"));
+            entity.setStyleTag("INDEX");
         } else {
             entity.setMasterDataStatus("AVAILABLE");
             entity.setMasterDataMessage("基础主数据已同步");

@@ -48,8 +48,12 @@ export const quantApi = {
   getSecuritySyncTaskDetails: (taskId) => getRequest(`/quant/security/sync/tasks/${taskId}/details`),
   checkKlineDataQuality: () => getRequest('/quant/security/quality/check'),
   getKlines: (param) => postRequest('/quant/security/klines', param),
+  getKlineDrawing: (param) => postRequest('/quant/security/drawing/get', param),
+  saveKlineDrawing: (param) => postRequest('/quant/security/drawing/save', param),
+  deleteKlineDrawing: (param) => postRequest('/quant/security/drawing/delete', param),
   analyzeKlinePattern: (param) => postRequest('/quant/security/pattern/analyze', param),
   backtestKlinePattern: (param) => postRequest('/quant/security/pattern/backtest', param),
+  getKlinePatternForwardSummary: (param) => getRequest('/quant/security/pattern/forward/summary', param),
   getActivePatternConfig: () => getRequest('/quant/security/pattern/config/active'),
   listPatternConfigVersions: () => getRequest('/quant/security/pattern/config/version/list'),
   savePatternConfigDraft: (param) => postRequest('/quant/security/pattern/config/version/save', param),
@@ -106,3 +110,4 @@ export const quantApi = {
   ),
   getIndexTrend: (code, period) => getRequest('/quant/analysis/index/trend', { code, period }),
 };
+

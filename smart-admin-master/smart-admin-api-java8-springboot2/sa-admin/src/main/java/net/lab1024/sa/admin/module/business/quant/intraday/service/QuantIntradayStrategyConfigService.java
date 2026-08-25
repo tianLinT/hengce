@@ -29,6 +29,12 @@ public class QuantIntradayStrategyConfigService {
         return list.isEmpty() ? createDefault() : list.get(0);
     }
 
+    public QuantIntradayStrategyConfigEntity getByIdOrActive(Long configId) {
+        if (configId == null) return active();
+        QuantIntradayStrategyConfigEntity entity = quantIntradayStrategyConfigDao.selectById(configId);
+        if (entity == null) throw new BusinessException("盘中策略配置版本不存在");
+        return entity;
+    }
     public List<QuantIntradayStrategyConfigEntity> list() {
         return quantIntradayStrategyConfigDao.selectList(new LambdaQueryWrapper<QuantIntradayStrategyConfigEntity>()
                 .orderByDesc(QuantIntradayStrategyConfigEntity::getVersionNo));

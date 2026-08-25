@@ -1,52 +1,59 @@
 <template>
   <div class="page-stack">
-    <section class="home-hero">
-      <div><span>{{ today }}</span><h1>{{ session.displayName }}，上午好</h1><p>账户、行情与策略状态已汇总</p></div>
+    <section class="home-hero quant-card">
+      <div><span>{{ today }}</span><h1>{{ session.displayName }}，{{ greeting }}</h1><p>今日市场、持仓、风险与系统状态已汇总</p></div>
       <SafetyCertificateFilled :class="riskAllowed ? 'safe' : 'blocked'" />
     </section>
 
-    <PageSection title="主要指数" :description="quoteTime">
+    <PageSection title="今日市场" :description="quoteTime">
       <div class="index-scroll">
         <article v-for="item in indexQuotes.slice(0, 8)" :key="item.code">
           <span>{{ item.name }}</span><strong>{{ price(item.lastPrice) }}</strong><small :class="gainClass(item.changePct)">{{ quotePercent(item.changePct) }}</small>
         </article>
-        <a-empty v-if="!indexQuotes.length && !loading" description="暂无指数行情" />
+        <StateBlock v-if="!indexQuotes.length && !loading" compact title="暂无指数行情" description="稍后刷新，或到实时看盘查看单个标的行情。" />
       </div>
     </PageSection>
 
-    <PageSection title="账户概览" description="按当前行情估算">
+    <PageSection title="我的持仓" description="账户核心指标和持仓观察">
+      <template #action><a-button type="link" size="small" @click="router.push('/decision')">查看全部</a-button></template>
       <MetricGrid :items="metrics" />
+      <div v-if="positions.length" class="mobile-list holding-list">
+        <div v-for="item in positions.slice(0, 5)" :key="item.positionId" class="list-row position-row" role="button" tabindex="0" @click="openPositionDecision(item)" @keydown.enter="openPositionDecision(item)">
+          <div class="list-row-main"><strong>{{ item.securityName }}</strong><small>{{ item.symbol }} · 仓位 {{ percent(item.positionPct) }}</small></div>
+          <div class="list-row-value"><strong>{{ money(item.marketValue) }}</strong><small :class="gainClass(item.profitPct)">{{ signedPercent(item.profitPct) }}</small></div><RightOutlined class="position-arrow" />
+        </div>
+      </div>
+      <StateBlock v-else compact title="尚未录入持仓" description="录入持仓后，首页会直接显示市值、仓位和浮动盈亏。" />
     </PageSection>
 
-    <PageSection title="运行与风控" description="新增观察前先确认风险门禁">
+    <PageSection title="风险提醒" description="先看能不能新增买入，再看开放告警">
       <div class="section-body">
         <div class="status-band" :class="riskAllowed ? 'success' : 'danger'">
           <CheckCircleFilled v-if="riskAllowed" /><StopFilled v-else />
           <div><strong>{{ riskAllowed ? '新增观察通过' : '新增观察暂停' }}</strong><span>{{ riskReason }}</span></div>
         </div>
       </div>
-      <div class="two-column-detail">
-        <div class="detail-item"><span>数据完整度</span><strong>{{ percent(monitor.dataHealth?.completeRatioPct) }}</strong></div>
-        <div class="detail-item"><span>开放告警</span><strong>{{ openAlerts.length }}</strong></div>
-        <div class="detail-item"><span>最新交易日</span><strong>{{ monitor.dataHealth?.latestQuoteDate || '--' }}</strong></div>
-        <div class="detail-item"><span>同步任务</span><strong>{{ taskName(monitor.taskHealth?.latestTaskStatus) }}</strong></div>
+      <div v-if="openAlerts.length" class="alert-stack">
+        <article v-for="item in openAlerts.slice(0, 3)" :key="item.alertId" class="alert-item">
+          <span class="severity" :class="String(item.severity || '').toLowerCase()">{{ severityName(item.severity) }}</span>
+          <div><strong>{{ item.title }}</strong><small>{{ item.content || '暂无详情' }}</small></div>
+        </article>
       </div>
+      <StateBlock v-else compact title="当前没有开放告警" description="没有开放告警不代表可以买入，还要结合策略评分和人工判断。" />
     </PageSection>
 
-    <PageSection title="持仓观察" description="按市值从高到低">
-      <template #action><a-button type="link" size="small" @click="router.push('/decision')">查看全部</a-button></template>
-      <div v-if="positions.length" class="mobile-list">
-        <div v-for="item in positions.slice(0, 5)" :key="item.positionId" class="list-row position-row" role="button" tabindex="0" @click="openPositionDecision(item)" @keydown.enter="openPositionDecision(item)">
-          <div class="list-row-main"><strong>{{ item.securityName }}</strong><small>{{ item.symbol }} · 仓位 {{ percent(item.positionPct) }}</small></div>
-          <div class="list-row-value"><strong>{{ money(item.marketValue) }}</strong><small :class="gainClass(item.profitPct)">{{ signedPercent(item.profitPct) }}</small></div><RightOutlined class="position-arrow" />
-        </div>
-      </div>
-      <div v-else class="empty-block"><a-empty description="尚未录入持仓" /></div>
-    </PageSection>
-
-    <PageSection title="常用入口">
+    <PageSection title="快捷入口" description="研究、验证、执行和监控常用路径">
       <div class="action-grid">
         <button v-for="item in quick" :key="item.path" class="action-link" @click="router.push(item.path)"><span class="action-link-icon"><component :is="item.icon" /></span><span><strong>{{ item.title }}</strong><small>{{ item.note }}</small></span><RightOutlined /></button>
+      </div>
+    </PageSection>
+
+    <PageSection title="系统状态" description="判断行情同步和运行监控是否正常">
+      <div class="two-column-detail status-detail">
+        <div class="detail-item quant-status-card status-ok"><span>数据完整度</span><strong>{{ percent(monitor.dataHealth?.completeRatioPct) }}</strong><small>越接近 100% 越适合研究</small></div>
+        <div class="detail-item quant-status-card status-ok"><span>最新交易日</span><strong>{{ monitor.dataHealth?.latestQuoteDate || '--' }}</strong><small>日 K 同步最近日期</small></div>
+        <div class="detail-item quant-status-card"><span>同步任务</span><strong>{{ taskName(monitor.taskHealth?.latestTaskStatus) }}</strong><small>{{ monitor.taskHealth?.latestTaskMessage || '暂无同步记录' }}</small></div>
+        <div class="detail-item quant-status-card" :class="openAlerts.length ? 'status-warn' : 'status-ok'"><span>开放告警</span><strong>{{ openAlerts.length }}</strong><small>{{ openAlerts[0]?.title || '当前没有待处理告警' }}</small></div>
       </div>
     </PageSection>
   </div>
@@ -58,6 +65,7 @@ import { useRouter } from 'vue-router';
 import { CheckCircleFilled, CompassOutlined, DatabaseOutlined, ExperimentOutlined, FireOutlined, NotificationOutlined, RightOutlined, SafetyCertificateFilled, SettingOutlined, StarOutlined, StopFilled } from '@ant-design/icons-vue';
 import PageSection from '@/components/PageSection.vue';
 import MetricGrid from '@/components/MetricGrid.vue';
+import StateBlock from '@/components/StateBlock.vue';
 import { quantApi } from '@/api';
 import { useSessionStore } from '@/stores/session';
 import { gainClass, money, percent, price, quotePercent, signedMoney, signedPercent } from '@/utils/format';
@@ -69,16 +77,17 @@ const indexQuotes = ref([]);
 const portfolio = reactive({ setting: {}, positions: [] });
 const monitor = reactive({ riskGate: null, dataHealth: {}, taskHealth: {}, alerts: [] });
 const today = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date());
+const greeting = computed(() => { const hour = new Date().getHours(); if (hour < 6) return '夜深了'; if (hour < 12) return '上午好'; if (hour < 14) return '中午好'; if (hour < 18) return '下午好'; return '晚上好'; });
 const positions = computed(() => [...(portfolio.positions || [])].sort((a, b) => Number(b.marketValue || 0) - Number(a.marketValue || 0)));
 const riskAllowed = computed(() => monitor.riskGate?.buyAllowed !== false);
 const riskReason = computed(() => monitor.riskGate?.reasons?.[0]?.message || '当前未发现阻断条件');
 const openAlerts = computed(() => (monitor.alerts || []).filter((item) => item.alertStatus !== 'RESOLVED'));
 const quoteTime = computed(() => indexQuotes.value[0]?.quoteTime ? `更新 ${String(indexQuotes.value[0].quoteTime).replace('T', ' ').slice(5, 16)}` : '等待行情更新');
 const metrics = computed(() => [
-  { label: '账户总资金', value: money(portfolio.setting?.totalCapital), note: `投入 ${money(portfolio.totalPositionAmount)}` },
-  { label: '持仓市值', value: money(portfolio.totalMarketValue), note: `${positions.value.length} 个标的` },
-  { label: '持仓盈亏', value: signedMoney(portfolio.totalProfitAmount), note: signedPercent(portfolio.totalProfitPct), valueClass: gainClass(portfolio.totalProfitAmount) },
-  { label: '总仓位', value: percent(portfolio.totalPositionPct), note: `上限 ${percent(portfolio.setting?.maxTotalPositionPct)}` },
+  { label: '账户总资金', value: money(portfolio.setting?.totalCapital), note: `投入 ${money(portfolio.totalPositionAmount)}`, tone: 'brand' },
+  { label: '持仓市值', value: money(portfolio.totalMarketValue), note: `${positions.value.length} 个标的`, tone: 'info' },
+  { label: '持仓盈亏', value: signedMoney(portfolio.totalProfitAmount), note: signedPercent(portfolio.totalProfitPct), valueClass: gainClass(portfolio.totalProfitAmount), tone: Number(portfolio.totalProfitAmount || 0) >= 0 ? 'rise' : 'fall' },
+  { label: '总仓位', value: percent(portfolio.totalPositionPct), note: `上限 ${percent(portfolio.setting?.maxTotalPositionPct)}`, tone: 'risk' },
 ]);
 const quick = [
   { title: '市场热度', note: '人气、热搜和活跃度', path: '/market-heat', icon: FireOutlined },
@@ -105,6 +114,7 @@ function openPositionDecision(item) {
   router.push('/decision');
 }
 function taskName(value) { return ({ SUCCESS: '正常', RUNNING: '同步中', FAILED: '失败', PARTIAL_SUCCESS: '部分成功' }[value] || '暂无记录'); }
+function severityName(value) { return ({ CRITICAL: '严重', WARNING: '警告', INFO: '提示', HIGH: '高', MEDIUM: '中', LOW: '低' }[value] || '提醒'); }
 onMounted(load);
 </script>
 
@@ -113,4 +123,7 @@ onMounted(load);
 .home-hero span { color: #c3c9cf; font-size: 11px; }.home-hero h1 { margin: 5px 0 3px; font-size: 22px; letter-spacing: 0; }.home-hero p { margin: 0; color: #aeb5bc; font-size: 12px; }.home-hero > svg { font-size: 36px; }.home-hero > svg.safe { color: #40b780; }.home-hero > svg.blocked { color: #e45867; }
 .position-row { cursor: pointer; transition: background-color .16s ease, transform .12s ease; } .position-row:hover { background: #f8f9fa; } .position-row:active { transform: scale(.995); } .position-row:focus-visible { outline: 2px solid rgba(180,35,48,.28); outline-offset: -2px; } .position-arrow { flex: none; color: #a7aeb5; font-size: 13px; }
 .index-scroll { min-height: 92px; overflow-x: auto; display: flex; scrollbar-width: none; }.index-scroll article { min-width: 118px; padding: 14px; border-right: 1px solid #edf0f2; display: flex; flex-direction: column; }.index-scroll article span { color: #737b84; font-size: 11px; }.index-scroll article strong { margin-top: 5px; font-size: 16px; }.index-scroll article small { margin-top: 3px; font-size: 11px; }
+.holding-list { margin-top: 12px; }
+.alert-stack { margin-top: 12px; display: grid; gap: 8px; }.alert-item { padding: 12px; border: 1px solid #edf0f2; border-radius: 8px; background: #fff; display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 10px; }.alert-item strong, .alert-item small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.alert-item small { margin-top: 3px; color: #7f8790; font-size: 11px; }.severity { height: 22px; border-radius: 999px; background: #eef1f5; color: #68727e; display: grid; place-items: center; font-size: 11px; }.severity.critical { background: #fff1f0; color: #cf1322; }.severity.warning { background: #fff7e6; color: #d48806; }.severity.info { background: #e6f4ff; color: #1677ff; }.severity.high { background: #fff2e8; color: #d4380d; }.severity.medium { background: #fff7e6; color: #d48806; }.severity.low { background: #e6f4ff; color: #1677ff; }
+.status-detail .detail-item small { margin-top: 4px; color: #9aa0a8; font-size: 11px; line-height: 1.35; }
 </style>

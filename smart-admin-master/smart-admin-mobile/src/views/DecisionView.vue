@@ -33,7 +33,7 @@
 
     <template v-else-if="tab === 'positions'">
       <a-button block @click="openPosition()"><PlusOutlined />录入现有持仓</a-button>
-      <div v-if="positions.length" class="position-list"><article v-for="item in positions" :key="item.positionId"><header><div><strong>{{ item.securityName }}</strong><span>{{ item.symbol }}</span></div><div><b :class="gainClass(item.profitAmount)">{{ signedMoney(item.profitAmount) }}</b><small :class="gainClass(item.profitPct)">{{ signedPercent(item.profitPct) }}</small></div></header><div class="two-column-detail"><div class="detail-item"><span>数量 / 可用</span><strong>{{ item.quantity }} / {{ item.availableQuantity }}</strong></div><div class="detail-item"><span>成本 / 现价</span><strong>{{ price(item.costPrice) }} / {{ price(item.currentPrice) }}</strong></div><div class="detail-item"><span>当前市值</span><strong>{{ money(item.marketValue) }}</strong></div><div class="detail-item"><span>账户仓位</span><strong>{{ percent(item.positionPct) }}</strong></div></div><footer><a-button type="link" @click="selectForAnalysis(item)">分析</a-button><a-button type="link" @click="openPosition(item)">编辑</a-button><a-popconfirm title="确认删除持仓？" @confirm="deletePosition(item.positionId)"><a-button type="link" danger>删除</a-button></a-popconfirm></footer></article></div>
+      <div v-if="positions.length" class="position-list"><article v-for="item in positions" :key="item.positionId"><header><div><strong>{{ item.securityName }}</strong><span>{{ item.symbol }}</span></div><div><b :class="gainClass(item.profitAmount)">{{ signedMoney(item.profitAmount) }}</b><small :class="gainClass(item.profitPct)">{{ signedPercent(item.profitPct) }}</small></div></header><div class="two-column-detail"><div class="detail-item"><span>数量 / 可用</span><strong>{{ item.quantity }} / {{ item.availableQuantity }}</strong></div><div class="detail-item"><span>成本 / 现价</span><strong>{{ price(item.costPrice) }} / {{ price(item.currentPrice) }}</strong></div><div class="detail-item"><span>当前市值</span><strong>{{ money(item.marketValue) }}</strong></div><div class="detail-item"><span>账户仓位</span><strong>{{ percent(item.positionPct) }}</strong></div></div><footer><a-button type="link" @click="selectForAnalysis(item)">分析</a-button><a-button type="link" @click="openKline(item)">K线</a-button><a-button type="link" @click="openPosition(item)">编辑</a-button><a-popconfirm title="确认删除持仓？" @confirm="deletePosition(item.positionId)"><a-button type="link" danger>删除</a-button></a-popconfirm></footer></article></div>
       <div v-else class="empty-block"><a-empty description="尚未录入现有持仓" /></div>
     </template>
 
@@ -47,6 +47,7 @@
   </div>
   <SecurityPicker ref="picker" @choose="choose" />
   <SecurityPicker ref="positionPicker" @choose="choosePosition" @close="finishPositionSecurityPick" />
+  <SecurityRealtimeKline ref="kline" />
   <a-modal v-model:open="positionVisible" :title="positionForm.positionId ? '编辑持仓' : '录入持仓'" :after-close="handlePositionAfterClose" @ok="savePosition">
     <a-form layout="vertical"><a-form-item label="标的"><a-button block @click="openPositionSecurityPick">{{ positionSecurity?.securityName || '选择标的' }}</a-button></a-form-item><a-form-item label="持仓数量"><a-input-number v-model:value="positionForm.quantity" :min="0.0001" style="width:100%" /></a-form-item><a-form-item label="可用数量"><a-input-number v-model:value="positionForm.availableQuantity" :min="0" style="width:100%" /></a-form-item><a-form-item label="成本价"><a-input-number v-model:value="positionForm.costPrice" :min="0.000001" style="width:100%" /></a-form-item><a-form-item label="首次买入日期"><a-date-picker v-model:value="positionForm.firstBuyDate" style="width:100%" /></a-form-item><a-form-item label="备注"><a-textarea v-model:value="positionForm.remark" /></a-form-item></a-form>
   </a-modal>
@@ -57,12 +58,12 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import dayjs from 'dayjs';
 import { message } from 'ant-design-vue';
 import { PlusOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons-vue';
-import PageSection from '@/components/PageSection.vue'; import MetricGrid from '@/components/MetricGrid.vue'; import SecurityPicker from '@/components/SecurityPicker.vue';
+import PageSection from '@/components/PageSection.vue'; import MetricGrid from '@/components/MetricGrid.vue'; import SecurityPicker from '@/components/SecurityPicker.vue'; import SecurityRealtimeKline from '@/components/SecurityRealtimeKline.vue';
 import IntradayDecisionCard from '@/components/IntradayDecisionCard.vue';
 import { quantApi } from '@/api'; import { gainClass, money, percent, price, signedMoney, signedPercent } from '@/utils/format';
 
 const tabs = [{ key: 'analysis', label: '决策分析' }, { key: 'positions', label: '现有持仓' }, { key: 'paper', label: '模拟盘' }];
-const tab = ref('analysis'); const picker = ref(); const positionPicker = ref(); const selected = ref(); const decision = ref(); const loading = ref(false); const overview = reactive({ positions: [] }); const paper = reactive({ account: null, positions: [] });
+const tab = ref('analysis'); const picker = ref(); const positionPicker = ref(); const kline = ref(); const selected = ref(); const decision = ref(); const loading = ref(false); const overview = reactive({ positions: [] }); const paper = reactive({ account: null, positions: [] });
 const positions = computed(() => overview.positions || []); const positionVisible = ref(false); const positionPickerPending = ref(false); const positionSecurity = ref(); const positionForm = reactive({ positionId: undefined, securityId: undefined, quantity: 0, availableQuantity: 0, costPrice: undefined, firstBuyDate: null, remark: '' });
 let positionPickerFallbackTimer;
 let positionModalReopenTimer;
@@ -71,6 +72,7 @@ async function load() { const [a, b] = await Promise.allSettled([quantApi.overvi
 function choose(item) { selected.value = item; decision.value = null; }
 async function analyze() { loading.value = true; try { decision.value = (await quantApi.analyze({ securityId: selected.value.securityId, forceRefresh: true })).data; } finally { loading.value = false; } }
 function selectForAnalysis(item) { selected.value = item; tab.value = 'analysis'; analyze(); }
+function openKline(item) { if (!item?.securityId) return message.warning('请选择标的'); kline.value?.open(item); }
 function openPosition(item) { positionSecurity.value = item ? { securityId: item.securityId, securityName: item.securityName, symbol: item.symbol } : null; Object.assign(positionForm, item ? { ...item, firstBuyDate: item.firstBuyDate ? dayjs(item.firstBuyDate) : null } : { positionId: undefined, securityId: undefined, quantity: 0, availableQuantity: 0, costPrice: undefined, firstBuyDate: null, remark: '' }); positionVisible.value = true; }
 function clearPositionPickerTimers() {
   window.clearTimeout(positionPickerFallbackTimer);

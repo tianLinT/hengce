@@ -13,6 +13,7 @@ import akshare as ak
 import pandas as pd
 
 from app.config import CONFIG
+from app.index_service import INDEX_DEFINITIONS
 from app.market_service import (
     MARKET_DATA_SERVICE,
     iso_datetime,
@@ -58,6 +59,14 @@ class SecuritySyncDataService:
             ttl=CONFIG.market.security_universe_cache_seconds,
             force_refresh=force_refresh,
             loader=self._load_convertible_bonds,
+        )
+
+    def indexes(self, force_refresh: bool = False) -> Dict[str, Any]:
+        return self._cached(
+            key="index-universe",
+            ttl=CONFIG.market.security_universe_cache_seconds,
+            force_refresh=force_refresh,
+            loader=self._load_indexes,
         )
 
     def daily(
@@ -130,6 +139,33 @@ class SecuritySyncDataService:
             "dataTime": iso_datetime(datetime.now(self._zone)),
             "items": items,
             "warnings": ["可转债主数据已同步；日K/分时行情接口待单独接入，当前不会写入正式K线"],
+        }
+
+    def _load_indexes(self) -> Dict[str, Any]:
+        now_text = iso_datetime(datetime.now(self._zone))
+        items = []
+        for definition in INDEX_DEFINITIONS:
+            market = definition.code.split(".", 1)[1] if "." in definition.code else ""
+            items.append(
+                {
+                    "symbol": definition.code,
+                    "code": definition.security_code,
+                    "name": definition.name,
+                    "type": "INDEX",
+                    "exchange": market,
+                    "region": "CN",
+                    "listingDate": None,
+                    "masterDataStatus": "AVAILABLE",
+                    "masterDataMessage": "指数主数据已同步；实时/分时/历史走势使用指数行情链路",
+                    "masterDataUpdateTime": now_text,
+                }
+            )
+        return {
+            "provider": "AKShare",
+            "source": "衡策内置主要指数清单（指数行情链路）",
+            "dataTime": now_text,
+            "items": items,
+            "warnings": ["指数主数据来自系统主要指数定义；行情仍走指数专用接口"],
         }
 
     def _normalize_convertible_bonds(self, frame: pd.DataFrame) -> List[Dict[str, Any]]:

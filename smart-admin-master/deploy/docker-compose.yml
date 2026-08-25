@@ -123,7 +123,10 @@ services:
       ETF_CAPITAL_DATA_CACHE_MINUTES: ${ETF_CAPITAL_DATA_CACHE_MINUTES:-30}
       AKSHARE_MARKET_ENABLED: ${AKSHARE_MARKET_ENABLED:-true}
       AKSHARE_MARKET_BASE_URL: http://akshare:18081
+      PUSHPLUS_OPS_ALERT_SECRET: ${PUSHPLUS_OPS_ALERT_SECRET:-}
     command: ["java", "-jar", "/app/backend.jar"]
+    ports:
+      - "127.0.0.1:1024:1024"
     volumes:
       - ./artifacts/backend.jar:/app/backend.jar:ro
       - ./data/uploads:/home/smart_admin_v3/upload

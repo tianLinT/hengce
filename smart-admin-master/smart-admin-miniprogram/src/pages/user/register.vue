@@ -18,7 +18,7 @@
       <view class="bind-note"><text>微信身份</text><text>{{ bindTicket ? '已获取，审核通过后自动绑定' : '正在获取...' }}</text></view>
       <button class="primary-button" :loading="loading" :disabled="!bindTicket" @tap="submit">提交注册申请</button>
     </view>
-    <text class="disclaimer">OpenID 仅用于小程序快捷登录，不会用于投资交易。</text>
+    <text class="disclaimer">OpenID 仅用于小程序快捷登录，不用于交易服务。</text>
   </view>
 </template>
 

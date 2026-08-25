@@ -42,6 +42,7 @@
             <template v-else-if="column.dataIndex === 'action'">
               <a-space>
                 <a-tooltip title="生成买卖建议"><a-button type="text" size="small" @click="analyzePosition(record)"><LineChartOutlined />分析</a-button></a-tooltip>
+                <a-tooltip title="查看K线走势"><a-button type="text" size="small" @click="openKline(record)">K线</a-button></a-tooltip>
                 <a-tooltip title="编辑持仓"><a-button type="text" size="small" @click="editPosition(record)"><EditOutlined /></a-button></a-tooltip>
                 <a-tooltip title="删除持仓"><a-button type="text" danger size="small" @click="removePosition(record)"><DeleteOutlined /></a-button></a-tooltip>
               </a-space>
@@ -52,7 +53,7 @@
       </a-tab-pane>
 
       <a-tab-pane key="candidates" tab="量化候选池">
-        <QuantCandidatePool @analyze="analyzeCandidate" />
+        <QuantCandidatePool @analyze="analyzeCandidate" @open-kline="openKline" @add-watchlist="openAddWatchlist" />
       </a-tab-pane>
 
       <a-tab-pane key="analysis" tab="决策分析">
@@ -63,12 +64,14 @@
             <span v-else>搜索并选择股票、ETF或基金</span>
           </div>
           <a-button type="primary" :disabled="!selectedSecurity" :loading="analysisLoading" @click="runAnalysis(true)"><ThunderboltOutlined />开始分析</a-button>
+          <a-button :disabled="!selectedSecurity" @click="openKline(selectedSecurity)"><LineChartOutlined />K线</a-button>
+          <a-button :disabled="!selectedSecurity" v-privilege="'quant:watchlist:update'" @click="openAddWatchlist(selectedSecurity)"><PlusOutlined />加入自选</a-button>
         </div>
 
         <a-empty v-if="!decision" description="选择标的后生成决策" />
         <div v-else class="decision-result">
           <div class="decision-head">
-            <div>
+            <div class="decision-title-block">
               <span class="decision-name">{{ decision.securityName }} <small>{{ decision.symbol }}</small></span>
               <div class="decision-meta">{{ decision.quoteDate || '--' }} · {{ decision.horizon }} · {{ decision.heldFlag ? '已持仓' : '未持仓' }}</div>
             </div>
@@ -98,7 +101,7 @@
             <section class="position-plan">
               <div class="position-plan-head">
                 <div><h3>仓位操作参考</h3><p>{{ decision.positionPlanDescription }}</p></div>
-                <a-tag :color="decision.tradeSide === 'BUY' ? 'red' : decision.tradeSide === 'SELL' ? 'green' : 'default'">{{ tradeSideName(decision.tradeSide) }}</a-tag>
+                <a-tag :color="tradeSideColor(decision.tradeSide)">{{ tradeSideName(decision.tradeSide) }}</a-tag>
               </div>
               <div class="position-plan-grid">
                 <div><span>目标仓位</span><strong>{{ formatPct(decision.targetPositionPct) }}</strong></div>
@@ -172,8 +175,8 @@
             </div>
 
             <div class="explanation-grid">
-              <section><h3><CheckCircleOutlined />判断依据</h3><ul><li v-for="item in decision.reasons" :key="item">{{ item }}</li></ul></section>
-              <section><h3><WarningOutlined />风险提醒</h3><ul><li v-for="item in decision.risks" :key="item">{{ item }}</li></ul></section>
+              <section class="evidence-card"><h3><CheckCircleOutlined />判断依据</h3><ul><li v-for="item in decision.reasons" :key="item">{{ item }}</li></ul></section>
+              <section class="risk-card"><h3><WarningOutlined />风险提醒</h3><ul><li v-for="item in decision.risks" :key="item">{{ item }}</li></ul></section>
             </div>
           </template>
         </div>
@@ -719,6 +722,17 @@
       </a-form>
     </a-modal>
 
+    <a-modal v-model:open="addWatchlistVisible" title="加入自选" @ok="addToWatchlist">
+      <a-form :label-col="{ span: 5 }">
+        <a-form-item label="标的"><strong>{{ addWatchlistTarget?.securityName }} {{ addWatchlistTarget?.symbol }}</strong></a-form-item>
+        <a-form-item label="自选分组" required>
+          <a-select v-model:value="selectedWatchlistGroupId" :options="watchlistGroupOptions" placeholder="请选择自选分组" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
+
+    <SecurityKlineDrawer ref="klineDrawer" />
+
     <a-modal v-model:open="securityVisible" title="选择股票、ETF或基金" :footer="null" width="760px" :z-index="1100" :after-close="handleSecurityAfterClose">
       <a-input-search v-model:value="securityKeyword" placeholder="输入代码或名称" :loading="securityLoading" @search="searchSecurities" />
       <a-table class="security-table" size="small" row-key="securityId" :loading="securityLoading" :columns="securityColumns" :data-source="securityResults" :pagination="false">
@@ -737,7 +751,9 @@
   import { CheckCircleOutlined, ClockCircleOutlined, CopyOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, HistoryOutlined, LineChartOutlined, PlayCircleOutlined, PlusOutlined, QuestionCircleOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, ThunderboltOutlined, WarningOutlined } from '@ant-design/icons-vue';
   import { quantApi } from '/@/api/business/quant/quant-api';
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
+  import { quantActionColor, quantTradeSideColor, quantTradeSideLabel } from '/@/constants/business/quant/quant-const';
   import QuantCandidatePool from './components/quant-candidate-pool.vue';
+  import SecurityKlineDrawer from '../components/security-kline-drawer.vue';
   import IntradayDecisionPanel from './components/intraday-decision-panel.vue';
   import IntradayTools from './components/intraday-tools.vue';
 
@@ -760,6 +776,10 @@
   const securityResults = ref([]);
   const securityPurpose = ref('analysis');
   const selectedSecurity = ref(null);
+  const klineDrawer = ref();
+  const addWatchlistVisible = ref(false);
+  const addWatchlistTarget = ref(null);
+  const selectedWatchlistGroupId = ref();
   const decision = ref(null);
   const analysisLoading = ref(false);
   const backtestLoading = ref(false);
@@ -1031,6 +1051,25 @@
   }
   function analyzePosition(record) { selectedSecurity.value = record; activeTab.value = 'analysis'; runAnalysis(false); }
   function analyzeCandidate(record) { selectedSecurity.value = record; activeTab.value = 'analysis'; runAnalysis(false); }
+  function openKline(record) {
+    if (!record?.securityId) return message.warning('请选择标的');
+    klineDrawer.value?.show(record);
+  }
+  async function openAddWatchlist(record) {
+    if (!record?.securityId) return message.warning('请选择标的');
+    addWatchlistTarget.value = record;
+    if (!watchlistGroups.value.length) await loadWatchlistGroups();
+    selectedWatchlistGroupId.value = watchlistGroups.value[0]?.groupId;
+    if (!selectedWatchlistGroupId.value) return message.warning('请先在自选股页面创建自选分组');
+    addWatchlistVisible.value = true;
+  }
+  async function addToWatchlist() {
+    if (!selectedWatchlistGroupId.value) return message.warning('请选择自选分组');
+    if (!addWatchlistTarget.value?.securityId) return message.warning('请选择标的');
+    await quantApi.addWatchlistItem({ groupId: selectedWatchlistGroupId.value, securityId: addWatchlistTarget.value.securityId });
+    message.success(`${addWatchlistTarget.value.securityName || '标的'}已加入自选`);
+    addWatchlistVisible.value = false;
+  }
   async function runAnalysis(forceRefresh) {
     if (!selectedSecurity.value) return;
     analysisLoading.value = true;
@@ -1411,8 +1450,9 @@
   function signedPct(value) { if (value == null) return '--'; return `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%`; }
   function profitClass(value) { return Number(value) > 0 ? 'price-up' : Number(value) < 0 ? 'price-down' : ''; }
   function securityTypeName(type) { return ({ STOCK: '股票', ETF: 'ETF', FUND: '基金', INDEX: '指数' })[type] || type || '其他'; }
-  function actionColor(action) { return ({ BUY: 'red', ADD: 'volcano', HOLD: 'green', REDUCE: 'orange', SELL: 'purple', WAIT: 'default' })[action] || 'default'; }
-  function tradeSideName(side) { return ({ BUY: '参考买入', SELL: '参考卖出', NONE: '无需操作' })[side] || '无需操作'; }
+  function actionColor(action) { return quantActionColor(action); }
+  function tradeSideName(side) { return quantTradeSideLabel(side); }
+  function tradeSideColor(side) { return quantTradeSideColor(side); }
   const factorTooltips = {
     TREND: '趋势：比较现价、MA20 和 MA60 的位置关系，判断中短期价格方向是否一致。',
     MOMENTUM: '动量：结合 RSI14 与近 20 日涨跌幅，衡量近期上涨或下跌的速度和力度。',
@@ -1440,25 +1480,28 @@
 </script>
 
 <style scoped lang="less">
-  .decision-page { min-height: 100%; padding: 18px 20px 28px; background: #fff5f5; color: #1f2329; }
-  .page-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; border: 1px solid rgba(207, 19, 34, 0.16); border-radius: 8px; margin-bottom: 14px; padding: 22px 24px; background: linear-gradient(135deg, rgba(207, 19, 34, 0.97), rgba(130, 24, 26, 0.94)); box-shadow: 0 12px 28px rgba(145, 32, 38, 0.18); color: #fff; }
+  .decision-page { min-height: 100%; padding: 18px 20px 28px; background: linear-gradient(180deg, #fff7f7 0%, #f5f7fb 260px, #f6f8fb 100%); color: #1f2329; }
+  .page-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; border: 1px solid rgba(207, 19, 34, 0.16); border-radius: 16px; margin-bottom: 14px; padding: 22px 24px; background: linear-gradient(135deg, rgba(207, 19, 34, 0.98), rgba(135, 24, 28, 0.95)); box-shadow: 0 16px 36px rgba(145, 32, 38, 0.18); color: #fff; }
   .page-toolbar h1 { margin: 0; color: #fff; font-size: 24px; font-weight: 650; line-height: 1.4; letter-spacing: 0; }
-  .page-toolbar p { margin: 3px 0 0; color: rgba(255, 255, 255, 0.76); }
+  .page-toolbar p { margin: 3px 0 0; color: rgba(255, 255, 255, 0.78); }
   .toolbar-actions { display: flex; gap: 8px; }
-  .account-summary, .backtest-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: hidden; border: 1px solid #e4eaf1; background: linear-gradient(180deg, #fff, #fbfcfe); border-radius: 8px; margin-bottom: 12px; box-shadow: 0 8px 22px rgba(21, 35, 52, 0.05); }
+  .account-summary, .backtest-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: hidden; border: 1px solid #e4eaf1; background: linear-gradient(180deg, #fff, #fbfcfe); border-radius: 14px; margin-bottom: 12px; box-shadow: 0 10px 24px rgba(21, 35, 52, 0.06); }
   .summary-item, .backtest-summary > div { min-height: 92px; padding: 16px 20px; border-right: 1px solid #edf0f3; display: flex; flex-direction: column; justify-content: center; }
   .summary-item:last-child { border-right: 0; }
   .summary-item span, .backtest-summary span { color: #7a8089; font-size: 13px; }
   .summary-item strong, .backtest-summary strong { margin-top: 5px; font-size: 22px; line-height: 1.25; letter-spacing: 0; }
   .summary-item small { color: #9aa0a8; }
   .research-alert, .buy-gate-alert { margin-bottom: 12px; }
-  .decision-tabs { padding: 0 16px 18px; border: 1px solid #e4eaf1; background: #fff; border-radius: 8px; box-shadow: 0 8px 22px rgba(21, 35, 52, 0.05); }
+  .decision-tabs { padding: 0 16px 18px; border: 1px solid #e4eaf1; background: rgba(255,255,255,.94); border-radius: 14px; box-shadow: 0 10px 24px rgba(21, 35, 52, 0.06); }
+  .decision-tabs :deep(.ant-tabs-nav) { margin-bottom: 16px; }
+  .decision-tabs :deep(.ant-tabs-tab) { padding: 14px 4px; }
   .security-cell, .selected-target > div { display: flex; flex-direction: column; }
   .security-cell span, .selected-target span { color: #7a8089; font-size: 12px; }
   .delay-icon { margin-left: 5px; color: #d46b08; }
   .price-up { color: #cf1322; }
   .price-down { color: #07885a; }
   .analysis-toolbar, .backtest-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
+  .analysis-toolbar { padding: 12px; border: 1px solid #e7edf5; border-radius: 12px; background: linear-gradient(180deg, #fbfdff, #fff); }
   .paper-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
   .paper-detail-tabs { margin-top: 6px; }
   .paper-detail-tabs :deep(.ant-table-wrapper) { width: 100%; }
@@ -1468,58 +1511,66 @@
   .backtest-mode { margin-bottom: 12px; }
   .range-label { color: #707780; font-size: 12px; }
   .rolling-parameters { display: flex; align-items: center; gap: 10px; margin: -4px 0 12px; flex-wrap: wrap; }
-  .target-picker { width: min(460px, 100%); min-height: 40px; padding: 7px 12px; border: 1px solid #dce4ec; border-radius: 8px; display: flex; align-items: center; gap: 10px; cursor: pointer; background: #fbfcfe; transition: border-color 0.2s, box-shadow 0.2s; }
-  .target-picker:hover { border-color: rgba(15, 118, 110, 0.3); box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.08); }
+  .target-picker { width: min(460px, 100%); min-height: 42px; padding: 8px 13px; border: 1px solid #dce4ec; border-radius: 10px; display: flex; align-items: center; gap: 10px; cursor: pointer; background: #fbfcfe; transition: border-color 0.2s, box-shadow 0.2s, transform .2s; }
+  .target-picker:hover { border-color: rgba(207, 19, 34, 0.25); box-shadow: 0 0 0 3px rgba(207, 19, 34, 0.07); transform: translateY(-1px); }
   .target-picker > div { display: flex; gap: 8px; align-items: baseline; }
   .target-picker span { color: #7a8089; }
-  .decision-result { border-top: 1px solid #edf0f3; padding-top: 20px; }
-  .decision-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
-  .decision-name { font-size: 20px; font-weight: 600; }
-  .decision-name small { color: #7a8089; font-size: 13px; font-weight: 400; }
-  .decision-meta { color: #7a8089; margin-top: 4px; }
-  .decision-action { display: flex; align-items: center; gap: 12px; }
-  .decision-action :deep(.ant-tag) { font-size: 16px; padding: 5px 13px; }
-  .decision-action strong { font-size: 28px; }
-  .decision-action strong small, .decision-action > span { color: #7a8089; font-size: 12px; }
-  .level-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); overflow: hidden; border: 1px solid #e4eaf1; border-radius: 8px; margin-bottom: 20px; background: linear-gradient(180deg, #fff, #fbfcfe); }
-  .level-grid > div { padding: 14px; border-right: 1px solid #edf0f3; display: flex; flex-direction: column; }
-  .level-grid > div:last-child { border-right: 0; }
+  .decision-result { border-top: 1px solid #edf0f3; padding-top: 18px; }
+  .decision-head { position: relative; display: flex; align-items: stretch; justify-content: space-between; gap: 16px; overflow: hidden; margin-bottom: 16px; padding: 18px 20px; border: 1px solid #e7edf5; border-radius: 16px; background: radial-gradient(circle at 88% 10%, rgba(207,19,34,.08), transparent 30%), linear-gradient(135deg, #ffffff 0%, #fff9f8 46%, #f8fbff 100%); box-shadow: 0 12px 26px rgba(21, 35, 52, 0.07); }
+  .decision-head::before { position: absolute; left: 0; top: 18px; bottom: 18px; width: 4px; border-radius: 0 4px 4px 0; background: linear-gradient(180deg, #cf1322, #f0b849); content: ''; }
+  .decision-title-block { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding-left: 4px; }
+  .decision-name { font-size: 22px; font-weight: 700; color: #202631; }
+  .decision-name small { margin-left: 8px; color: #7a8089; font-size: 13px; font-weight: 400; }
+  .decision-meta { color: #7a8089; margin-top: 6px; }
+  .decision-action { min-width: 245px; padding: 12px 14px; border: 1px solid #e9edf4; border-radius: 14px; background: rgba(255,255,255,.78); display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 12px; }
+  .decision-action :deep(.ant-tag) { margin: 0; justify-self: start; font-size: 15px; padding: 5px 13px; border-radius: 999px; }
+  .decision-action strong { grid-row: span 2; justify-self: end; font-size: 34px; line-height: 1; color: #202631; font-family: DINAlternate, DIN, Arial, sans-serif; }
+  .decision-action strong small { color: #98a2b3; font-size: 12px; }
+  .decision-action > span { color: #7a8089; font-size: 12px; }
+  .level-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; overflow: visible; border: 0; margin-bottom: 16px; background: transparent; }
+  .level-grid > div { min-height: 82px; padding: 13px 14px; border: 1px solid #e7edf5; border-radius: 12px; background: linear-gradient(180deg, #fff, #fbfcfe); box-shadow: 0 8px 18px rgba(21, 35, 52, 0.04); display: flex; flex-direction: column; justify-content: center; }
+  .level-grid > div:last-child { border-right: 1px solid #e7edf5; }
   .level-grid span { color: #7a8089; font-size: 12px; }
-  .level-grid strong { margin-top: 5px; font-size: 16px; }
+  .level-grid strong { margin-top: 6px; font-size: 16px; color: #202631; }
+  .level-grid .risk-value { border-color: rgba(7,136,90,.22); background: linear-gradient(180deg, #f8fffc, #fff); }
   .level-grid .risk-value strong { color: #07885a; }
-  .position-plan { border: 1px solid #e4eaf1; border-radius: 8px; margin-bottom: 20px; padding: 16px; background: #fbfcfe; }
-  .factor-snapshot-card { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; padding: 14px 16px; border: 1px solid #e5edf8; border-radius: 8px; background: linear-gradient(180deg, #f8fbff, #fff); }
+  .position-plan, .factor-section, .factor-snapshot-card, .explanation-grid > section { border: 1px solid #e6edf5; border-radius: 14px; background: linear-gradient(180deg, #fff, #fbfcfe); box-shadow: 0 10px 24px rgba(21, 35, 52, 0.055); }
+  .position-plan { margin-bottom: 16px; padding: 16px; }
+  .factor-snapshot-card { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; padding: 14px 16px; background: linear-gradient(180deg, #f8fbff, #fff); }
   .factor-snapshot-card h3 { margin: 0 0 4px; font-size: 15px; }
   .factor-snapshot-card p { margin: 0; color: #667085; line-height: 1.6; }
   .snapshot-tags { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
   .position-plan-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
-  .position-plan-head h3 { margin: 0; font-size: 15px; }
-  .position-plan-head p { margin: 4px 0 0; color: #707780; }
-  .position-plan-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); overflow: hidden; border: 1px solid #e4e8ed; border-radius: 8px; margin-bottom: 12px; background: #fff; }
+  .position-plan-head h3 { margin: 0; font-size: 16px; color: #202631; }
+  .position-plan-head p { margin: 5px 0 0; color: #707780; }
+  .position-plan-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); overflow: hidden; border: 1px solid #e4e8ed; border-radius: 10px; margin-bottom: 12px; background: #fff; }
   .position-plan-grid > div { min-height: 70px; padding: 12px; border-right: 1px solid #edf0f3; display: flex; flex-direction: column; justify-content: center; }
   .position-plan-grid > div:last-child { border-right: 0; }
   .position-plan-grid span { color: #7a8089; font-size: 12px; }
   .position-plan-grid strong { margin-top: 5px; font-size: 16px; }
-  .factor-section h3, .explanation-grid h3, .trade-title { font-size: 15px; margin: 0 0 12px; }
+  .factor-section { margin-bottom: 16px; padding: 16px; }
+  .factor-section h3, .explanation-grid h3, .trade-title { font-size: 16px; margin: 0 0 12px; color: #202631; }
   .factor-help { margin: 0 0 14px; }
   .setting-help { margin-top: 8px; color: #707780; font-size: 12px; line-height: 1.6; }
-  .factor-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 28px; }
-  .factor-row { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(100px, 1fr) 48px; align-items: center; gap: 12px; }
+  .factor-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 28px; }
+  .factor-row { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(100px, 1fr) 48px; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #edf1f6; border-radius: 10px; background: #fff; }
   .factor-row > div { display: flex; flex-direction: column; }
   .factor-term { display: inline-flex; align-items: center; align-self: flex-start; gap: 6px; cursor: help; }
   .factor-term :deep(.anticon) { color: #9aa1aa; font-size: 12px; }
   .factor-row span { color: #7a8089; font-size: 12px; }
-  .factor-row b { text-align: right; }
+  .factor-row b { text-align: right; font-family: DINAlternate, DIN, Arial, sans-serif; }
   .factor-percentile-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
-  .factor-percentile-pill { min-height: 116px; padding: 10px 12px; border: 1px solid #e8eef6; border-radius: 8px; background: #fbfdff; display: flex; flex-direction: column; justify-content: center; gap: 6px; cursor: help; }
+  .factor-percentile-pill { min-height: 116px; padding: 10px 12px; border: 1px solid #e8eef6; border-radius: 10px; background: #fbfdff; display: flex; flex-direction: column; justify-content: center; gap: 6px; cursor: help; }
   .factor-percentile-pill .percentile-factor-name { color: #344054; font-size: 13px; font-weight: 600; }
   .percentile-scope-row { display: grid; grid-template-columns: minmax(62px, 1fr) 52px 48px; align-items: center; gap: 6px; }
   .percentile-scope-row small { color: #98a2b3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .percentile-scope-row strong { font-size: 15px; text-align: right; }
   .percentile-scope-row em { color: #98a2b3; font-size: 11px; font-style: normal; text-align: right; }
-  .explanation-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 30px; border-top: 1px solid #edf0f3; margin-top: 20px; padding-top: 18px; }
+  .explanation-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; border-top: 0; margin-top: 0; padding-top: 0; }
+  .explanation-grid > section { min-height: 150px; padding: 16px 18px; }
   .explanation-grid h3 { display: flex; align-items: center; gap: 7px; }
   .explanation-grid ul { padding-left: 20px; margin: 0; line-height: 1.9; color: #565c65; }
+  .risk-card { border-color: rgba(207, 19, 34, .18) !important; background: linear-gradient(180deg, #fffafa, #fff) !important; }
   .backtest-summary { grid-template-columns: repeat(6, minmax(0, 1fr)); margin-top: 16px; }
   .portfolio-summary { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .backtest-summary > div { min-height: 78px; padding: 12px 16px; }

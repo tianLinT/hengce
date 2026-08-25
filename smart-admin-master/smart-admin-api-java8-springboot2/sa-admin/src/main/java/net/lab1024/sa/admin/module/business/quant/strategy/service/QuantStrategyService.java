@@ -152,7 +152,7 @@ public class QuantStrategyService {
         QuantRiskGateService.EvaluationSnapshot gateSnapshot = riskGateService == null ? null
                 : riskGateService.evaluateCurrent("CUSTOM", strategy.getStrategyId());
         for (WatchlistQuoteVO quote : quotes) {
-            if (quote.getLastPrice() == null) {
+            if (quote.getLastPrice() == null || Boolean.TRUE.equals(quote.getDelayedFlag())) {
                 continue;
             }
             BigDecimal shortMa = calculateMa(quote.getSecurityId(), quote.getLastPrice(), shortPeriod, quote.getQuoteTime() == null ? LocalDate.now() : quote.getQuoteTime().toLocalDate());
@@ -280,3 +280,4 @@ public class QuantStrategyService {
         return employeeId;
     }
 }
+

@@ -74,11 +74,11 @@ const marketStatusLabel = computed(() => ({
 }[result.value?.marketStatus] || result.value?.marketStatus || '状态未知'));
 const tradabilityLabel = computed(() => ({
   TRADEABLE: '市场可交易', STALE_QUOTE: '行情过期', AUCTION_ONLY: '竞价阶段', MARKET_CLOSED: '非交易时段',
-  LIMIT_UP_PRICE: '涨停不可买', LIMIT_UP_SEALED: '涨停封单', LIMIT_UP_STRONG_SEAL: '强封涨停',
-  LIMIT_DOWN_PRICE: '跌停不可卖', LIMIT_DOWN_SEALED: '跌停封单', LIMIT_DOWN_STRONG_SEAL: '强封跌停',
+  LIMIT_UP_PRICE: '涨停不可买', LIMIT_UP_WEAK_SEAL: '涨停弱封', LIMIT_UP_SEALED: '涨停封单', LIMIT_UP_STRONG_SEAL: '强封涨停', LIMIT_UP_BROKEN_RISK: '炸板风险',
+  LIMIT_DOWN_PRICE: '跌停不可卖', LIMIT_DOWN_WEAK_SEAL: '跌停弱封', LIMIT_DOWN_SEALED: '跌停封单', LIMIT_DOWN_STRONG_SEAL: '强封跌停',
   LOW_LIQUIDITY: '流动性不足', PRICE_BASIS_MISMATCH: '价格口径异常', UNKNOWN: '成交状态未知',
 }[result.value?.tradability] || result.value?.tradability || '成交状态未知'));
-const tradabilityColor = computed(() => result.value?.executable ? 'green' : ['LIMIT_DOWN_PRICE', 'LIMIT_DOWN_SEALED', 'LIMIT_DOWN_STRONG_SEAL', 'PRICE_BASIS_MISMATCH', 'STALE_QUOTE'].includes(result.value?.tradability) ? 'red' : 'orange');
+const tradabilityColor = computed(() => result.value?.executable ? 'green' : ['LIMIT_DOWN_PRICE', 'LIMIT_DOWN_WEAK_SEAL', 'LIMIT_DOWN_SEALED', 'LIMIT_DOWN_STRONG_SEAL', 'LIMIT_UP_BROKEN_RISK', 'PRICE_BASIS_MISMATCH', 'STALE_QUOTE'].includes(result.value?.tradability) ? 'red' : 'orange');
 const riskItems = computed(() => {
   const list = [...(result.value?.risks || []), ...(result.value?.warnings || [])];
   return list.length ? [...new Set(list)] : ['盘中结论会随行情变化，请在有效期内人工复核。'];

@@ -7,6 +7,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDa
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.KlineQueryForm;
+import net.lab1024.sa.base.module.support.redis.RedisService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -36,6 +37,8 @@ class QuantMarketServiceTest {
     private QuantSecurityDataClient securityDataClient;
     @Mock
     private QuantDataQualityService dataQualityService;
+    @Mock
+    private RedisService redisService;
     @Mock
     private QuantKlinePersistenceService klinePersistenceService;
     @InjectMocks
@@ -147,3 +150,5 @@ class QuantMarketServiceTest {
         return form;
     }
 }
+
+

@@ -16,6 +16,7 @@ public class QuantCandidateVO {
     private String securityName;
     private String securityType;
     private String market;
+    private String industryName;
     private LocalDate quoteDate;
     private LocalDateTime quoteTime;
     private BigDecimal closePrice;
@@ -51,3 +52,4 @@ public class QuantCandidateVO {
     private List<String> reasons = new ArrayList<>();
     private List<String> risks = new ArrayList<>();
 }
+

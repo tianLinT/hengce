@@ -87,9 +87,12 @@
         :columns="versionColumns"
         :data-source="filteredVersions"
         :pagination="versionPagination"
-        :scroll="{ x: 1450 }"
+        :scroll="{ x: 1810 }"
         @change="handleVersionTableChange"
       >
+        <template #headerCell="{ column }">
+          <QuantTermLabel :label="column.title" :term="column.dataIndex || column.key" :help="column.help" />
+        </template>
         <template #bodyCell="{ column, record }">
           <template v-if="column.dataIndex === 'versionName'">
             <div class="version-title-row"><a-tooltip :title="record.versionName"><strong>{{ record.versionName }}</strong></a-tooltip><a-tag v-if="record.activeFlag" color="green">当前启用</a-tag></div>
@@ -99,10 +102,21 @@
             <a-tag :color="validationColor(record.validationStatus)">{{ validationLabel(record.validationStatus) }}</a-tag>
             <a-tooltip :title="record.validationNote || record.activationBlockReason"><div class="version-remark">{{ record.validationNote || record.activationBlockReason || '--' }}</div></a-tooltip>
           </template>
+          <template v-else-if="column.dataIndex === 'factorEvidence'">
+            <div v-if="versionEvidence(record).length" class="version-evidence-list">
+              <div v-for="item in versionEvidence(record)" :key="item.runId" class="version-evidence-item">
+                <a-tag :color="Number(item.totalSpreadPct || 0) > 0 ? 'green' : 'orange'">{{ signedPct(item.totalSpreadPct) }}</a-tag>
+                <span>{{ item.startDate }}~{{ item.endDate }} · {{ item.totalObservationCount || 0 }}条</span>
+                <a-tag v-for="risk in item.riskTags" :key="risk" :color="riskTagColor(risk)">{{ risk }}</a-tag>
+              </div>
+            </div>
+            <span v-else class="no-evidence">暂无因子验证证据</span>
+          </template>
           <template v-else-if="column.dataIndex === 'weights'">{{ record.trendWeight }}/{{ record.momentumWeight }}/{{ record.volumeWeight }}/{{ record.riskWeight }}/{{ record.stabilityWeight }}/{{ record.fundamentalWeight }}</template>
           <template v-else-if="column.dataIndex === 'rules'">{{ record.buyScore }}/{{ record.holdScore }}/{{ record.sellScore }} · 止损{{ record.atrStopMultiplier }}ATR · 止盈{{ record.atrTakeProfitMultiplier }}ATR</template>
           <template v-else-if="column.dataIndex === 'action'">
             <a-space>
+              <a-button type="link" size="small" @click="openEvidenceChain(record)">证据链</a-button>
               <a-button type="link" size="small" @click="loadVersion(record)">载入参数</a-button>
               <a-tooltip v-if="!record.activeFlag" :title="record.activationBlockReason || '已具备启用条件'">
                 <span><a-button type="link" size="small" :disabled="!record.activationAllowed" @click="activateVersion(record)">启用</a-button></span>
@@ -161,17 +175,186 @@
           </div>
         </article>
       </div>
-      <div v-if="layerResult?.correlations?.length" class="correlation-block">
+      <div v-if="layerResult?.groupStabilities?.length" class="group-stability-block">
+        <h3>分组稳定性</h3>
+        <p>按行业、风格和“市值/流动性代理”观察综合评分是否在不同样本里都有效。当前系统暂无历史市值字段，市值区间暂用 T 日成交额代理。</p>
+        <div class="group-stability-list">
+          <div v-for="item in layerResult.groupStabilities" :key="`${item.dimensionType}-${item.groupCode}`" class="group-stability-item">
+            <div class="group-stability-title">
+              <a-tag :color="groupDimensionColor(item.dimensionType)">{{ item.dimensionName }}</a-tag>
+              <strong>{{ item.groupName }}</strong>
+            </div>
+            <div class="group-stability-metrics">
+              <span>样本 {{ item.observationCount || 0 }}</span>
+              <span>高低差 <b :class="{ positive: Number(item.spreadPct || 0) > 0, negative: Number(item.spreadPct || 0) <= 0 }">{{ signedPct(item.spreadPct) }}</b></span>
+              <span>高{{ signedPct(item.topLayerReturnPct) }} / 低{{ signedPct(item.bottomLayerReturnPct) }}</span>
+            </div>
+            <small>{{ item.conclusion }}</small>
+          </div>
+        </div>
+      </div>      <div v-if="layerResult?.parameterSensitivities?.length" class="parameter-sensitivity-block">
+        <h3>参数敏感性</h3>
+        <p>在当前口径附近小幅扰动持有天数、分层数和样本规模，检查高低分组差是否仍然同向。它不是自动寻优，只用于识别过拟合风险。</p>
+        <div class="parameter-sensitivity-list">
+          <div v-for="item in layerResult.parameterSensitivities" :key="item.scenarioCode" class="parameter-sensitivity-item">
+            <div class="parameter-sensitivity-title">
+              <strong>{{ item.scenarioName }}</strong>
+              <a-tag :color="item.stableFlag ? 'green' : 'orange'">{{ item.stableFlag ? '稳定' : '敏感/观察' }}</a-tag>
+            </div>
+            <div class="parameter-sensitivity-metrics">
+              <span>T+{{ item.holdingDays }} · {{ item.layerCount }}层 · 样本{{ item.sampleLimit }}</span>
+              <span>高低差 <b :class="{ positive: Number(item.spreadPct || 0) > 0, negative: Number(item.spreadPct || 0) <= 0 }">{{ signedPct(item.spreadPct) }}</b></span>
+              <span>较当前 <b>{{ signedPct(item.deltaFromBasePct) }}</b> · {{ item.observationCount || 0 }}条</span>
+            </div>
+            <small>{{ item.conclusion }}</small>
+          </div>
+        </div>
+      </div>      <div v-if="layerResult?.correlations?.length" class="correlation-block">
         <h3>因子相关性</h3>
         <p>相关性越高，说明两个因子越可能在重复表达同一种市场特征；高度相关时应谨慎同时加大权重。</p>
         <div class="correlation-list">
           <div v-for="item in layerResult.correlations" :key="`${item.factorA}-${item.factorB}`" class="correlation-item">
             <span>{{ item.factorAName }} / {{ item.factorBName }}</span>
-            <strong>{{ item.coefficient }}</strong>
-            <small>{{ item.conclusion }} · {{ item.observationCount }}条</small>
+            <div class="correlation-metrics">
+              <strong>Pearson {{ item.coefficient ?? '--' }}</strong>
+              <strong>Spearman {{ item.spearmanCoefficient ?? '--' }}</strong>
+            </div>
+            <small>线性：{{ item.conclusion }} · 排序：{{ item.spearmanConclusion || '--' }} · {{ item.observationCount }}条</small>
           </div>
         </div>
+      </div>
+      <div class="layer-history-block">
+        <div class="layer-history-header">
+          <div><h3>最近验证批次</h3><p>每次验证成功后自动落库，便于观察参数长期稳定性。</p></div>
+          <a-button size="small" :loading="layerHistoryLoading" @click="loadLayerHistory">刷新记录</a-button>
+        </div>
+        <a-table
+          size="small"
+          row-key="runId"
+          :columns="layerHistoryColumns"
+          :data-source="layerHistory"
+          :loading="layerHistoryLoading"
+          :pagination="false"
+          :scroll="{ x: 980 }"
+        >
+          <template #headerCell="{ column }">
+            <QuantTermLabel :label="column.title" :term="column.dataIndex || column.key" :help="column.help" />
+          </template>
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.dataIndex === 'strategyVersionName'">
+              <strong>{{ record.strategyVersionName || '当前启用配置' }}</strong>
+              <div class="history-sub">{{ securityTypeLabel(record.securityType) }} · T+{{ record.holdingDays }} · {{ record.layerCount }}层</div>
+            </template>
+            <template v-else-if="column.dataIndex === 'dateRange'">{{ record.startDate }} 至 {{ record.endDate }}</template>
+            <template v-else-if="column.dataIndex === 'sample'">{{ record.sampleSecurityCount || 0 }}标的 / {{ record.totalObservationCount || 0 }}观察</template>
+            <template v-else-if="column.dataIndex === 'totalSpreadPct'">
+              <a-tag :color="Number(record.totalSpreadPct || 0) > 0 ? 'green' : 'orange'">{{ signedPct(record.totalSpreadPct) }}</a-tag>
+            </template>
+            <template v-else-if="column.dataIndex === 'returnRange'">高{{ signedPct(record.totalTopReturnPct) }} / 低{{ signedPct(record.totalBottomReturnPct) }}</template>
+            <template v-else-if="column.dataIndex === 'conclusion'">
+              <a-tooltip :title="record.conclusion"><span class="history-conclusion">{{ record.conclusion || '--' }}</span></a-tooltip>
+            </template>
+            <template v-else-if="column.dataIndex === 'createTime'">{{ formatDateTime(record.createTime) }}</template>
+          </template>
+        </a-table>
       </div>    </section>
+    <a-modal
+      v-model:open="evidenceVisible"
+      width="980px"
+      title="策略版本启用证据链"
+      :footer="null"
+      class="evidence-chain-modal"
+    >
+      <div v-if="evidenceRecord" class="evidence-chain">
+        <section class="evidence-hero">
+          <div>
+            <h2>{{ evidenceRecord.versionName }}</h2>
+            <p>{{ evidenceRecord.remark || '暂无版本说明；建议补充调参目标、适用行情和验证计划。' }}</p>
+          </div>
+          <div class="evidence-hero-tags">
+            <a-tag :color="evidenceRecord.activeFlag ? 'green' : validationColor(evidenceRecord.validationStatus)">{{ evidenceRecord.activeFlag ? '当前启用' : validationLabel(evidenceRecord.validationStatus) }}</a-tag>
+            <a-tag :color="evidenceRecord.activationAllowed ? 'green' : 'orange'">{{ evidenceRecord.activationAllowed ? '允许启用' : '需谨慎' }}</a-tag>
+          </div>
+        </section>
+
+        <section class="evidence-summary-grid">
+          <div v-for="item in evidenceSummaryItems" :key="item.label" :class="['evidence-summary-card', item.level]">
+            <span>{{ item.label }}</span>
+            <strong>{{ item.value }}</strong>
+            <small>{{ item.tip }}</small>
+          </div>
+        </section>
+
+        <section class="evidence-section">
+          <h3>参数快照</h3>
+          <div class="evidence-param-grid">
+            <div><span>六项权重</span><strong>{{ evidenceRecord.trendWeight }}/{{ evidenceRecord.momentumWeight }}/{{ evidenceRecord.volumeWeight }}/{{ evidenceRecord.riskWeight }}/{{ evidenceRecord.stabilityWeight }}/{{ evidenceRecord.fundamentalWeight }}</strong><small>趋势 / 动量 / 量价 / 风险 / 稳定 / 基本面</small></div>
+            <div><span>分数线</span><strong>{{ evidenceRecord.buyScore }}/{{ evidenceRecord.holdScore }}/{{ evidenceRecord.sellScore }}</strong><small>买入 / 持有 / 清仓</small></div>
+            <div><span>风控</span><strong>{{ evidenceRecord.atrStopMultiplier }}ATR / {{ evidenceRecord.atrTakeProfitMultiplier }}ATR</strong><small>止损 / 止盈</small></div>
+            <div><span>持有规则</span><strong>{{ evidenceRecord.maxHoldingDays }}日 / 冷却{{ evidenceRecord.cooldownDays }}日</strong><small>最大持有 / 卖出冷静期</small></div>
+          </div>
+        </section>
+
+        <section class="evidence-section">
+          <div class="evidence-section-title"><h3>最近验证批次</h3><span>按该策略版本关联的因子分层验证记录汇总</span></div>
+          <a-empty v-if="!evidenceRuns.length" description="暂无该版本的验证批次；建议先执行因子分层收益验证" />
+          <div v-else class="evidence-run-list">
+            <article v-for="run in evidenceRuns" :key="run.runId" class="evidence-run-card">
+              <header>
+                <div><strong>{{ run.startDate }} 至 {{ run.endDate }}</strong><small>{{ securityTypeLabel(run.securityType) }} · T+{{ run.holdingDays }} · {{ run.layerCount }}层 · {{ run.sampleSecurityCount || 0 }}标的/{{ run.totalObservationCount || 0 }}观察</small></div>
+                <a-tag :color="Number(run.totalSpreadPct || 0) > 0 ? 'green' : 'orange'">高低差 {{ signedPct(run.totalSpreadPct) }}</a-tag>
+              </header>
+              <p>{{ run.conclusion || '暂无结论' }}</p>
+              <div class="evidence-risk-tags">
+                <a-tag v-for="risk in run.riskTags" :key="risk" :color="riskTagColor(risk)">{{ risk }}</a-tag>
+                <span v-if="!run.riskTags?.length">暂无明显风险标签</span>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <section v-if="latestEvidenceResult" class="evidence-section two-column">
+          <div>
+            <div class="evidence-section-title"><h3>分组稳定性</h3><span>行业/风格/流动性代理</span></div>
+            <div v-if="latestEvidenceResult.groupStabilities?.length" class="mini-evidence-list">
+              <div v-for="item in latestEvidenceResult.groupStabilities.slice(0, 8)" :key="`${item.dimensionType}-${item.groupCode}`">
+                <span>{{ item.dimensionName }} · {{ item.groupName }}</span>
+                <strong :class="{ positive: Number(item.spreadPct || 0) > 0, negative: Number(item.spreadPct || 0) <= 0 }">{{ signedPct(item.spreadPct) }}</strong>
+              </div>
+            </div>
+            <a-empty v-else description="暂无分组稳定性证据" />
+          </div>
+          <div>
+            <div class="evidence-section-title"><h3>参数敏感性</h3><span>扰动后是否仍有效</span></div>
+            <div v-if="latestEvidenceResult.parameterSensitivities?.length" class="mini-evidence-list">
+              <div v-for="item in latestEvidenceResult.parameterSensitivities" :key="item.scenarioCode">
+                <span>{{ item.scenarioName }}</span>
+                <strong :class="{ positive: item.stableFlag, negative: !item.stableFlag }">{{ item.stableFlag ? '稳定' : '敏感' }} · {{ signedPct(item.spreadPct) }}</strong>
+              </div>
+            </div>
+            <a-empty v-else description="暂无参数敏感性证据" />
+          </div>
+        </section>
+
+        <section v-if="latestEvidenceResult?.correlations?.length" class="evidence-section">
+          <div class="evidence-section-title"><h3>因子相关性</h3><span>识别重复表达风险</span></div>
+          <div class="correlation-mini-grid">
+            <div v-for="item in latestEvidenceResult.correlations.slice(0, 8)" :key="`${item.factorA}-${item.factorB}`">
+              <span>{{ item.factorAName }} / {{ item.factorBName }}</span>
+              <strong>P {{ item.coefficient ?? '--' }} · S {{ item.spearmanCoefficient ?? '--' }}</strong>
+            </div>
+          </div>
+        </section>
+
+        <a-alert
+          class="evidence-final-alert"
+          show-icon
+          :type="evidenceDecision.type"
+          :message="evidenceDecision.message"
+          :description="evidenceDecision.description"
+        />
+      </div>
+    </a-modal>
     <a-modal v-model:open="versionVisible" title="保存为新策略版本" :confirm-loading="versionSaving" ok-text="保存版本" cancel-text="取消" @ok="saveVersion">
       <a-form :label-col="{ span: 5 }">
         <a-form-item label="版本名称" required><a-input v-model:value="versionForm.versionName" maxlength="50" placeholder="例如：趋势增强V1" /></a-form-item>
@@ -187,16 +370,22 @@
   import dayjs from 'dayjs';
   import { LineChartOutlined, ThunderboltOutlined, BarChartOutlined, SafetyOutlined, FundOutlined, AuditOutlined, ReloadOutlined, SaveOutlined, QuestionCircleOutlined, SearchOutlined } from '@ant-design/icons-vue';
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
+  import { withQuantColumnHelp } from '/@/constants/business/quant/quant-term-glossary';
+  import QuantTermLabel from '/@/views/business/quant/components/QuantTermLabel.vue';
 
   const versionVisible = ref(false);
+  const evidenceVisible = ref(false);
+  const evidenceRecord = ref(null);
   const versionSaving = ref(false);
   const versionForm = reactive({ versionName: '', remark: '' });
   const versions = ref([]);
   const versionKeyword = ref('');
   const layerLoading = ref(false);
+  const layerHistoryLoading = ref(false);
   const layerResult = ref(null);
+  const layerHistory = ref([]);
   const layerDateRange = ref([dayjs().subtract(6, 'month'), dayjs().subtract(7, 'day')]);
-  const layerForm = reactive({ securityType: 'STOCK', sampleLimit: 200, holdingDays: 5, layerCount: 5, adjustType: 'forward' });
+  const layerForm = reactive({ securityType: 'STOCK', sampleLimit: 200, holdingDays: 5, layerCount: 5, adjustType: 'forward', sensitivityEnabled: true, sensitivityStep: 2 });
   const versionPage = ref(1);
   const versionPageSize = ref(5);
   const pageMounted = ref(false);
@@ -222,6 +411,10 @@
   ];
   const total = computed(() => factors.reduce((sum, item) => sum + Number(form[item.key] || 0), 0));
   const activeVersion = computed(() => versions.value.find((item) => item.activeFlag));
+  const evidenceRuns = computed(() => evidenceRecord.value ? versionEvidence(evidenceRecord.value) : []);
+  const latestEvidenceResult = computed(() => safeJson(evidenceRuns.value[0]?.resultJson));
+  const evidenceSummaryItems = computed(() => buildEvidenceSummary(evidenceRecord.value, evidenceRuns.value));
+  const evidenceDecision = computed(() => buildEvidenceDecision(evidenceRecord.value, evidenceRuns.value));
   const filteredVersions = computed(() => {
     const keyword = versionKeyword.value.trim().toLowerCase();
     if (!keyword) return versions.value;
@@ -236,6 +429,19 @@
       `止盈${item.atrTakeProfitMultiplier}ATR`,
     ].some((value) => String(value ?? '').toLowerCase().includes(keyword)));
   });
+  const versionEvidenceMap = computed(() => {
+    const map = {};
+    (layerHistory.value || []).forEach((run) => {
+      if (!run.strategyVersionId) return;
+      const key = String(run.strategyVersionId);
+      if (!map[key]) map[key] = [];
+      map[key].push(decorateLayerRunEvidence(run));
+    });
+    Object.keys(map).forEach((key) => {
+      map[key] = map[key].sort((a, b) => Number(b.runId || 0) - Number(a.runId || 0)).slice(0, 3);
+    });
+    return map;
+  });
   const versionPagination = computed(() => ({
     current: versionPage.value,
     pageSize: versionPageSize.value,
@@ -244,13 +450,23 @@
     pageSizeOptions: ['5', '10', '20', '50'],
     showTotal: (totalCount) => `共 ${totalCount} 个版本`,
   }));
-  const versionColumns = [
+  const versionColumns = withQuantColumnHelp([
     { title: '版本', dataIndex: 'versionName', width: 320 }, { title: '验证状态', dataIndex: 'validationStatus', width: 220 },
-    { title: '六项权重', dataIndex: 'weights', width: 210 },
+
+    { title: '因子证据', dataIndex: 'factorEvidence', width: 360 },{ title: '六项权重', dataIndex: 'weights', width: 210 },
     { title: '核心规则', dataIndex: 'rules', width: 280 }, { title: '创建时间', dataIndex: 'createTime', width: 170 },
     { title: '操作', dataIndex: 'action', width: 230, fixed: 'right' },
-  ];
+  ]);
 
+  const layerHistoryColumns = withQuantColumnHelp([
+    { title: '策略/口径', dataIndex: 'strategyVersionName', width: 220 },
+    { title: '验证区间', dataIndex: 'dateRange', width: 190 },
+    { title: '样本', dataIndex: 'sample', width: 150 },
+    { title: '高低差', dataIndex: 'totalSpreadPct', width: 100 },
+    { title: '高/低分组', dataIndex: 'returnRange', width: 150 },
+    { title: '结论', dataIndex: 'conclusion', width: 260 },
+    { title: '时间', dataIndex: 'createTime', width: 160 },
+  ]);
   function validationLabel(value) { return ({ UNVALIDATED: '未验证', FAILED: '滚动验证失败（可风险启用）', READY_FOR_PAPER: '可进入模拟盘', PAPER_VALIDATED: '模拟验证通过', LEGACY_ACTIVE: '历史启用版本' })[value] || '未验证'; }
   function validationColor(value) { return ({ UNVALIDATED: 'default', FAILED: 'error', READY_FOR_PAPER: 'processing', PAPER_VALIDATED: 'success', LEGACY_ACTIVE: 'warning' })[value] || 'default'; }
 
@@ -260,6 +476,23 @@
   }
 
   async function load() { Object.assign(form, (await quantDecisionApi.getFactorConfig()).data); await loadVersions(); }
+  function versionEvidence(record) {
+    return versionEvidenceMap.value[String(record.versionId)] || [];
+  }
+  function decorateLayerRunEvidence(run) {
+    const result = safeJson(run.resultJson);
+    const riskTags = [];
+    if (Number(run.totalObservationCount || 0) < 100) riskTags.push('样本不足');
+    if (Number(run.totalSpreadPct || 0) <= 0) riskTags.push('高分未跑赢');
+    if (result?.parameterSensitivityRisk) riskTags.push('参数敏感');
+    if ((result?.groupStabilities || []).some((item) => Number(item.observationCount || 0) >= 100 && Number(item.spreadPct || 0) <= 0)) riskTags.push('分组不稳');
+    return { ...run, riskTags: riskTags.slice(0, 3) };
+  }
+  function safeJson(value) {
+    if (!value) return null;
+    try { return JSON.parse(value); } catch (e) { return null; }
+  }
+  function riskTagColor(value) { return ({ 样本不足: 'orange', 高分未跑赢: 'red', 参数敏感: 'volcano', 分组不稳: 'purple' })[value] || 'default'; }
   async function loadVersions() {
     versions.value = (await quantDecisionApi.listStrategyVersions()).data || [];
     const maxPage = Math.max(1, Math.ceil(filteredVersions.value.length / versionPageSize.value));
@@ -290,6 +523,34 @@
     if (!versionForm.versionName.trim()) versionForm.versionName = buildDefaultVersionName();
     versionVisible.value = true;
   }
+  function openEvidenceChain(record) {
+    evidenceRecord.value = record;
+    evidenceVisible.value = true;
+  }
+  function buildEvidenceSummary(record, runs) {
+    if (!record) return [];
+    const latest = runs?.[0];
+    const riskCount = (runs || []).reduce((sum, run) => sum + (run.riskTags || []).length, 0);
+    const positiveCount = (runs || []).filter((run) => Number(run.totalSpreadPct || 0) > 0).length;
+    return [
+      { label: '验证批次', value: `${runs?.length || 0} 次`, tip: latest ? `最近 ${latest.startDate} 至 ${latest.endDate}` : '暂无关联验证批次', level: runs?.length ? 'ok' : 'warn' },
+      { label: '最近高低差', value: latest ? signedPct(latest.totalSpreadPct) : '--', tip: '高分组平均收益 - 低分组平均收益', level: Number(latest?.totalSpreadPct || 0) > 0 ? 'ok' : 'warn' },
+      { label: '观察样本', value: latest ? `${latest.totalObservationCount || 0} 条` : '--', tip: latest ? `${latest.sampleSecurityCount || 0} 个标的参与` : '样本不足时不宜直接启用', level: Number(latest?.totalObservationCount || 0) >= 100 ? 'ok' : 'warn' },
+      { label: '正向次数', value: `${positiveCount}/${runs?.length || 0}`, tip: '最近批次中高分组跑赢低分组的次数', level: positiveCount >= Math.max(1, Math.ceil((runs?.length || 0) / 2)) ? 'ok' : 'warn' },
+      { label: '风险标签', value: `${riskCount} 个`, tip: riskCount ? '存在样本、收益或稳定性风险，需要人工复核' : '最近证据未发现明显风险标签', level: riskCount ? 'warn' : 'ok' },
+      { label: '启用状态', value: record.activationAllowed ? '允许' : '受限', tip: record.activationBlockReason || record.validationNote || '以滚动验证和人工风险确认为准', level: record.activationAllowed ? 'ok' : 'warn' },
+    ];
+  }
+  function buildEvidenceDecision(record, runs) {
+    if (!record) return { type: 'info', message: '请选择策略版本', description: '' };
+    if (!runs?.length) return { type: 'warning', message: '证据不足，不建议直接启用', description: '该版本暂无因子分层验证批次。建议先执行分层收益验证，至少覆盖股票/ETF目标范围和多个日期窗口。' };
+    const latest = runs[0];
+    const risks = runs.flatMap((run) => run.riskTags || []);
+    if (Number(latest.totalSpreadPct || 0) <= 0) return { type: 'warning', message: '最近验证不支持直接启用', description: '最近一次高低分组收益差不为正，说明高分样本没有稳定跑赢低分样本，应先调整参数或扩大样本。' };
+    if (risks.includes('参数敏感') || risks.includes('分组不稳')) return { type: 'warning', message: '可观察，不宜直接重仓使用', description: '该版本存在参数敏感或分组不稳标签，建议先进入模拟盘/小仓位观察，并持续做样本外验证。' };
+    if (Number(latest.totalObservationCount || 0) < 100) return { type: 'warning', message: '样本偏少，建议补充验证', description: '最近验证样本不足 100 条，结论容易受个别标的影响。建议扩大样本或延长验证区间。' };
+    return { type: 'success', message: '证据链相对完整，可进入启用/模拟观察流程', description: '最近验证高分组跑赢低分组，且未发现明显稳定性风险。仍需结合滚动验证、账户风控和实盘观察，不代表收益承诺。' };
+  }
   function loadVersion(record) { Object.assign(form, record); message.info(`已载入“${record.versionName}”参数，尚未修改当前启用配置`); }
   async function saveVersion() {
     if (!validateConfigBeforeVersion()) return;
@@ -312,11 +573,21 @@
         endDate: endDate ? endDate.format('YYYY-MM-DD') : undefined,
       });
       layerResult.value = response.data;
+      await loadLayerHistory();
       message.success('因子分层验证完成');
     } finally {
       layerLoading.value = false;
     }
   }
+  function groupDimensionColor(value) { return ({ INDUSTRY: 'blue', STYLE: 'purple', LIQUIDITY_PROXY: 'cyan' })[value] || 'default'; }
+  async function loadLayerHistory() {
+    layerHistoryLoading.value = true;
+    try { layerHistory.value = (await quantDecisionApi.getFactorLayerHistory(60)).data || []; }
+    finally { layerHistoryLoading.value = false; }
+  }
+  function securityTypeLabel(value) { return ({ STOCK: '股票', ETF: 'ETF', ALL: '全部' })[value] || value || '--'; }
+  function signedPct(value) { return value === undefined || value === null ? '--' : `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%`; }
+  function formatDateTime(value) { return value ? dayjs(value).format('YYYY-MM-DD HH:mm') : '--'; }
   async function activateVersion(record) {
     if (!record.activationAllowed) return message.warning(record.activationBlockReason || '该版本尚未通过滚动验证');
     if (record.validationStatus === 'FAILED') {
@@ -341,6 +612,7 @@
   watch(versionKeyword, () => { versionPage.value = 1; });
   onMounted(async () => {
     await load();
+    await loadLayerHistory();
     pageMounted.value = true;
   });
   onActivated(() => {
@@ -417,18 +689,85 @@
   .layer-buckets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
   .layer-bucket { min-width: 0; padding: 8px; border-radius: 5px; background: #fff; border: 1px solid #edf0f3; display: flex; flex-direction: column; gap: 2px; }
   .layer-bucket span { color: #7a8089; font-size: 12px; }
-  .layer-bucket strong { font-size: 14px; }  .correlation-block { margin-top: 16px; padding-top: 14px; border-top: 1px solid #edf0f3; }
+  .layer-bucket strong { font-size: 14px; }  .group-stability-block { margin-top: 16px; padding-top: 14px; border-top: 1px solid #edf0f3; }
+  .group-stability-block h3 { margin: 0; font-size: 15px; }
+  .group-stability-block p { margin: 6px 0 10px; color: #68717d; font-size: 12px; }
+  .group-stability-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .group-stability-item { min-width: 0; padding: 10px; border: 1px solid #edf0f3; border-radius: 6px; background: #fff; display: grid; gap: 7px; }
+  .group-stability-title { min-width: 0; display: flex; align-items: center; gap: 7px; }
+  .group-stability-title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .group-stability-metrics { display: grid; gap: 3px; color: #68717d; font-size: 12px; }
+  .group-stability-metrics b { font-weight: 700; }
+  .group-stability-metrics b.positive { color: #168f63; }
+  .group-stability-metrics b.negative { color: #b42330; }
+  .group-stability-item small { color: #87909b; line-height: 1.5; }
+  .parameter-sensitivity-block { margin-top: 16px; padding-top: 14px; border-top: 1px solid #edf0f3; }
+  .parameter-sensitivity-block h3 { margin: 0; font-size: 15px; }
+  .parameter-sensitivity-block p { margin: 6px 0 10px; color: #68717d; font-size: 12px; }
+  .parameter-sensitivity-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .parameter-sensitivity-item { min-width: 0; padding: 10px; border: 1px solid #edf0f3; border-radius: 6px; background: #fff; display: grid; gap: 7px; }
+  .parameter-sensitivity-title { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 7px; }
+  .parameter-sensitivity-title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .parameter-sensitivity-metrics { display: grid; gap: 3px; color: #68717d; font-size: 12px; }
+  .parameter-sensitivity-metrics b { font-weight: 700; }
+  .parameter-sensitivity-metrics b.positive { color: #168f63; }
+  .parameter-sensitivity-metrics b.negative { color: #b42330; }
+  .parameter-sensitivity-item small { color: #87909b; line-height: 1.5; }
+  .correlation-block { margin-top: 16px; padding-top: 14px; border-top: 1px solid #edf0f3; }
   .correlation-block h3 { margin: 0; font-size: 15px; }
   .correlation-block p { margin: 6px 0 10px; color: #68717d; font-size: 12px; }
   .correlation-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .correlation-item { min-width: 0; padding: 10px; border: 1px solid #edf0f3; border-radius: 6px; background: #fff; display: grid; gap: 3px; }
   .correlation-item span { color: #30343a; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .correlation-item strong { color: #b42330; font-size: 16px; }
-  .correlation-item small { color: #87909b; }  .version-panel { width: 100%; margin: 0 auto; border: 1px solid #e4e8ed; border-radius: 6px; background: #fff; overflow: hidden; }
+  .correlation-item small { color: #87909b; }  .layer-history-block { margin-top: 16px; padding-top: 14px; border-top: 1px solid #edf0f3; }
+  .layer-history-header { margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .layer-history-header h3 { margin: 0; font-size: 15px; }
+  .layer-history-header p { margin: 4px 0 0; color: #87909b; font-size: 12px; }
+  .history-sub { margin-top: 3px; color: #87909b; font-size: 12px; }
+  .history-conclusion { display: inline-block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }  .evidence-chain { color: #20242a; }
+  .evidence-hero { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding: 18px; border: 1px solid #e5eaf0; border-radius: 8px; background: linear-gradient(135deg, #f8fbff, #fff); }
+  .evidence-hero h2 { margin: 0 0 6px; font-size: 20px; }
+  .evidence-hero p { margin: 0; color: #69727c; line-height: 1.7; }
+  .evidence-hero-tags { display: flex; gap: 8px; flex-shrink: 0; }
+  .evidence-summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+  .evidence-summary-card { min-height: 92px; padding: 13px 14px; border: 1px solid #e7ebf0; border-left: 4px solid #d7dde5; border-radius: 6px; background: #fff; }
+  .evidence-summary-card.ok { border-left-color: #36b37e; }
+  .evidence-summary-card.warn { border-left-color: #faad14; }
+  .evidence-summary-card span { color: #7a828c; font-size: 12px; }
+  .evidence-summary-card strong { display: block; margin-top: 5px; font-size: 20px; }
+  .evidence-summary-card small { display: block; margin-top: 5px; color: #8a929c; line-height: 1.5; }
+  .evidence-section { margin-top: 16px; padding: 16px; border: 1px solid #e7ebf0; border-radius: 8px; background: #fff; }
+  .evidence-section h3 { margin: 0; font-size: 15px; }
+  .evidence-section-title { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+  .evidence-section-title span { color: #8a929c; font-size: 12px; }
+  .evidence-param-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .evidence-param-grid > div { min-width: 0; padding: 12px; border-radius: 6px; background: #f8fafc; }
+  .evidence-param-grid span, .evidence-param-grid small { display: block; color: #7a828c; font-size: 12px; }
+  .evidence-param-grid strong { display: block; margin: 5px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .evidence-run-list { display: grid; gap: 10px; }
+  .evidence-run-card { padding: 13px; border: 1px solid #edf0f3; border-radius: 6px; background: #fafbfc; }
+  .evidence-run-card header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .evidence-run-card small { display: block; margin-top: 4px; color: #8a929c; }
+  .evidence-run-card p { margin: 10px 0; color: #586371; line-height: 1.6; }
+  .evidence-risk-tags { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: #8a929c; font-size: 12px; }
+  .evidence-section.two-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .mini-evidence-list, .correlation-mini-grid { display: grid; gap: 8px; }
+  .mini-evidence-list > div, .correlation-mini-grid > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 10px; border-radius: 5px; background: #f8fafc; }
+  .mini-evidence-list span, .correlation-mini-grid span { color: #606b77; font-size: 12px; }
+  .mini-evidence-list strong, .correlation-mini-grid strong { white-space: nowrap; }
+  .positive { color: #168f63; }
+  .negative { color: #cf1322; }
+  .evidence-final-alert { margin-top: 16px; }
+  .version-panel { width: 100%; margin: 0 auto; border: 1px solid #e4e8ed; border-radius: 6px; background: #fff; overflow: hidden; }
   .version-title-row { min-width: 0; display: flex; align-items: center; gap: 8px; }
   .version-title-row strong { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .version-title-row :deep(.ant-tag) { flex-shrink: 0; }
   .version-remark { display: -webkit-box; margin-top: 5px; overflow: hidden; color: #7a8089; font-size: 12px; line-height: 1.55; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .version-evidence-list { display: grid; gap: 5px; }
+  .version-evidence-item { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; color: #68717d; font-size: 12px; }
+  .version-evidence-item span { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .no-evidence { color: #a0a7b0; font-size: 12px; }
   @media (max-width: 1100px) {
     .config-workspace { grid-template-columns: 1fr; gap: 0; }
     .config-workspace .strategy-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 28px; }
@@ -459,7 +798,7 @@
     .layer-control, .layer-date { width: 100%; }
     .factor-layer-list { grid-template-columns: 1fr; }
     .layer-buckets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .correlation-list { grid-template-columns: 1fr; }
+    .correlation-list, .group-stability-list, .parameter-sensitivity-list { grid-template-columns: 1fr; }
     .rule-step:nth-child(2) { border-right: 0; }
     .rule-step:nth-child(-n+2) { border-bottom: 1px solid #edf0f3; }
   }

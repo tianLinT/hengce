@@ -79,13 +79,14 @@ public interface QuantSecurityDao extends BaseMapper<QuantSecurityEntity> {
     /** 按代码段和证券类型补齐风格标签，主要用于风格分位、风格基准和页面展示。 */
     @Update("UPDATE t_quant_security SET style_tag = CASE " +
             "WHEN security_type = 'ETF' THEN 'ETF' " +
+            "WHEN security_type = 'INDEX' THEN 'INDEX' " +
             "WHEN security_type IN ('CONVERTIBLE_BOND','CBOND','BOND') OR code REGEXP '^(11|12)[0-9]{4}$' THEN 'CONVERTIBLE_BOND' " +
             "WHEN security_type = 'STOCK' AND code REGEXP '^(688|689)[0-9]{3}$' THEN 'STAR' " +
             "WHEN security_type = 'STOCK' AND code REGEXP '^(300|301)[0-9]{3}$' THEN 'CHINEXT' " +
             "WHEN security_type = 'STOCK' AND (market = 'BJ' OR code REGEXP '^(83|87|88|92)[0-9]{4}$') THEN 'BSE' " +
             "WHEN security_type = 'STOCK' THEN 'MAIN_BOARD' ELSE 'OTHER' END, " +
             "industry_update_time = IFNULL(industry_update_time, NOW()), update_time = NOW() " +
-            "WHERE style_tag IS NULL OR style_tag = '' OR style_tag IN ('ETF','CONVERTIBLE_BOND','STAR','CHINEXT','BSE','MAIN_BOARD','OTHER')")
+            "WHERE style_tag IS NULL OR style_tag = '' OR style_tag IN ('ETF','INDEX','CONVERTIBLE_BOND','STAR','CHINEXT','BSE','MAIN_BOARD','OTHER')")
     int updateStyleTagsByRule();
 
     /** 从知兔公司详情回写行业和概念；不覆盖人工维护的行业。 */

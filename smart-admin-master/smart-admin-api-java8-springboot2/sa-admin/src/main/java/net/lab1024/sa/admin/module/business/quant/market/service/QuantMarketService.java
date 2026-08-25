@@ -1,5 +1,6 @@
 package net.lab1024.sa.admin.module.business.quant.market.service;
 
+import com.alibaba.fastjson.JSON;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.extern.slf4j.Slf4j;
@@ -45,6 +46,7 @@ import java.sql.SQLRecoverableException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -64,6 +66,8 @@ public class QuantMarketService {
 
     private static final String ADJUST_FORWARD = "forward";
     private static final String QUOTE_CACHE_PREFIX = "quant:quote:";
+    private static final String KLINE_CACHE_PREFIX = "quant:kline:";
+    private static final int KLINE_CACHE_SECONDS = 60;
 
     @Resource
     private QuantSecurityDao securityDao;
@@ -148,13 +152,18 @@ public class QuantMarketService {
         if (CollectionUtils.isNotEmpty(convertibleBonds)) {
             instruments.addAll(convertibleBonds);
         }
+        List<TickFlowInstrumentDTO> indexes = securityDataClient.getIndexInstruments();
+        if (CollectionUtils.isNotEmpty(indexes)) {
+            instruments.addAll(indexes);
+        }
         if (instruments.isEmpty()) {
-            return ResponseDTO.userErrorParam("AKShare和TickFlow均未返回A股、ETF或可转债标的");
+            return ResponseDTO.userErrorParam("AKShare和TickFlow均未返回A股、ETF、可转债或指数标的");
         }
         Map<String, QuantSecurityEntity> existingMap = securityDao.selectList(null).stream()
                 .collect(Collectors.toMap(QuantSecurityEntity::getSymbol, Function.identity(), (a, b) -> a));
         int successCount = 0;
         int convertibleCount = 0;
+        int indexCount = 0;
         for (TickFlowInstrumentDTO dto : instruments) {
             if (StringUtils.isBlank(dto.getSymbol())) {
                 continue;
@@ -185,12 +194,14 @@ public class QuantMarketService {
             }
             if ("CONVERTIBLE_BOND".equals(entity.getSecurityType())) {
                 convertibleCount++;
+            } else if ("INDEX".equals(entity.getSecurityType())) {
+                indexCount++;
             }
             successCount++;
         }
         String masterDataMessage = securityMasterDataService.refreshIndustryStyleFromExistingData();
-        int stockEtfCount = Math.max(0, successCount - convertibleCount);
-        return ResponseDTO.okMsg("已通过AKShare优先数据源同步" + stockEtfCount + "只A股/ETF、" + convertibleCount + "只可转债；" + masterDataMessage);
+        int stockEtfCount = Math.max(0, successCount - convertibleCount - indexCount);
+        return ResponseDTO.okMsg("已通过AKShare优先数据源同步" + stockEtfCount + "只A股/ETF、" + convertibleCount + "只可转债、" + indexCount + "只指数；" + masterDataMessage);
     }
 
     public ResponseDTO<SecurityCoverageVO> coverage() {
@@ -277,6 +288,7 @@ public class QuantMarketService {
             try {
                 KlineSyncResultDTO result = klinePersistenceService.persist(security, form, klines);
                 result.setDataSource(remoteResult.getDataSource());
+                evictKlineCache(security.getSecurityId(), form.getAdjustType());
                 return result;
             } catch (RuntimeException ex) {
                 lastException = ex;
@@ -332,25 +344,61 @@ public class QuantMarketService {
     public ResponseDTO<List<KlineVO>> getKlines(KlineQueryForm form) {
         getSecurity(form.getSecurityId());
         int queryCount = normalizeKlineCount(form.getCount());
-        List<QuantDailyQuoteEntity> source = dailyQuoteDao.selectList(new LambdaQueryWrapper<QuantDailyQuoteEntity>()
-                .select(QuantDailyQuoteEntity::getTradeDate,
-                        QuantDailyQuoteEntity::getOpenPrice,
-                        QuantDailyQuoteEntity::getHighPrice,
-                        QuantDailyQuoteEntity::getLowPrice,
-                        QuantDailyQuoteEntity::getClosePrice,
-                        QuantDailyQuoteEntity::getPrevClose,
-                        QuantDailyQuoteEntity::getVolume,
-                        QuantDailyQuoteEntity::getAmount)
-                .eq(QuantDailyQuoteEntity::getSecurityId, form.getSecurityId())
-                .eq(QuantDailyQuoteEntity::getAdjustType, form.getAdjustType())
-                .orderByDesc(QuantDailyQuoteEntity::getTradeDate)
-                .last("LIMIT " + queryCount));
+        String adjust = normalizeAdjustType(form.getAdjustType());
+        String cacheKey = klineCacheKey(form.getSecurityId(), adjust, queryCount);
+        try {
+            String cached = redisService.get(cacheKey);
+            if (StringUtils.isNotBlank(cached)) {
+                List<KlineVO> cachedRows = JSON.parseArray(cached, KlineVO.class);
+                if (cachedRows != null) {
+                    return ResponseDTO.ok(cachedRows);
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("读取K线缓存失败，改查数据库 securityId={}, adjustType={}, count={}", form.getSecurityId(), adjust, queryCount, ex);
+        }
+
+        List<QuantDailyQuoteEntity> source = dailyQuoteDao.selectRecentKlines(form.getSecurityId(), adjust, queryCount);
         Collections.reverse(source);
         List<KlineVO> result = SmartBeanUtil.copyList(source, KlineVO.class);
         calculateMovingAverages(result);
+        try {
+            redisService.set(cacheKey, result, KLINE_CACHE_SECONDS);
+        } catch (Exception ex) {
+            log.warn("写入K线缓存失败 securityId={}, adjustType={}, count={}", form.getSecurityId(), adjust, queryCount, ex);
+        }
         return ResponseDTO.ok(result);
     }
 
+
+    private String normalizeAdjustType(String adjustType) {
+        return StringUtils.defaultIfBlank(adjustType, ADJUST_FORWARD);
+    }
+
+    private String klineCacheKey(Long securityId, String adjustType, int count) {
+        return redisService.generateRedisKey(KLINE_CACHE_PREFIX, securityId + ":" + adjustType + ":" + count);
+    }
+
+    private void evictKlineCache(Long securityId, String adjustType) {
+        String adjust = normalizeAdjustType(adjustType);
+        List<String> keys = Arrays.asList(
+                klineCacheKey(securityId, adjust, 60),
+                klineCacheKey(securityId, adjust, 120),
+                klineCacheKey(securityId, adjust, 250),
+                klineCacheKey(securityId, adjust, 500),
+                klineCacheKey(securityId, adjust, 800),
+                klineCacheKey(securityId, adjust, 1000),
+                klineCacheKey(securityId, adjust, 1500),
+                klineCacheKey(securityId, adjust, 3000),
+                klineCacheKey(securityId, adjust, 5000),
+                klineCacheKey(securityId, adjust, 10000)
+        );
+        try {
+            redisService.delete(keys);
+        } catch (Exception ex) {
+            log.warn("清理K线缓存失败 securityId={}, adjustType={}", securityId, adjust, ex);
+        }
+    }
     public List<RealtimeQuoteVO> getRealtimeQuotes(List<QuantSecurityEntity> securities, boolean forceRefresh) {
         if (CollectionUtils.isEmpty(securities)) {
             return Collections.emptyList();
@@ -511,6 +559,18 @@ public class QuantMarketService {
             entity.setStyleTag("CONVERTIBLE_BOND");
             return;
         }
+        if ("INDEX".equals(type)) {
+            entity.setUnderlyingCode(null);
+            entity.setUnderlyingName(null);
+            entity.setConversionPrice(null);
+            entity.setMaturityDate(null);
+            entity.setRedemptionStatus(null);
+            entity.setMasterDataStatus(StringUtils.defaultIfBlank(dto.getMasterDataStatus(), "AVAILABLE"));
+            entity.setMasterDataMessage(StringUtils.defaultIfBlank(dto.getMasterDataMessage(), "指数主数据已同步；实时/分时/历史走势使用指数行情链路"));
+            entity.setMasterDataUpdateTime(dto.getMasterDataUpdateTime() == null ? LocalDateTime.now() : dto.getMasterDataUpdateTime());
+            entity.setStyleTag("INDEX");
+            return;
+        }
         entity.setMasterDataStatus("AVAILABLE");
         entity.setMasterDataMessage("基础主数据已同步");
         entity.setMasterDataUpdateTime(LocalDateTime.now());
@@ -581,7 +641,7 @@ public class QuantMarketService {
             return "已接入债券简称、正股、转股价、到期日等主数据；日K/分时行情待单独接入";
         }
         if ("INDEX".equals(type)) {
-            return "指数行情已在实时看盘独立探针监控，暂未纳入标的中心完整日K同步";
+            return "指数主数据已纳入标的中心；实时、分时和历史走势仍走指数专用行情链路";
         }
         return "基础主数据、日K和质量检查按现有链路覆盖";
     }

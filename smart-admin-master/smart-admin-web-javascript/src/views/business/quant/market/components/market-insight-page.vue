@@ -41,7 +41,8 @@
           <InsightDataTable :section="section" />
         </section>
       </div>
-      <a-empty v-else-if="!loading" description="当前筛选没有可用数据，请查看上方提示或稍后刷新" />
+      <QuantState v-else-if="errorMessage" type="error" title="看盘数据加载失败" :description="errorMessage" action-text="刷新数据" @action="loadData(true)" />
+      <QuantState v-else-if="!loading" type="empty" title="当前筛选没有可用数据" description="可以切换日期、范围或稍后重试；公开数据源偶尔会出现空返回。" />
     </a-spin>
 
     <p class="risk-note">热度、资金、异动和涨停数据用于观察市场状态，不等于买入信号；真实交易仍需结合量化评分、风险门禁和持仓情况人工确认。</p>
@@ -55,6 +56,7 @@ import { ReloadOutlined } from '@ant-design/icons-vue';
 import { quantApi } from '/@/api/business/quant/quant-api';
 import { cacheTime, hasRows, readCache, writeCache } from '/@/utils/stale-cache';
 import InsightDataTable from './insight-data-table.vue';
+import QuantState from '/@/views/business/quant/components/QuantState.vue';
 import MarketHeatOverview from './market-heat-overview.vue';
 
 const props = defineProps({
@@ -66,6 +68,7 @@ const props = defineProps({
 const today = dayjs().format('YYYY-MM-DD');
 const tradeDate = ref(today);
 const loading = ref(false);
+const errorMessage = ref('');
 const cacheMeta = ref({ savedAt: 0, stale: false });
 const currentCacheKey = ref('');
 const result = ref({ sections: [], warnings: [] });

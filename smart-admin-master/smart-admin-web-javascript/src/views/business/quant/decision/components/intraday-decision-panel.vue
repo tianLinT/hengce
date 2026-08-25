@@ -61,6 +61,25 @@
         <div><span>参考操作金额</span><strong>{{ formatMoney(result.recommendedTradeAmount) }}</strong></div>
         <div><span>参考目标仓位</span><strong>{{ formatPct(result.targetPositionPct) }}</strong></div>
       </div>
+      <div class="adoption-card">
+        <div class="adoption-main">
+          <div>
+            <h4>信号采纳记录</h4>
+            <p v-if="latestAdoption">已记录：<a-tag :color="adoptionStatusColor(latestAdoption.adoptionStatus)">{{ latestAdoption.adoptionStatusLabel }}</a-tag><span>{{ formatTime(latestAdoption.updateTime) }}</span></p>
+            <p v-else>记录人工是否执行，后续可用于评估盘中信号质量。</p>
+          </div>
+          <a-space wrap>
+            <a-button size="small" type="primary" :disabled="!result.decisionId" @click="openAdoption('EXECUTED')">已执行</a-button>
+            <a-button size="small" :disabled="!result.decisionId" @click="openAdoption('WATCHED')">观察未执行</a-button>
+            <a-button size="small" danger :disabled="!result.decisionId" @click="openAdoption('IGNORED')">忽略</a-button>
+          </a-space>
+        </div>
+        <div v-if="recentAdoptions.length" class="adoption-recent">
+          <span v-for="item in recentAdoptions.slice(0, 4)" :key="item.adoptionId">
+            {{ formatTime(item.updateTime) }} · {{ item.adoptionStatusLabel }}<b v-if="item.executionAmount"> · {{ formatMoney(item.executionAmount) }}</b>
+          </span>
+        </div>
+      </div>
 
       <div v-if="result.features?.factors?.length" class="factor-grid">
         <div v-for="factor in result.features.factors" :key="factor.code">
@@ -77,19 +96,58 @@
       </div>
       <p class="disclaimer">本模块不连接券商、不生成委托、不自动交易。请结合实时行情、可用资金和可卖数量人工复核。</p>
     </template>
+
+    <a-modal v-model:open="adoptionVisible" title="记录信号采纳" :confirm-loading="adoptionLoading" ok-text="保存记录" @ok="saveAdoption">
+      <a-form layout="vertical">
+        <a-form-item label="采纳状态">
+          <a-tag :color="adoptionStatusColor(adoptionForm.adoptionStatus)">{{ adoptionStatusLabel(adoptionForm.adoptionStatus) }}</a-tag>
+        </a-form-item>
+        <template v-if="adoptionForm.adoptionStatus === 'EXECUTED'">
+          <a-form-item label="执行价格">
+            <a-input-number v-model:value="adoptionForm.executionPrice" :min="0" :precision="4" style="width: 100%" @change="refreshAdoptionAmount" />
+          </a-form-item>
+          <a-form-item label="执行数量">
+            <a-input-number v-model:value="adoptionForm.executionQuantity" :min="0" :precision="4" style="width: 100%" @change="refreshAdoptionAmount" />
+          </a-form-item>
+          <a-form-item label="执行金额">
+            <a-input-number v-model:value="adoptionForm.executionAmount" :min="0" :precision="2" style="width: 100%" />
+          </a-form-item>
+          <a-form-item label="执行时间">
+            <a-date-picker v-model:value="adoptionForm.executionTime" show-time style="width: 100%" />
+          </a-form-item>
+        </template>
+        <a-form-item label="备注">
+          <a-textarea v-model:value="adoptionForm.remark" :rows="3" placeholder="例如：已按参考价附近人工买入；或因为流动性/仓位原因暂不执行" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
   </section>
 </template>
 
 <script setup>
-  import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+  import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
   import dayjs from 'dayjs';
   import { ReloadOutlined } from '@ant-design/icons-vue';
+  import { message } from 'ant-design-vue';
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
 
   const props = defineProps({ securityId: { type: [Number, String], default: undefined } });
   const loading = ref(false);
   const result = ref(null);
   const nowTick = ref(Date.now());
+  const latestAdoption = ref(null);
+  const recentAdoptions = ref([]);
+  const adoptionVisible = ref(false);
+  const adoptionLoading = ref(false);
+  const adoptionForm = reactive({
+    decisionId: undefined,
+    adoptionStatus: 'EXECUTED',
+    executionPrice: undefined,
+    executionQuantity: undefined,
+    executionAmount: undefined,
+    executionTime: undefined,
+    remark: '',
+  });
   let tickTimer = null;
 
   const actionClass = computed(() => `action-${String(result.value?.action || 'NO_DATA').toLowerCase()}`);
@@ -118,12 +176,12 @@
   }[result.value?.marketStatus] || result.value?.marketStatus || '状态未知'));
   const tradabilityLabel = computed(() => ({
     TRADEABLE: '市场可交易', STALE_QUOTE: '行情过期', AUCTION_ONLY: '竞价阶段', MARKET_CLOSED: '非交易时段',
-    LIMIT_UP_PRICE: '涨停不可买', LIMIT_UP_SEALED: '涨停封单', LIMIT_UP_STRONG_SEAL: '强封涨停',
-    LIMIT_DOWN_PRICE: '跌停不可卖', LIMIT_DOWN_SEALED: '跌停封单', LIMIT_DOWN_STRONG_SEAL: '强封跌停',
+    LIMIT_UP_PRICE: '涨停不可买', LIMIT_UP_WEAK_SEAL: '涨停弱封', LIMIT_UP_SEALED: '涨停封单', LIMIT_UP_STRONG_SEAL: '强封涨停', LIMIT_UP_BROKEN_RISK: '炸板风险',
+    LIMIT_DOWN_PRICE: '跌停不可卖', LIMIT_DOWN_WEAK_SEAL: '跌停弱封', LIMIT_DOWN_SEALED: '跌停封单', LIMIT_DOWN_STRONG_SEAL: '强封跌停',
     LOW_LIQUIDITY: '流动性不足',
     PRICE_BASIS_MISMATCH: '价格口径异常', UNKNOWN: '成交状态未知',
   }[result.value?.tradability] || result.value?.tradability || '成交状态未知'));
-  const tradabilityColor = computed(() => result.value?.executable ? 'green' : ['LIMIT_DOWN_PRICE', 'LIMIT_DOWN_SEALED', 'LIMIT_DOWN_STRONG_SEAL', 'PRICE_BASIS_MISMATCH', 'STALE_QUOTE'].includes(result.value?.tradability) ? 'red' : 'orange');
+  const tradabilityColor = computed(() => result.value?.executable ? 'green' : ['LIMIT_DOWN_PRICE', 'LIMIT_DOWN_WEAK_SEAL', 'LIMIT_DOWN_SEALED', 'LIMIT_DOWN_STRONG_SEAL', 'LIMIT_UP_BROKEN_RISK', 'PRICE_BASIS_MISMATCH', 'STALE_QUOTE'].includes(result.value?.tradability) ? 'red' : 'orange');
   const riskItems = computed(() => {
     const items = [...(result.value?.risks || []), ...(result.value?.warnings || [])];
     return items.length ? [...new Set(items)] : ['盘中信号可能随行情变化，仅在结果有效期内作为人工参考。'];
@@ -131,7 +189,7 @@
 
   onMounted(() => { tickTimer = window.setInterval(() => { nowTick.value = Date.now(); }, 1000); });
   onBeforeUnmount(() => { if (tickTimer) window.clearInterval(tickTimer); });
-  watch(() => props.securityId, () => { result.value = null; });
+  watch(() => props.securityId, () => { result.value = null; latestAdoption.value = null; recentAdoptions.value = []; });
 
   async function loadDecision(forceRefresh) {
     if (!props.securityId || loading.value) return;
@@ -139,11 +197,69 @@
     try {
       const response = await quantDecisionApi.getIntradayDecision(props.securityId, forceRefresh);
       result.value = response.data;
+      await loadAdoptionInfo();
     } finally {
       loading.value = false;
     }
   }
 
+  async function loadAdoptionInfo() {
+    latestAdoption.value = null;
+    recentAdoptions.value = [];
+    if (!result.value?.decisionId) return;
+    try {
+      const [current, recent] = await Promise.all([
+        quantDecisionApi.getIntradayAdoptionByDecision(result.value.decisionId),
+        quantDecisionApi.getIntradayAdoptionRecent(result.value.securityId, 8),
+      ]);
+      latestAdoption.value = current.data || null;
+      recentAdoptions.value = recent.data || [];
+    } catch (e) {
+      latestAdoption.value = null;
+      recentAdoptions.value = [];
+    }
+  }
+
+  function openAdoption(status) {
+    if (!result.value?.decisionId) return;
+    adoptionForm.decisionId = result.value.decisionId;
+    adoptionForm.adoptionStatus = status;
+    adoptionForm.executionPrice = status === 'EXECUTED' ? Number(result.value.currentPrice || 0) : undefined;
+    adoptionForm.executionQuantity = status === 'EXECUTED' ? Number(result.value.recommendedTradeQuantity || 0) : undefined;
+    adoptionForm.executionAmount = status === 'EXECUTED' ? Number(result.value.recommendedTradeAmount || 0) : undefined;
+    adoptionForm.executionTime = status === 'EXECUTED' ? dayjs() : undefined;
+    adoptionForm.remark = latestAdoption.value?.remark || '';
+    refreshAdoptionAmount();
+    adoptionVisible.value = true;
+  }
+
+  function refreshAdoptionAmount() {
+    if (adoptionForm.adoptionStatus !== 'EXECUTED') return;
+    const price = Number(adoptionForm.executionPrice || 0);
+    const quantity = Number(adoptionForm.executionQuantity || 0);
+    if (price > 0 && quantity > 0) adoptionForm.executionAmount = Number((price * quantity).toFixed(2));
+  }
+
+  async function saveAdoption() {
+    if (!adoptionForm.decisionId) return;
+    refreshAdoptionAmount();
+    adoptionLoading.value = true;
+    try {
+      const payload = {
+        ...adoptionForm,
+        executionTime: adoptionForm.executionTime ? dayjs(adoptionForm.executionTime).format('YYYY-MM-DD HH:mm:ss') : undefined,
+      };
+      latestAdoption.value = (await quantDecisionApi.saveIntradayAdoption(payload)).data;
+      message.success('信号采纳记录已保存');
+      adoptionVisible.value = false;
+      await loadAdoptionInfo();
+    } finally {
+      adoptionLoading.value = false;
+    }
+  }
+
+  function adoptionStatusLabel(status) { return ({ EXECUTED: '已执行', WATCHED: '观察未执行', IGNORED: '已忽略', CANCELLED: '已取消' }[status] || status || '--'); }
+  function adoptionStatusColor(status) { return ({ EXECUTED: 'green', WATCHED: 'blue', IGNORED: 'orange', CANCELLED: 'default' }[status] || 'default'); }
   function formatTime(value) { return value ? dayjs(value).format('MM-DD HH:mm:ss') : '--'; }
   function formatNumber(value, digits = 2) { return value === undefined || value === null ? '--' : Number(value).toFixed(digits); }
   function formatPrice(value) { return formatNumber(value, 3); }
@@ -186,6 +302,13 @@
   .metric-grid span, .position-reference span { color: #7a8089; font-size: 12px; }
   .metric-grid strong, .position-reference strong { font-size: 15px; overflow-wrap: anywhere; }
   .metric-grid .risk strong { color: #b42330; }
+  .adoption-card { margin-top: 12px; padding: 14px 16px; border: 1px solid #e8ebef; background: linear-gradient(135deg, #fbfcff 0%, #f7f8fa 100%); }
+  .adoption-main { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .adoption-main h4 { margin-bottom: 4px; }
+  .adoption-main p { color: #7a8089; }
+  .adoption-main p span { margin-left: 4px; }
+  .adoption-recent { margin-top: 10px; display: flex; gap: 8px 14px; flex-wrap: wrap; color: #7a8089; font-size: 12px; }
+  .adoption-recent b { font-weight: 500; color: #3f4652; }
   .position-reference { margin-top: 12px; background: #f7f8fa; flex-wrap: wrap; }
   .position-reference > div { flex: 1 1 150px; }
   .factor-grid { margin-top: 16px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 20px; }

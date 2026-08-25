@@ -116,6 +116,36 @@ public class AkshareSecurityDataClient {
         }
         return result;
     }
+
+    /** 读取主要指数主数据清单。 */
+    public List<TickFlowInstrumentDTO> getIndexInstruments() {
+        JSONObject root = exchange("/api/security/indexes", null, null, null, false);
+        JSONArray items = root.getJSONArray("items");
+        if (items == null) {
+            return Collections.emptyList();
+        }
+        List<TickFlowInstrumentDTO> result = new ArrayList<>();
+        for (int i = 0; i < items.size(); i++) {
+            JSONObject item = items.getJSONObject(i);
+            TickFlowInstrumentDTO dto = new TickFlowInstrumentDTO();
+            dto.setSymbol(item.getString("symbol"));
+            dto.setCode(item.getString("code"));
+            dto.setName(item.getString("name"));
+            dto.setType(StringUtils.defaultIfBlank(item.getString("type"), "INDEX"));
+            dto.setExchange(item.getString("exchange"));
+            dto.setRegion(StringUtils.defaultIfBlank(item.getString("region"), "CN"));
+            if (StringUtils.isNotBlank(item.getString("listingDate"))) {
+                dto.setListingDate(LocalDate.parse(item.getString("listingDate")));
+            }
+            dto.setMasterDataStatus(item.getString("masterDataStatus"));
+            dto.setMasterDataMessage(item.getString("masterDataMessage"));
+            if (StringUtils.isNotBlank(item.getString("masterDataUpdateTime"))) {
+                dto.setMasterDataUpdateTime(LocalDateTime.parse(item.getString("masterDataUpdateTime").replace(' ', 'T')));
+            }
+            result.add(dto);
+        }
+        return result;
+    }
     /** 按证券类型、复权方式和数量读取历史日K。 */
     public QuantKlineDataResultDTO getDailyKlines(String symbol, String securityType,
                                                    int count, String adjustType) {
@@ -168,7 +198,7 @@ public class AkshareSecurityDataClient {
         headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
         headers.set(HttpHeaders.USER_AGENT, "HengCe-Quant-Java/1.0");
         long start = System.currentTimeMillis();
-        String operation = path.contains("convertible-bonds") ? "CONVERTIBLE_BOND_UNIVERSE" : (path.contains("/daily") ? "DAILY_KLINE" : "SECURITY_UNIVERSE");
+        String operation = path.contains("convertible-bonds") ? "CONVERTIBLE_BOND_UNIVERSE" : (path.contains("/indexes") ? "INDEX_UNIVERSE" : (path.contains("/daily") ? "DAILY_KLINE" : "SECURITY_UNIVERSE"));
         dataSourceHealthService.assertRequestAllowed(AkshareMarketDataClient.SOURCE_CODE, "AKShare本地服务", baseUrl, operation);
         try {
             ResponseEntity<String> response = restTemplate.exchange(

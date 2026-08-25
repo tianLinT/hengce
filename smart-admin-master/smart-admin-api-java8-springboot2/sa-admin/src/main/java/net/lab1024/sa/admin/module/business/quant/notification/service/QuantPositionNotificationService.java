@@ -528,6 +528,7 @@ public class QuantPositionNotificationService {
         row(html, "当前/可卖", number(decision.getHeldQuantity()) + " / " + number(decision.getAvailableQuantity()));
         row(html, "决策时间", decision.getDecisionTime() == null ? "--" : TIME_FORMAT.format(decision.getDecisionTime()));
         row(html, "日线/盘中评分", score(decision.getDailyScore()) + " / " + score(decision.getIntradayScore()));
+        appendUnifiedExplanation(html, decision);
         row(html, "执行状态", decision.isExecutable() ? "行情条件允许，可人工核对" : "当前不可执行，请勿操作");
         if (StringUtils.isNotBlank(decision.getBlockReason())) row(html, "限制原因", decision.getBlockReason());
         appendList(html, "主要依据", decision.getReasons());
@@ -540,6 +541,61 @@ public class QuantPositionNotificationService {
     }
 
 
+    private void appendUnifiedExplanation(StringBuilder html, QuantIntradayDecisionVO decision) {
+        if (decision == null) return;
+        html.append("<div style='margin:10px 0;padding:10px 12px;border:1px solid #e5e7eb;background:#ffffff'>")
+                .append("<p style='margin:0 0 6px'><b>统一解释</b></p>");
+        row(html, "日线依据", dailyExplanation(decision));
+        row(html, "分钟依据", minuteExplanation(decision));
+        row(html, "风控依据", riskExplanation(decision));
+        row(html, "数据新鲜度", freshnessExplanation(decision));
+        html.append("</div>");
+    }
+
+    private String dailyExplanation(QuantIntradayDecisionVO decision) {
+        String action = StringUtils.defaultIfBlank(decision.getDailyActionLabel(), decision.getDailyAction());
+        String basis = "日线动作 " + StringUtils.defaultIfBlank(action, "--") + "，日线评分 " + score(decision.getDailyScore());
+        if (StringUtils.isNotBlank(decision.getPriceBasis())) basis += "，价格口径：" + decision.getPriceBasis();
+        return basis;
+    }
+
+    private String minuteExplanation(QuantIntradayDecisionVO decision) {
+        if (decision.getFeatures() == null) {
+            return "未返回分钟因子明细，按盘中综合评分 " + score(decision.getIntradayScore()) + " 处理";
+        }
+        net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayFeatureVO feature = decision.getFeatures();
+        List<String> parts = new ArrayList<>();
+        parts.add("盘中评分 " + score(decision.getIntradayScore()));
+        if (feature.getLastBarTime() != null) parts.add("最近分钟K " + TIME_FORMAT.format(feature.getLastBarTime()));
+        if (feature.getPriceToVwapPct() != null) parts.add("偏离VWAP " + number(feature.getPriceToVwapPct()) + "%");
+        if (feature.getRelativeStrengthPct() != null) parts.add("相对强弱 " + number(feature.getRelativeStrengthPct()) + "%");
+        if (feature.getVolumeRatio() != null) parts.add("量比 " + number(feature.getVolumeRatio()));
+        if (feature.isBullishTrend()) parts.add("分钟趋势偏强");
+        if (feature.isBearishTrend()) parts.add("分钟趋势偏弱");
+        return String.join("，", parts);
+    }
+
+    private String riskExplanation(QuantIntradayDecisionVO decision) {
+        if (!decision.isTradeReferenceAllowed()) {
+            return "账户/交易门禁未放行；" + StringUtils.defaultIfBlank(decision.getBlockReason(), "仅保留观察，不作为新增买入参考");
+        }
+        if (!decision.isExecutable()) {
+            return "行情可交易性未放行；" + StringUtils.defaultIfBlank(decision.getBlockReason(), "当前条件不适合执行");
+        }
+        StringBuilder text = new StringBuilder("账户门禁与行情可交易性已放行");
+        if (decision.getStopLoss() != null) text.append("，止损参考 ").append(number(decision.getStopLoss()));
+        if (decision.getTargetPrice() != null) text.append("，目标参考 ").append(number(decision.getTargetPrice()));
+        return text.toString();
+    }
+
+    private String freshnessExplanation(QuantIntradayDecisionVO decision) {
+        List<String> parts = new ArrayList<>();
+        parts.add("市场状态 " + StringUtils.defaultIfBlank(decision.getMarketStatus(), "--"));
+        if (decision.getQuoteTime() != null) parts.add("行情时间 " + TIME_FORMAT.format(decision.getQuoteTime()));
+        if (decision.getValidUntil() != null) parts.add("有效至 " + TIME_FORMAT.format(decision.getValidUntil()));
+        parts.add(decision.isStale() ? "数据可能已过期，请回到系统刷新确认" : "数据未标记过期");
+        return String.join("，", parts);
+    }
     private String notificationCategory(QuantPositionNotificationPolicy.Event event, String scopeLabel) {
         String type = event == null ? null : event.getType();
         if ("STOP_LOSS".equals(type) || "SELL_EXIT".equals(type) || "REDUCE_POSITION".equals(type)) return "风险预警";

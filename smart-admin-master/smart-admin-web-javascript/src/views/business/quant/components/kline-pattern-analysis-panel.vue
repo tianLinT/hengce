@@ -7,7 +7,7 @@
         <a-tag :color="directionMeta.color">{{ directionMeta.label }}</a-tag>
         <a-tag :color="phaseMeta.color">{{ phaseMeta.label }}</a-tag>
       </div>
-      <p>{{ analysis?.summary || '正在分析历史K线结构…' }}</p>
+      <p :title="analysis?.summary || '正在分析历史K线结构…'">{{ analysis?.summary || '正在分析历史K线结构…' }}</p>
       <div class="validation-meta">
         <span>前置趋势 {{ preTrendMeta }}</span>
         <span>环境 {{ marketRegimeMeta }}</span>
@@ -200,21 +200,32 @@
 <style scoped lang="less">
   .pattern-analysis-panel {
     display: grid;
-    grid-template-columns: minmax(250px, 1.5fr) 120px minmax(320px, 1.6fr) minmax(270px, 1.2fr) auto;
+    grid-template-columns: minmax(360px, 1.9fr) 116px minmax(300px, 1.35fr) minmax(255px, 1fr) auto;
     align-items: center;
-    min-height: 88px;
+    min-height: 96px;
     border-bottom: 1px solid #343a43;
     color: #d8dde6;
     background: #1d2127;
   }
-  .pattern-analysis-panel > div { min-width: 0; padding: 10px 15px; border-right: 1px solid #30363f; }
+  .pattern-analysis-panel > div { min-width: 0; padding: 10px 14px; border-right: 1px solid #30363f; }
   .pattern-analysis-panel > div:last-child { border-right: 0; }
   .pattern-title-line { display: flex; align-items: center; gap: 7px; }
   .pattern-title-line > :deep(.anticon) { color: #f4c20d; }
   .pattern-title-line strong { color: #f2f5f8; font-size: 14px; }
   .pattern-title-line :deep(.ant-tag) { margin-inline-end: 0; }
-  .pattern-identity p { overflow: hidden; margin: 7px 0 0; color: #87919d; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-  .validation-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 5px; color: #66717d; font-size: 10px; }
+  .pattern-identity p {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    margin: 7px 0 0;
+    color: #9aa4b0;
+    font-size: 11px;
+    line-height: 1.55;
+    white-space: normal;
+    word-break: break-word;
+  }
+  .validation-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 5px; color: #66717d; font-size: 10px; line-height: 1.35; }
   .confidence-block { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; }
   .confidence-block > span, .confidence-block > small { color: #77818d; font-size: 10px; }
   .confidence-block > strong { color: #f4c20d; font-size: 20px; line-height: 1; }
@@ -244,7 +255,8 @@
   :global(.scenario-condition-detail span) { color: #8a5a16; font-weight: 600; }
   :global(.scenario-condition-detail p) { margin: 0; line-height: 1.6; }
   @media (max-width: 1200px) {
-    .pattern-analysis-panel { grid-template-columns: minmax(260px, 1.4fr) 110px minmax(320px, 1.5fr) auto; }
+    .pattern-analysis-panel { grid-template-columns: minmax(320px, 1.5fr) 108px minmax(300px, 1.3fr) auto; }
     .scenario-switches { display: none; }
   }
 </style>
+

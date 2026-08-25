@@ -37,7 +37,7 @@ function sameSnapshot(left, right) {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-export function createKlineDrawingManager({ onStateChange } = {}) {
+export function createKlineDrawingManager({ onStateChange, onSnapshotChange } = {}) {
   let chart;
   let zr;
   let overlay;
@@ -102,9 +102,19 @@ export function createKlineDrawingManager({ onStateChange } = {}) {
     emitState();
   }
 
-  function saveDrawings() {
+  function snapshot() {
+    return { version: 1, drawings: clone(drawings), locked, hidden, updateTime: new Date().toISOString() };
+  }
+
+  function persistLocalSnapshot(nextSnapshot = snapshot()) {
     if (!storageKey) return;
-    localStorage.setItem(storageKey, JSON.stringify({ version: 1, drawings, locked, hidden, updateTime: new Date().toISOString() }));
+    localStorage.setItem(storageKey, JSON.stringify(nextSnapshot));
+  }
+
+  function saveDrawings() {
+    const current = snapshot();
+    persistLocalSnapshot(current);
+    onSnapshotChange?.(current);
   }
 
   function record(before) {
@@ -620,6 +630,22 @@ export function createKlineDrawingManager({ onStateChange } = {}) {
     return imported.length;
   }
 
+  function replaceSnapshot(nextSnapshot) {
+    const safeSnapshot = nextSnapshot && typeof nextSnapshot === 'object' ? nextSnapshot : {};
+    drawings = Array.isArray(safeSnapshot.drawings) ? clone(safeSnapshot.drawings) : [];
+    locked = Boolean(safeSnapshot.locked);
+    hidden = Boolean(safeSnapshot.hidden);
+    undoStack = [];
+    redoStack = [];
+    selectedId = undefined;
+    draft = undefined;
+    dragging = undefined;
+    activeTool = 'select';
+    persistLocalSnapshot({ version: 1, drawings, locked, hidden, updateTime: safeSnapshot.updateTime || new Date().toISOString() });
+    emitState();
+    render();
+  }
+
   function destroy() {
     if (renderFrame) cancelAnimationFrame(renderFrame);
     detachChart();
@@ -642,6 +668,8 @@ export function createKlineDrawingManager({ onStateChange } = {}) {
     toggleLock,
     toggleVisibility,
     importDrawings,
+    replaceSnapshot,
+    getSnapshot: snapshot,
     cancel: cancelDraft,
     destroy,
   };

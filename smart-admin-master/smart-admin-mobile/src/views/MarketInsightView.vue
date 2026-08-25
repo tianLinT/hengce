@@ -21,7 +21,8 @@
       <PageSection v-for="section in tableSections" :key="section.key" :title="section.title" :description="`共 ${section.total || 0} 条`" flush>
         <InsightSection :section="section" />
       </PageSection>
-      <div v-if="!loading && !sections.length" class="empty-block"><a-empty description="当前没有可用数据" /></div>
+      <StateBlock v-if="!loading && errorMessage" type="error" title="看盘数据加载失败" :description="errorMessage" action-text="刷新数据" @action="loadData(true)" />
+      <StateBlock v-else-if="!loading && !sections.length" type="empty" title="当前没有可用数据" description="可以切换条件或稍后重试。" />
     </a-spin>
 
     <p class="risk-note">看盘数据不等于买入信号，需结合量化评分、风险门禁和持仓情况判断。</p>
@@ -36,6 +37,7 @@ import { ReloadOutlined } from '@ant-design/icons-vue';
 import { quantApi } from '@/api';
 import { cacheTime, hasRows, readCache, writeCache } from '@/utils/stale-cache';
 import PageSection from '@/components/PageSection.vue';
+import StateBlock from '@/components/StateBlock.vue';
 import InsightSection from '@/components/InsightSection.vue';
 import MarketHeatOverview from '@/components/MarketHeatOverview.vue';
 
@@ -45,6 +47,7 @@ const tradeDate = ref(dayjs().format('YYYY-MM-DD'));
 const scope = ref('');
 const changeType = ref('大笔买入');
 const loading = ref(false);
+const errorMessage = ref('');
 const cacheMeta = ref({ savedAt: 0, stale: false });
 const result = ref({ sections: [], warnings: [] });
 const sections = computed(() => result.value.sections || []);
@@ -90,6 +93,7 @@ async function loadData(forceRefresh = false) {
   const showLoading = forceRefresh || !sections.value.length;
   if (showLoading) loading.value = true;
   try {
+    errorMessage.value = '';
     const response = await quantApi.marketInsight(view.value, {
       scope: scope.value, tradeDate: tradeDate.value, changeType: changeType.value,
       limit: 100, forceRefresh,
@@ -98,6 +102,8 @@ async function loadData(forceRefresh = false) {
     result.value = data;
     cacheMeta.value = { savedAt: 0, stale: false };
     if (hasRows(data, ['sections'])) writeCache(key, data);
+  } catch (error) {
+    errorMessage.value = error?.msg || error?.message || '网络或数据源暂时不可用，请稍后重试。';
   } finally { if (showLoading) loading.value = false; }
 }
 watch(view, () => { resetScope(); loadData(); });

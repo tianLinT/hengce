@@ -188,7 +188,9 @@ public class QuantCandidateService {
 
         sortCandidates(qualified);
         int qualifiedCount = qualified.size();
-        List<QuantCandidateVO> resultList = new ArrayList<>(qualified.subList(0, Math.min(limit, qualified.size())));
+        int industryCap = industryDiversifyCap(limit, securityType);
+        List<QuantCandidateVO> resultList = pickIndustryDiversifiedCandidates(qualified, limit, industryCap);
+        int selectedIndustryCount = countSelectedIndustries(resultList);
         for (int i = 0; i < resultList.size(); i++) resultList.get(i).setRank(i + 1);
 
         int totalUniverseCount = grouped.size() + dataQualityExcludedCount;
@@ -239,6 +241,10 @@ public class QuantCandidateService {
         }
         if (dataQualityExcludedCount > 0) {
             result.getDiagnostics().add(0, dataQualityExcludedCount + "只标的因数据未检查或质量不合格被跳过，可到标的中心查看原因并重试");
+        }
+        if (industryCap > 0 && qualifiedCount > 0) {
+            result.getDiagnostics().add(0, "已启用行业分散推荐：优先按评分排序，同一行业默认最多" + industryCap
+                    + "只；本次入选覆盖" + selectedIndustryCount + "个行业，避免单一行业霸榜");
         }
         if (intraday != null) {
             result.getDiagnostics().add(0, "盘中模式仅复评当前持仓" + intraday.positionCount + "只和日线候选" + intraday.closeCandidateCount + "只，避免全市场分钟级请求");
@@ -458,6 +464,58 @@ public class QuantCandidateService {
                 .thenComparing(QuantCandidateVO::getAverageAmount20, Comparator.nullsLast(Comparator.reverseOrder())));
     }
 
+
+    /**
+     * 候选池默认做行业分散：先保留高分排序，再对同一行业设置软上限。
+     * 如果行业数量不足导致结果不满，再用剩余高分候选补齐，避免为了分散而返回过少标的。
+     */
+    private List<QuantCandidateVO> pickIndustryDiversifiedCandidates(List<QuantCandidateVO> sortedCandidates,
+                                                                     int limit,
+                                                                     int industryCap) {
+        int safeLimit = Math.max(0, Math.min(limit, sortedCandidates == null ? 0 : sortedCandidates.size()));
+        if (safeLimit == 0) return new ArrayList<>();
+        if (industryCap <= 0) return new ArrayList<>(sortedCandidates.subList(0, safeLimit));
+        List<QuantCandidateVO> result = new ArrayList<>();
+        Set<Long> selectedIds = new LinkedHashSet<>();
+        Map<String, Integer> industryCounts = new LinkedHashMap<>();
+        for (QuantCandidateVO candidate : sortedCandidates) {
+            if (result.size() >= safeLimit) break;
+            String industryKey = industryKey(candidate);
+            int count = industryCounts.getOrDefault(industryKey, 0);
+            if (count >= industryCap) continue;
+            result.add(candidate);
+            selectedIds.add(candidate.getSecurityId());
+            industryCounts.put(industryKey, count + 1);
+        }
+        if (result.size() < safeLimit) {
+            for (QuantCandidateVO candidate : sortedCandidates) {
+                if (result.size() >= safeLimit) break;
+                if (selectedIds.contains(candidate.getSecurityId())) continue;
+                result.add(candidate);
+                selectedIds.add(candidate.getSecurityId());
+            }
+        }
+        return result;
+    }
+
+    private int industryDiversifyCap(int limit, String securityType) {
+        if ("ETF".equalsIgnoreCase(securityType)) return 0;
+        if (limit <= 10) return 2;
+        if (limit <= 30) return 3;
+        if (limit <= 60) return 5;
+        return 8;
+    }
+
+    private int countSelectedIndustries(List<QuantCandidateVO> candidates) {
+        if (candidates == null || candidates.isEmpty()) return 0;
+        return (int) candidates.stream().map(this::industryKey).distinct().count();
+    }
+
+    private String industryKey(QuantCandidateVO candidate) {
+        if (candidate == null) return "行业待补充";
+        if ("ETF".equalsIgnoreCase(candidate.getSecurityType())) return "ETF";
+        return StringUtils.defaultIfBlank(candidate.getIndustryName(), "行业待补充").trim();
+    }
     private String buildDataNote(String mode, LocalDate completedDate, IntradayScanResult intraday) {
         String base = "收盘基准日" + (completedDate == null ? "待确认" : completedDate)
                 + "；基本面只读取该日前已披露财报，板块资金只作共振提示。";
@@ -542,6 +600,7 @@ public class QuantCandidateService {
         result.setSecurityName(info.getSecurityName());
         result.setSecurityType(info.getSecurityType());
         result.setMarket(info.getMarket());
+        result.setIndustryName(StringUtils.defaultIfBlank(info.getIndustryName(), "行业待补充"));
         result.setQuoteDate(latest.getTradeDate());
         result.setClosePrice(price(latest.getClosePrice()));
         result.setCurrentPrice(price(latest.getClosePrice()));
@@ -737,3 +796,5 @@ public class QuantCandidateService {
         }
     }
 }
+
+

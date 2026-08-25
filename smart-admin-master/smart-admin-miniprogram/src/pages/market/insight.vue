@@ -91,7 +91,7 @@ const scopeMap = {
 const view = ref('heat');
 const scope = ref('');
 const tradeDate = ref(new Date().toISOString().slice(0, 10));
-const changeType = ref('大笔买入');
+const changeType = ref('大笔流入');
 const loading = ref(false);
 const result = ref({ sections: [], warnings: [] });
 const meta = computed(() => metas[view.value]);

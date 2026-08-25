@@ -89,9 +89,56 @@ class QuantTradabilityEvaluatorTest {
         assertFalse(result.isExecutable());
     }
 
+
+    @Test
+    void weakSealLimitUpShouldUseDedicatedRiskCode() {
+        RealtimeMarketSnapshotVO snapshot = snapshot("10.00", "10.00", "8.00");
+        snapshot.getQuote().setBid1Volume(500L);
+        snapshot.getQuote().setLimitOrderRatio(new BigDecimal("0.05"));
+
+        QuantTradabilityEvaluator.Result result = evaluator.evaluate(snapshot, bars(), config(), "BUY_PROBE", true, true);
+
+        assertEquals("LIMIT_UP_WEAK_SEAL", result.getTradability());
+        assertEquals(new BigDecimal("0.05"), result.getLimitOrderRatio());
+        assertFalse(result.isExecutable());
+    }
+
+    @Test
+    void strongSealLimitUpShouldUseStrongSealCode() {
+        RealtimeMarketSnapshotVO snapshot = snapshot("10.00", "10.00", "8.00");
+        snapshot.getQuote().setBid1Volume(3000L);
+        snapshot.getQuote().setLimitOrderRatio(new BigDecimal("0.30"));
+
+        QuantTradabilityEvaluator.Result result = evaluator.evaluate(snapshot, bars(), config(), "BUY_PROBE", true, true);
+
+        assertEquals("LIMIT_UP_STRONG_SEAL", result.getTradability());
+        assertEquals(new BigDecimal("0.30"), result.getLimitOrderRatio());
+        assertFalse(result.isExecutable());
+    }
+
+    @Test
+    void brokenLimitUpShouldBlockNewBuyAsBlowUpRisk() {
+        RealtimeMarketSnapshotVO snapshot = snapshot("9.82", "10.00", "8.00");
+        snapshot.getQuote().setHighPrice(new BigDecimal("10.00"));
+
+        QuantTradabilityEvaluator.Result result = evaluator.evaluate(snapshot, bars(), config(), "ADD_POSITION", true, true);
+
+        assertEquals("LIMIT_UP_BROKEN_RISK", result.getTradability());
+        assertFalse(result.isExecutable());
+    }
+
+    @Test
+    void limitUpSellReductionShouldRemainTradeable() {
+        RealtimeMarketSnapshotVO snapshot = snapshot("10.00", "10.00", "8.00");
+
+        QuantTradabilityEvaluator.Result result = evaluator.evaluate(snapshot, bars(), config(), "REDUCE_POSITION", true, true);
+
+        assertEquals("TRADEABLE", result.getTradability());
+        assertTrue(result.isExecutable());
+    }
     private RealtimeMarketSnapshotVO snapshot(String price, String upper, String lower) {
         RealtimeQuoteVO quote = new RealtimeQuoteVO();
-        quote.setLastPrice(new BigDecimal(price)); quote.setUpperLimitPrice(new BigDecimal(upper)); quote.setLowerLimitPrice(new BigDecimal(lower));
+        quote.setLastPrice(new BigDecimal(price)); quote.setHighPrice(new BigDecimal(price)); quote.setLowPrice(new BigDecimal(price)); quote.setUpperLimitPrice(new BigDecimal(upper)); quote.setLowerLimitPrice(new BigDecimal(lower));
         quote.setVolume(10000L); quote.setAmount(new BigDecimal("100000")); quote.setPrevClose(new BigDecimal("9.09"));
         RealtimeMarketSnapshotVO snapshot = new RealtimeMarketSnapshotVO();
         snapshot.setQuote(quote); snapshot.setMarketStatus("TRADING_AM"); return snapshot;
