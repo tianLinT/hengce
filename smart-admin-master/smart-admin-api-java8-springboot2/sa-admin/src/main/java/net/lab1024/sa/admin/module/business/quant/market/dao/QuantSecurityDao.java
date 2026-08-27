@@ -52,6 +52,13 @@ public interface QuantSecurityDao extends BaseMapper<QuantSecurityEntity> {
             "ORDER BY s.security_type, s.market, s.symbol")
     List<QuantSecurityEntity> selectListedSecurities(@Param("securityType") String securityType);
 
+    /** 从本地主数据读取可用于回测筛选的行业，作为外部板块服务不可用时的降级选项。 */
+    @Select("SELECT DISTINCT s.industry_name FROM t_quant_security s " +
+            "WHERE s.deleted_flag = 0 AND s.listed_flag = 1 AND s.security_type = 'STOCK' " +
+            "AND s.industry_name IS NOT NULL AND s.industry_name <> '' " +
+            "ORDER BY s.industry_name")
+    List<String> selectLocalStockIndustries();
+
     @Select("SELECT COUNT(*) FROM t_quant_security s LEFT JOIN t_quant_data_quality q " +
             "ON q.security_id = s.security_id AND q.adjust_type = 'forward' " +
             "WHERE s.deleted_flag = 0 AND s.listed_flag = 1 " +

@@ -47,13 +47,17 @@
       <template #action><a-button type="link" size="small" @click="router.push('/notifications')">设置</a-button></template>
       <div class="notify-status-card" :class="notificationTone">
         <div class="notify-status-main">
-          <NotificationOutlined />
+          <span class="notify-icon"><NotificationOutlined /></span>
           <div><strong>{{ notificationHeadline }}</strong><span>{{ notificationDetail }}</span></div>
         </div>
-        <button type="button" @click="router.push('/notifications')">查看提醒<RightOutlined /></button>
+        <div class="notify-actions">
+          <a-tag :color="notificationTone === 'on' ? 'green' : notificationTone === 'paused' ? 'orange' : 'default'">{{ notificationTone === 'on' ? '推送正常' : notificationTone === 'paused' ? '待启用' : '待绑定' }}</a-tag>
+          <button type="button" @click="router.push('/notifications')">查看提醒<RightOutlined /></button>
+        </div>
       </div>
       <div v-if="latestNotification" class="latest-notice-row" role="button" tabindex="0" @click="router.push('/notifications')" @keydown.enter="router.push('/notifications')">
-        <div><strong>{{ auditLabel(latestNotification.title || latestNotification.signalLabel || '持仓提醒') }}</strong><small>{{ formatNoticeTime(latestNotification.sentTime || latestNotification.createTime) }} · {{ auditLabel(latestNotification.signalLabel || latestNotification.signalAction) || '研究提示' }}</small></div>
+        <span class="notice-speaker"><NotificationOutlined /></span>
+        <div class="latest-notice-main"><strong>{{ auditLabel(latestNotification.title || latestNotification.signalLabel || '持仓提醒') }}</strong><small>{{ formatNoticeTime(latestNotification.sentTime || latestNotification.createTime) }} · {{ auditLabel(latestNotification.signalLabel || latestNotification.signalAction) || '研究提示' }}</small></div>
         <a-tag :color="latestNotification.status === 'SENT' ? 'green' : latestNotification.status === 'FAILED' ? 'red' : 'orange'">{{ latestNotification.status === 'SENT' ? '已发送' : latestNotification.status === 'FAILED' ? '失败' : '待发送' }}</a-tag>
       </div>
     </PageSection>
@@ -156,6 +160,23 @@ onMounted(load);
 .position-row { cursor: pointer; transition: background-color .16s ease, transform .12s ease; } .position-row:hover { background: #f8f9fa; } .position-row:active { transform: scale(.995); } .position-row:focus-visible { outline: 2px solid rgba(180,35,48,.28); outline-offset: -2px; } .position-arrow { flex: none; color: #a7aeb5; font-size: 13px; }
 .index-scroll { min-height: 92px; overflow-x: auto; display: flex; scrollbar-width: none; }.index-scroll article { min-width: 118px; padding: 14px; border-right: 1px solid #edf0f2; display: flex; flex-direction: column; }.index-scroll article span { color: #737b84; font-size: 11px; }.index-scroll article strong { margin-top: 5px; font-size: 16px; }.index-scroll article small { margin-top: 3px; font-size: 11px; }
 .holding-list { margin-top: 12px; }
+.notify-status-card { margin-top: 2px; padding: 14px; border: 1px solid #edf0f2; border-radius: 16px; background: linear-gradient(135deg, #fff, #f8fafc); display: flex; align-items: center; justify-content: space-between; gap: 12px; box-shadow: 0 8px 20px rgba(31,45,61,.05); }
+.notify-status-card.on { border-color: #cfeedd; background: linear-gradient(135deg, #f7fffb, #fff); }
+.notify-status-card.paused { border-color: #ffe0ad; background: linear-gradient(135deg, #fffaf0, #fff); }
+.notify-status-card.off { border-color: #e5e9ef; }
+.notify-status-main { min-width: 0; display: flex; align-items: center; gap: 12px; }
+.notify-icon { flex: none; width: 38px; height: 38px; border-radius: 13px; background: #fff1f0; color: #b42330; display: grid; place-items: center; font-size: 18px; }
+.notify-status-card.on .notify-icon { background: #e9fff3; color: #127449; }
+.notify-status-main div { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.notify-status-main strong { color: #242a31; font-size: 15px; }
+.notify-status-main span { color: #68717a; font-size: 12px; line-height: 1.45; }
+.notify-actions { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.notify-actions button { height: 30px; padding: 0 10px; border: 0; border-radius: 999px; background: #b42330; color: #fff; font-size: 12px; display: inline-flex; align-items: center; gap: 2px; }
+.latest-notice-row { margin-top: 10px; padding: 12px; border: 1px solid #edf0f2; border-radius: 14px; background: #fff; display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; align-items: start; gap: 10px; cursor: pointer; }
+.notice-speaker { color: #8b929c; font-size: 16px; }
+.latest-notice-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.latest-notice-main strong { overflow: hidden; color: #242a31; font-size: 14px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.latest-notice-main small { color: #737c85; font-size: 11px; line-height: 1.45; }
 .alert-stack { margin-top: 12px; display: grid; gap: 8px; }.alert-item { padding: 12px; border: 1px solid #edf0f2; border-radius: 8px; background: #fff; display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 10px; }.alert-item strong, .alert-item small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.alert-item small { margin-top: 3px; color: #7f8790; font-size: 11px; }.severity { height: 22px; border-radius: 999px; background: #eef1f5; color: #68727e; display: grid; place-items: center; font-size: 11px; }.severity.critical { background: #fff1f0; color: #cf1322; }.severity.warning { background: #fff7e6; color: #d48806; }.severity.info { background: #e6f4ff; color: #1677ff; }.severity.high { background: #fff2e8; color: #d4380d; }.severity.medium { background: #fff7e6; color: #d48806; }.severity.low { background: #e6f4ff; color: #1677ff; }
 .status-detail .detail-item small { margin-top: 4px; color: #9aa0a8; font-size: 11px; line-height: 1.35; }
 </style>

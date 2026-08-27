@@ -159,15 +159,31 @@ onMounted(async () => {
 </script>
 
 <style scoped lang="less">
-.company-page { min-height: 100%; padding: 16px; background: #f4f5f7; color: #20252b; }
-.company-hero { min-height: 150px; padding: 26px 30px; background: #a91f2c; color: #fff; display: flex; align-items: center; justify-content: space-between; gap: 24px; }
-.company-hero span { font-size: 12px; opacity: .76; }.company-hero h1 { margin: 5px 0 7px; color: #fff; font-size: 29px; letter-spacing: 0; }.company-hero p { margin: 0; color: rgba(255,255,255,.82); }
-.company-toolbar { margin-top: 14px; padding: 14px 16px; border: 1px solid #e1e4e8; background: #fff; display: flex; align-items: center; justify-content: space-between; gap: 18px; }
-.company-toolbar > span { margin-left: auto; }
-.research-tabs { margin: 0; padding: 0 16px; border: 1px solid #e1e4e8; border-top: 0; background: #fff; }.source-note { margin-top: 10px; }
-.research-stack { margin-top: 10px; display: flex; flex-direction: column; gap: 14px; }.research-section { border: 1px solid #dfe3e7; background: #fff; }
-.research-section > header { min-height: 66px; padding: 12px 16px; border-bottom: 1px solid #e8eaed; display: flex; align-items: center; justify-content: space-between; }.research-section h2 { margin: 0; font-size: 17px; letter-spacing: 0; }.research-section p { margin: 4px 0 0; color: #7d858e; font-size: 12px; }
-.risk-note { margin: 14px 2px 0; color: #826064; font-size: 12px; line-height: 1.7; }
-@media (max-width: 760px) { .company-hero, .company-toolbar { align-items: flex-start; flex-direction: column; }.company-toolbar { width: 100%; } }
+.company-page { min-height: 100%; padding: 18px; background: radial-gradient(circle at 18% 0, rgba(201,31,50,.08), transparent 28%), #f3f5f8; color: #20252b; }
+.company-hero { position: relative; overflow: hidden; min-height: 176px; padding: 28px 30px; border-radius: 18px; background: linear-gradient(135deg, #8d1422 0%, #bd2638 48%, #262b36 100%); color: #fff; display: flex; align-items: center; justify-content: space-between; gap: 28px; box-shadow: 0 16px 34px rgba(127, 25, 39, .22); }
+.company-hero::before { content: ''; position: absolute; inset: -82px -56px auto auto; width: 260px; height: 260px; border-radius: 50%; background: rgba(255,255,255,.12); }
+.company-hero > div { position: relative; min-width: 0; }
+.company-hero span { display: inline-flex; width: fit-content; padding: 4px 10px; border: 1px solid rgba(255,255,255,.22); border-radius: 999px; background: rgba(255,255,255,.1); color: rgba(255,255,255,.82); font-size: 12px; opacity: 1; }
+.company-hero h1 { margin: 12px 0 8px; color: #fff; font-size: 31px; line-height: 1.15; letter-spacing: .5px; }
+.company-hero p { margin: 0; color: rgba(255,255,255,.82); font-size: 14px; line-height: 1.7; }
+.company-hero .ant-btn { position: relative; flex: none; border-radius: 999px; }
+.company-toolbar { margin-top: 16px; padding: 15px 16px; border: 1px solid #e4e8ef; border-radius: 14px; background: rgba(255,255,255,.94); box-shadow: 0 10px 24px rgba(31,45,61,.05); display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.company-toolbar > span { margin-left: auto; color: #8b929c; }
+.research-tabs { margin-top: 12px; padding: 0 16px; border: 1px solid #e4e8ef; border-radius: 14px; background: #fff; box-shadow: 0 8px 18px rgba(31,45,61,.04); }
+.source-note { margin-top: 12px; border-radius: 10px; }
+.research-stack { margin-top: 12px; display: flex; flex-direction: column; gap: 14px; }
+.research-section { overflow: hidden; border: 1px solid #e3e8ef; border-radius: 15px; background: #fff; box-shadow: 0 12px 28px rgba(31,45,61,.05); }
+.research-section > header { min-height: 74px; padding: 14px 16px; border-bottom: 1px solid #eef1f5; background: linear-gradient(180deg, #fff 0%, #fafbfd 100%); display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.research-section h2 { margin: 0; color: #1f2733; font-size: 17px; letter-spacing: 0; }
+.research-section p { margin: 5px 0 0; color: #7d858e; font-size: 12px; }
+.risk-note { margin: 14px 2px 0; padding: 11px 13px; border-left: 3px solid #d46b08; border-radius: 8px; background: #fff7e6; color: #826064; font-size: 12px; line-height: 1.7; }
+@media (max-width: 760px) {
+  .company-page { padding: 12px; }
+  .company-hero, .company-toolbar { align-items: flex-start; flex-direction: column; }
+  .company-hero { padding: 22px; border-radius: 14px; }
+  .company-hero h1 { font-size: 26px; }
+  .company-toolbar { width: 100%; }
+  .company-toolbar :deep(.ant-select), .company-toolbar :deep(.ant-select-selector), .company-toolbar :deep(.ant-select-auto-complete) { width: 100% !important; }
+}
 </style>
 

@@ -142,6 +142,13 @@ public class QuantMonitorOverviewVO {
         private Long freeMemoryMb;
         private Long usedMemoryMb;
         private BigDecimal usedMemoryPct = BigDecimal.ZERO;
+        private BigDecimal systemCpuLoadPct;
+        private BigDecimal processCpuLoadPct;
+        private Long systemTotalMemoryMb;
+        private Long systemFreeMemoryMb;
+        private Long systemUsedMemoryMb;
+        private BigDecimal systemUsedMemoryPct = BigDecimal.ZERO;
+        private String systemMetricSource;
     }
 
     @Data

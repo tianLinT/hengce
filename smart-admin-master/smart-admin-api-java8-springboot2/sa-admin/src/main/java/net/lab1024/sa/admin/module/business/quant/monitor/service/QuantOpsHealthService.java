@@ -12,11 +12,17 @@ import org.springframework.stereotype.Service;
 import javax.annotation.Resource;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.file.Paths;
+import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
+import java.io.IOException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Map;
+import java.util.HashMap;
 import java.util.List;
 
 /**
@@ -145,7 +151,17 @@ public class QuantOpsHealthService {
         vo.setTotalMemoryMb(toMb(total));
         vo.setFreeMemoryMb(toMb(free));
         vo.setUsedMemoryMb(toMb(used));
-        vo.setUsedMemoryPct(max <= 0 ? BigDecimal.ZERO : BigDecimal.valueOf(used * 100.0 / max).setScale(2, RoundingMode.HALF_UP));
+        vo.setUsedMemoryPct(percent(used, max));
+
+        populateFromOperatingSystemBean(vo);
+        populateFromProc(vo);
+        if (vo.getSystemTotalMemoryMb() == null || vo.getSystemTotalMemoryMb() <= 0) {
+            vo.setSystemUsedMemoryMb(toMb(used));
+            vo.setSystemTotalMemoryMb(toMb(max));
+            vo.setSystemFreeMemoryMb(toMb(Math.max(0L, max - used)));
+            vo.setSystemUsedMemoryPct(vo.getUsedMemoryPct());
+            vo.setSystemMetricSource("JVM_FALLBACK");
+        }
         return vo;
     }
 
@@ -210,7 +226,164 @@ public class QuantOpsHealthService {
         ops.setSuggestions(suggestions);
     }
 
+    private void populateFromOperatingSystemBean(QuantMonitorOverviewVO.RuntimeHealth vo) {
+        java.lang.management.OperatingSystemMXBean osBean = java.lang.management.ManagementFactory.getOperatingSystemMXBean();
+        if (!(osBean instanceof com.sun.management.OperatingSystemMXBean)) {
+            return;
+        }
+        com.sun.management.OperatingSystemMXBean systemBean = (com.sun.management.OperatingSystemMXBean) osBean;
+        vo.setSystemCpuLoadPct(loadPercent(systemBean.getSystemCpuLoad()));
+        vo.setProcessCpuLoadPct(loadPercent(systemBean.getProcessCpuLoad()));
+        long systemTotal = systemBean.getTotalPhysicalMemorySize();
+        long systemFree = systemBean.getFreePhysicalMemorySize();
+        if (systemTotal > 0) {
+            long systemUsed = Math.max(0L, systemTotal - systemFree);
+            vo.setSystemTotalMemoryMb(toMb(systemTotal));
+            vo.setSystemFreeMemoryMb(toMb(systemFree));
+            vo.setSystemUsedMemoryMb(toMb(systemUsed));
+            vo.setSystemUsedMemoryPct(percent(systemUsed, systemTotal));
+            vo.setSystemMetricSource("JVM_OS_MXBEAN");
+        }
+    }
+
+    /**
+     * Java 8 在 Docker/云主机里经常拿不到宿主机 CPU/内存，Linux 环境下优先用 /proc 读取真实线上服务器指标。
+     * /proc/stat 通过两次快照计算真实 CPU 使用率；/proc/meminfo 用 MemAvailable 更接近系统实际可用内存。
+     */
+    private void populateFromProc(QuantMonitorOverviewVO.RuntimeHealth vo) {
+        boolean collected = false;
+        BigDecimal cpuLoad = readProcCpuLoadPct();
+        if (cpuLoad != null) {
+            vo.setSystemCpuLoadPct(cpuLoad);
+            collected = true;
+        }
+        ProcMemory memory = readProcMemory();
+        if (memory != null && memory.totalBytes > 0) {
+            vo.setSystemTotalMemoryMb(toMb(memory.totalBytes));
+            vo.setSystemFreeMemoryMb(toMb(memory.availableBytes));
+            long usedBytes = Math.max(0L, memory.totalBytes - memory.availableBytes);
+            vo.setSystemUsedMemoryMb(toMb(usedBytes));
+            vo.setSystemUsedMemoryPct(percent(usedBytes, memory.totalBytes));
+            collected = true;
+        }
+        if (collected) {
+            vo.setSystemMetricSource("LINUX_PROC");
+        }
+    }
+
+    private BigDecimal readProcCpuLoadPct() {
+        CpuSnapshot first = readProcCpuSnapshot();
+        if (first == null) {
+            return null;
+        }
+        try {
+            Thread.sleep(120L);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        CpuSnapshot second = readProcCpuSnapshot();
+        if (second == null) {
+            return null;
+        }
+        long totalDiff = second.total - first.total;
+        long idleDiff = second.idle - first.idle;
+        if (totalDiff <= 0) {
+            return null;
+        }
+        double usage = Math.max(0D, Math.min(100D, (totalDiff - idleDiff) * 100.0 / totalDiff));
+        return BigDecimal.valueOf(usage).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private CpuSnapshot readProcCpuSnapshot() {
+        try {
+            List<String> lines = Files.readAllLines(Paths.get("/proc/stat"), StandardCharsets.UTF_8);
+            if (lines.isEmpty() || !lines.get(0).startsWith("cpu ")) {
+                return null;
+            }
+            String[] parts = lines.get(0).trim().split("\\s+");
+            if (parts.length < 5) {
+                return null;
+            }
+            long user = parseLong(parts[1]);
+            long nice = parseLong(parts[2]);
+            long system = parseLong(parts[3]);
+            long idle = parseLong(parts[4]);
+            long iowait = parts.length > 5 ? parseLong(parts[5]) : 0L;
+            long irq = parts.length > 6 ? parseLong(parts[6]) : 0L;
+            long softirq = parts.length > 7 ? parseLong(parts[7]) : 0L;
+            long steal = parts.length > 8 ? parseLong(parts[8]) : 0L;
+            long idleAll = idle + iowait;
+            long total = user + nice + system + idle + iowait + irq + softirq + steal;
+            return new CpuSnapshot(total, idleAll);
+        } catch (IOException | RuntimeException exception) {
+            return null;
+        }
+    }
+
+    private ProcMemory readProcMemory() {
+        try {
+            List<String> lines = Files.readAllLines(Paths.get("/proc/meminfo"), StandardCharsets.UTF_8);
+            Map<String, Long> values = new HashMap<>();
+            for (String line : lines) {
+                int colonIndex = line.indexOf(':');
+                if (colonIndex <= 0) {
+                    continue;
+                }
+                String key = line.substring(0, colonIndex);
+                String[] parts = line.substring(colonIndex + 1).trim().split("\\s+");
+                if (parts.length > 0) {
+                    values.put(key, parseLong(parts[0]) * 1024L);
+                }
+            }
+            long total = values.getOrDefault("MemTotal", 0L);
+            long available = values.getOrDefault("MemAvailable", 0L);
+            if (available <= 0) {
+                available = values.getOrDefault("MemFree", 0L) + values.getOrDefault("Buffers", 0L) + values.getOrDefault("Cached", 0L);
+            }
+            return total > 0 ? new ProcMemory(total, Math.max(0L, Math.min(total, available))) : null;
+        } catch (IOException | RuntimeException exception) {
+            return null;
+        }
+    }
+
+    private long parseLong(String value) {
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException exception) {
+            return 0L;
+        }
+    }
+
+    private BigDecimal percent(long used, long total) {
+        return total <= 0 ? BigDecimal.ZERO : BigDecimal.valueOf(used * 100.0 / total).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal loadPercent(double load) {
+        return load < 0 ? null : BigDecimal.valueOf(load * 100.0).setScale(2, RoundingMode.HALF_UP);
+    }
+
     private long toMb(long bytes) {
-        return bytes / 1024 / 1024;
+        return bytes <= 0 ? 0 : bytes / 1024 / 1024;
+    }
+
+    private static class CpuSnapshot {
+        private final long total;
+        private final long idle;
+
+        private CpuSnapshot(long total, long idle) {
+            this.total = total;
+            this.idle = idle;
+        }
+    }
+
+    private static class ProcMemory {
+        private final long totalBytes;
+        private final long availableBytes;
+
+        private ProcMemory(long totalBytes, long availableBytes) {
+            this.totalBytes = totalBytes;
+            this.availableBytes = availableBytes;
+        }
     }
 }

@@ -12,6 +12,8 @@ import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.base.common.exception.BusinessException;
 import org.apache.commons.lang3.StringUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
@@ -33,8 +35,10 @@ import java.util.stream.Collectors;
 @Service
 public class QuantBacktestUniverseService {
 
+    private static final Logger log = LoggerFactory.getLogger(QuantBacktestUniverseService.class);
     private static final int SECTOR_CONSTITUENT_LIMIT = 5000;
     private static final int INDUSTRY_CACHE_MINUTES = 30;
+    private static final String LOCAL_INDUSTRY_CODE_PREFIX = "LOCAL_INDUSTRY:";
     private static final String TECHNOLOGY_GROUP_CODE = "TECH_GROUP";
     private static final String TECHNOLOGY_GROUP_NAME = "科技相关（半导体/软件/通信/电子）";
     private static final String[] TECHNOLOGY_INDUSTRY_KEYWORDS = {
@@ -56,6 +60,7 @@ public class QuantBacktestUniverseService {
     public List<BacktestIndustryOptionVO> listIndustryOptions() {
         List<BacktestIndustryOptionVO> result = industries().stream()
                 .map(item -> new BacktestIndustryOptionVO(item.getSectorCode(), item.getSectorName()))
+                .filter(item -> StringUtils.isNotBlank(item.getSectorCode()) && StringUtils.isNotBlank(item.getSectorName()))
                 .sorted(Comparator.comparing(BacktestIndustryOptionVO::getSectorName))
                 .collect(Collectors.toList());
         result.add(0, new BacktestIndustryOptionVO(TECHNOLOGY_GROUP_CODE, TECHNOLOGY_GROUP_NAME));
@@ -71,12 +76,14 @@ public class QuantBacktestUniverseService {
         Map<Long, String> industryById = localIndustryMap();
         List<String> sectorCodes = normalizeCodes(form.getIndustrySectorCodes());
         String industryScope = "全部行业";
+        boolean localIndustryScope = false;
 
         if (!sectorCodes.isEmpty()) {
             if ("ETF".equals(securityType)) {
                 throw new BusinessException("ETF不适用股票行业筛选，请选择全部行业或改选A股");
             }
-            IndustryMembers members = loadIndustryMembers(sectorCodes);
+            IndustryMembers members = loadIndustryMembers(sectorCodes, listed, industryById);
+            localIndustryScope = members.isLocalOnly();
             eligible = filterMembers(eligible, members.getSymbols());
             listed = filterMembers(listed, members.getSymbols());
             industryById.putAll(resolveSelectedIndustries(eligible, members.getIndustrySymbols()));
@@ -94,7 +101,7 @@ public class QuantBacktestUniverseService {
         result.setEligibleCount(eligible.size());
         result.setDataExcludedCount(Math.max(0, listed.size() - eligible.size()));
         result.setIndustryScope(industryScope);
-        String scopeSource = sectorCodes.isEmpty() ? "本地最新行业归属" : "东方财富当前行业成分";
+        String scopeSource = sectorCodes.isEmpty() ? "本地最新行业归属" : (localIndustryScope ? "本地主数据行业归属" : "公开行业成分");
         result.setSelectionNote(eligible.size() <= limit
                 ? industryScope + "共有" + eligible.size() + "只合格标的，本次全部回测（行业依据：" + scopeSource + "）"
                 : industryScope + "共有" + eligible.size() + "只合格标的，按类型/市场/行业比例分层并在层内按代码均匀选取"
@@ -112,12 +119,16 @@ public class QuantBacktestUniverseService {
         return result;
     }
 
-    private IndustryMembers loadIndustryMembers(List<String> sectorCodes) {
+    private IndustryMembers loadIndustryMembers(List<String> sectorCodes,
+                                                List<QuantSecurityEntity> listed,
+                                                Map<Long, String> industryById) {
         Map<String, SectorHeatVO> options = industries().stream()
                 .collect(Collectors.toMap(SectorHeatVO::getSectorCode, Function.identity(), (a, b) -> a));
         Set<String> symbols = new HashSet<>();
         Map<String, Set<String>> industrySymbols = new LinkedHashMap<>();
         List<String> industryNames = new ArrayList<>();
+        boolean externalUsed = false;
+        boolean localUsed = false;
         for (String code : sectorCodes) {
             if (TECHNOLOGY_GROUP_CODE.equals(code)) {
                 List<SectorHeatVO> technologySectors = options.values().stream()
@@ -125,23 +136,32 @@ public class QuantBacktestUniverseService {
                         .sorted(Comparator.comparing(SectorHeatVO::getSectorName))
                         .collect(Collectors.toList());
                 for (SectorHeatVO sector : technologySectors) {
-                    addSectorMembers(sector, symbols, industrySymbols);
+                    addSectorMembers(sector, listed, industryById, symbols, industrySymbols);
+                    if (isLocalIndustryCode(sector.getSectorCode())) localUsed = true;
+                    else externalUsed = true;
                 }
                 industryNames.add(TECHNOLOGY_GROUP_NAME);
                 continue;
             }
             SectorHeatVO sector = options.get(code);
             if (sector == null) throw new BusinessException("行业板块不存在或已失效：" + code);
-            addSectorMembers(sector, symbols, industrySymbols);
+            addSectorMembers(sector, listed, industryById, symbols, industrySymbols);
+            if (isLocalIndustryCode(sector.getSectorCode())) localUsed = true;
+            else externalUsed = true;
             industryNames.add(sector.getSectorName());
         }
-        return new IndustryMembers(symbols, industrySymbols, industryNames);
+        return new IndustryMembers(symbols, industrySymbols, industryNames, localUsed && !externalUsed);
     }
 
-    private void addSectorMembers(SectorHeatVO sector, Set<String> symbols,
+    private void addSectorMembers(SectorHeatVO sector,
+                                  List<QuantSecurityEntity> listed,
+                                  Map<Long, String> industryById,
+                                  Set<String> symbols,
                                   Map<String, Set<String>> industrySymbols) {
         if (industrySymbols.containsKey(sector.getSectorName())) return;
-        Set<String> currentSymbols = sectorSymbols(sector);
+        Set<String> currentSymbols = isLocalIndustryCode(sector.getSectorCode())
+                ? localIndustrySymbols(sector.getSectorName(), listed, industryById)
+                : sectorSymbols(sector);
         symbols.addAll(currentSymbols);
         industrySymbols.put(sector.getSectorName(), currentSymbols);
     }
@@ -158,12 +178,33 @@ public class QuantBacktestUniverseService {
         return immutable;
     }
 
+    private Set<String> localIndustrySymbols(String industryName,
+                                             List<QuantSecurityEntity> listed,
+                                             Map<Long, String> industryById) {
+        if (StringUtils.isBlank(industryName)) return Collections.emptySet();
+        return listed.stream()
+                .filter(item -> industryName.equals(resolveLocalIndustryName(item, industryById)))
+                .map(QuantSecurityEntity::getSymbol)
+                .filter(StringUtils::isNotBlank)
+                .collect(Collectors.toSet());
+    }
+
+    private String resolveLocalIndustryName(QuantSecurityEntity security, Map<Long, String> industryById) {
+        String industryName = StringUtils.trimToNull(security.getIndustryName());
+        if (industryName != null) return industryName;
+        return StringUtils.trimToNull(industryById.get(security.getSecurityId()));
+    }
+
     private boolean isTechnologyIndustry(String industryName) {
         if (StringUtils.isBlank(industryName)) return false;
         for (String keyword : TECHNOLOGY_INDUSTRY_KEYWORDS) {
             if (industryName.contains(keyword)) return true;
         }
         return false;
+    }
+
+    private boolean isLocalIndustryCode(String sectorCode) {
+        return StringUtils.startsWith(sectorCode, LOCAL_INDUSTRY_CODE_PREFIX);
     }
 
     private Map<Long, String> resolveSelectedIndustries(List<QuantSecurityEntity> securities,
@@ -197,13 +238,52 @@ public class QuantBacktestUniverseService {
             if (!industryCache.isEmpty() && industryCacheExpireTime != null && now.isBefore(industryCacheExpireTime)) {
                 return industryCache;
             }
-            List<SectorHeatVO> loaded = analysisClient.getAllSectors().stream()
-                    .filter(item -> "行业".equals(item.getSectorType()))
-                    .collect(Collectors.toList());
+            List<SectorHeatVO> loaded;
+            try {
+                loaded = analysisClient.getAllSectors().stream()
+                        .filter(item -> "行业".equals(item.getSectorType()))
+                        .filter(item -> StringUtils.isNotBlank(item.getSectorCode()) && StringUtils.isNotBlank(item.getSectorName()))
+                        .collect(Collectors.toList());
+            } catch (RuntimeException ex) {
+                log.warn("Backtest industry options fallback to local industries because sector service failed: {}", ex.getMessage());
+                loaded = Collections.emptyList();
+            }
+            if (loaded.isEmpty()) {
+                loaded = localIndustryOptions();
+            }
             industryCache = Collections.unmodifiableList(new ArrayList<>(loaded));
             industryCacheExpireTime = now.plusMinutes(INDUSTRY_CACHE_MINUTES);
             return industryCache;
         }
+    }
+
+    private List<SectorHeatVO> localIndustryOptions() {
+        List<String> names = new ArrayList<>();
+        try {
+            names.addAll(securityDao.selectLocalStockIndustries());
+        } catch (RuntimeException ex) {
+            log.warn("Load local industries from t_quant_security failed: {}", ex.getMessage());
+        }
+        if (names.isEmpty()) {
+            names.addAll(financialMetricDao.selectLatestIndustries().stream()
+                    .map(SecurityIndustryDTO::getIndustryName)
+                    .filter(StringUtils::isNotBlank)
+                    .distinct()
+                    .collect(Collectors.toList()));
+        }
+        return names.stream()
+                .filter(StringUtils::isNotBlank)
+                .map(String::trim)
+                .distinct()
+                .sorted()
+                .map(name -> {
+                    SectorHeatVO vo = new SectorHeatVO();
+                    vo.setSectorCode(LOCAL_INDUSTRY_CODE_PREFIX + name);
+                    vo.setSectorName(name);
+                    vo.setSectorType("行业");
+                    return vo;
+                })
+                .collect(Collectors.toList());
     }
 
     private static final class SectorMemberCache {
@@ -223,15 +303,18 @@ public class QuantBacktestUniverseService {
         private final Set<String> symbols;
         private final Map<String, Set<String>> industrySymbols;
         private final List<String> industryNames;
+        private final boolean localOnly;
 
-        private IndustryMembers(Set<String> symbols, Map<String, Set<String>> industrySymbols, List<String> industryNames) {
+        private IndustryMembers(Set<String> symbols, Map<String, Set<String>> industrySymbols, List<String> industryNames, boolean localOnly) {
             this.symbols = symbols;
             this.industrySymbols = industrySymbols;
             this.industryNames = industryNames;
+            this.localOnly = localOnly;
         }
 
         private Set<String> getSymbols() { return symbols; }
         private Map<String, Set<String>> getIndustrySymbols() { return industrySymbols; }
         private List<String> getIndustryNames() { return industryNames; }
+        private boolean isLocalOnly() { return localOnly; }
     }
 }

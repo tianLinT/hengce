@@ -116,7 +116,7 @@
     <section class="ops-band">
       <div class="section-head">
         <h2>应用健康总览</h2>
-        <span>后端 / MySQL / Redis / AKShare / 最近同步</span>
+        <span>服务 / 服务器资源 / JVM / 最近同步</span>
       </div>
       <div class="ops-summary" :class="'ops-' + String(opsHealth.overallStatus || 'UNKNOWN').toLowerCase()">
         <div>
@@ -124,10 +124,20 @@
           <strong>{{ opsStatusName(opsHealth.overallStatus) }}</strong>
           <small>检查时间 {{ formatTime(opsHealth.checkedTime) }}</small>
         </div>
+        <div :class="{ 'resource-missing': !systemCpuAvailable }">
+          <span>服务器 CPU</span>
+          <strong>{{ systemCpuText }}</strong>
+          <small>{{ systemCpuSubText }}</small>
+        </div>
+        <div :class="{ 'resource-missing': !systemMemoryAvailable }">
+          <span>服务器内存</span>
+          <strong>{{ systemMemoryText }}</strong>
+          <small>{{ systemMemorySubText }}</small>
+        </div>
         <div>
           <span>JVM 内存</span>
           <strong>{{ formatPct(runtimeHealth.usedMemoryPct) }}</strong>
-          <small>已用 {{ runtimeHealth.usedMemoryMb || 0 }}MB / 最大 {{ runtimeHealth.maxMemoryMb || 0 }}MB · CPU {{ runtimeHealth.availableProcessors || '--' }} 核</small>
+          <small>已用 {{ runtimeHealth.usedMemoryMb || 0 }}MB / 最大 {{ runtimeHealth.maxMemoryMb || 0 }}MB</small>
         </div>
         <div>
           <span>最近同步</span>
@@ -204,7 +214,7 @@
           <small>最长耗时 {{ formatDuration(syncDashboard.maxDurationMillis) }} · 最近开始 {{ formatTime(syncDashboard.latestStartTime) }}</small>
         </div>
       </div>
-      <a-table size="small" row-key="rowKey" class="sync-dashboard-table" :columns="syncTaskColumns" :data-source="recentSyncTasks" :pagination="false" :scroll="{ x: 1120 }">
+      <a-table size="small" row-key="rowKey" class="sync-dashboard-table" :columns="syncTaskColumns" :data-source="recentSyncTasks" :pagination="syncTaskPagination" :scroll="{ x: 1120 }">
         <template #bodyCell="{ column, record }">
           <template v-if="column.dataIndex === 'sourceTable'">{{ syncSourceName(record.sourceTable) }}</template>
           <template v-else-if="column.dataIndex === 'status'"><a-tag :color="syncStatusColor(record.status)">{{ syncStatusName(record.status) }}</a-tag></template>
@@ -216,7 +226,7 @@
         <template #emptyText><a-empty description="暂无同步任务记录" /></template>
       </a-table>
       <a-alert v-if="failedSyncTasks.length" class="sync-failed-tip" type="warning" show-icon message="存在失败或部分成功的同步任务，请优先查看当前/失败标的与任务说明。" />
-      <a-table v-if="failedSyncTasks.length" size="small" row-key="rowKey" class="sync-dashboard-table" :columns="failedSyncTaskColumns" :data-source="failedSyncTasks" :pagination="false" :scroll="{ x: 980 }">
+      <a-table v-if="failedSyncTasks.length" size="small" row-key="rowKey" class="sync-dashboard-table" :columns="failedSyncTaskColumns" :data-source="failedSyncTasks" :pagination="failedSyncTaskPagination" :scroll="{ x: 980 }">
         <template #bodyCell="{ column, record }">
           <template v-if="column.dataIndex === 'sourceTable'">{{ syncSourceName(record.sourceTable) }}</template>
           <template v-else-if="column.dataIndex === 'status'"><a-tag :color="syncStatusColor(record.status)">{{ syncStatusName(record.status) }}</a-tag></template>
@@ -351,6 +361,19 @@
   const syncDashboard = computed(() => overview.syncDashboard || {});
   const recentSyncTasks = computed(() => (syncDashboard.value.recentTasks || []).map((item, index) => ({ ...item, rowKey: `${item.sourceTable || 'SYNC'}-${item.id || index}` })));
   const failedSyncTasks = computed(() => (syncDashboard.value.failedTasks || []).map((item, index) => ({ ...item, rowKey: `${item.sourceTable || 'FAIL'}-${item.id || index}` })));
+  const systemMemoryAvailable = computed(() => Number(runtimeHealth.value.systemTotalMemoryMb || 0) > 0);
+  const systemCpuAvailable = computed(() => systemMemoryAvailable.value && runtimeHealth.value.systemCpuLoadPct != null && Number.isFinite(Number(runtimeHealth.value.systemCpuLoadPct)));
+  const systemMetricSourceText = computed(() => metricSourceName(runtimeHealth.value.systemMetricSource));
+  const systemCpuText = computed(() => (systemCpuAvailable.value ? formatPct(runtimeHealth.value.systemCpuLoadPct) : '未采集'));
+  const systemCpuSubText = computed(() => (systemCpuAvailable.value
+    ? `后端进程 ${formatNullablePct(runtimeHealth.value.processCpuLoadPct)} · ${runtimeHealth.value.availableProcessors || '--'} 核 · ${systemMetricSourceText.value}`
+    : `宿主机指标未返回 · JVM ${runtimeHealth.value.availableProcessors || '--'} 核`));
+  const systemMemoryText = computed(() => (systemMemoryAvailable.value ? formatPct(runtimeHealth.value.systemUsedMemoryPct) : '未采集'));
+  const systemMemorySubText = computed(() => (systemMemoryAvailable.value
+    ? `已用 ${runtimeHealth.value.systemUsedMemoryMb || 0}MB / 总计 ${runtimeHealth.value.systemTotalMemoryMb || 0}MB · ${systemMetricSourceText.value}`
+    : '当前运行环境未返回宿主机物理内存'));
+  const syncTaskPagination = { pageSize: 10, showSizeChanger: true, pageSizeOptions: ['10', '20', '50'], showTotal: (total) => `共 ${total} 条` };
+  const failedSyncTaskPagination = { pageSize: 6, showSizeChanger: true, pageSizeOptions: ['6', '10', '20'], showTotal: (total) => `共 ${total} 条` };
   const sourceTrendRows = computed(() => (overview.dataSources || []).map((item) => item.recentTrend).filter(Boolean));
   const dataHealthTypes = computed(() => overview.dataHealth?.typeHealth || []);
   const dataHealthTrendRows = computed(() => (overview.dataHealth?.trend7Days || []).map((item, index) => ({ ...item, rowKey: `${item.snapshotDate || index}-${item.securityType || 'ALL'}` })));
@@ -489,6 +512,10 @@
   }
   function formatTime(value) { return value ? String(value).replace('T', ' ') : '--'; }
   function formatPct(value) { return `${Number(value || 0).toFixed(2)}%`; }
+  function formatNullablePct(value) { return value == null ? '--' : formatPct(value); }
+  function metricSourceName(value) {
+    return ({ LINUX_PROC: '来源 Linux /proc', JVM_OS_MXBEAN: '来源 JVM', JVM_FALLBACK: '来源 JVM 兜底' })[value] || '来源自动识别';
+  }
   function signedPct(value) { const number = Number(value || 0); return `${number > 0 ? '+' : ''}${number.toFixed(2)}%`; }
   function formatMoney(value) { return `¥${Number(value || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`; }
   function typeName(value) { return ({ DATA: '数据', TASK: '任务', ACCOUNT: '账户', STRATEGY: '策略' })[value] || value || '--'; }
@@ -570,10 +597,12 @@
   .data-health-type-card.health-warn { border-top-color: #faad14; background: #fffbe6; }
   .data-health-type-card.health-bad { border-top-color: #cf1322; background: #fff2f0; }
   .data-health-trend-table { margin-top: 8px; }  .ops-band { margin-bottom: 14px; padding: 14px 16px 16px; border: 1px solid #e4e7eb; background: #fff; }
-  .ops-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .ops-summary { display: grid; grid-template-columns: 1.05fr repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
   .ops-summary > div { min-height: 92px; padding: 14px 16px; border: 1px solid #edf0f5; background: #f8fafc; display: flex; flex-direction: column; gap: 4px; }
   .ops-summary span, .ops-summary small { color: #707780; }
   .ops-summary strong { font-size: 22px; line-height: 1.25; }
+  .ops-summary .resource-missing { border-color: #e5e7eb; background: #f6f8fa; }
+  .ops-summary .resource-missing strong { color: #8a929b; }
   .ops-up > div:first-child { border-color: #b7ebc6; background: #f6ffed; }
   .ops-degraded > div:first-child { border-color: #ffe58f; background: #fffbe6; }
   .ops-down > div:first-child { border-color: #ffccc7; background: #fff2f0; }
@@ -605,7 +634,7 @@
   .drawer-footer { position: absolute; right: 0; bottom: 0; width: 100%; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid #e9e9e9; background: #fff; }
   .modal-alert-title { padding: 10px 12px; border-left: 3px solid #d46b08; background: #fff7e6; overflow-wrap: anywhere; }
   @media (max-width: 1500px) { .duty-console { grid-template-columns: 1fr; } .duty-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-  @media (max-width: 1300px) { .health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .data-health-types { grid-template-columns: repeat(3, minmax(0, 1fr)); } .ops-service-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sync-dashboard-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 1300px) { .health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .data-health-types { grid-template-columns: repeat(3, minmax(0, 1fr)); } .ops-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ops-service-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sync-dashboard-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 1100px) { .health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .data-health-types { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ops-summary { grid-template-columns: 1fr; } }
   @media (max-width: 720px) {
     .duty-card-grid { grid-template-columns: 1fr; }

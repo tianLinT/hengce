@@ -365,6 +365,8 @@ function handleOpenChange(opened) {
     startTimer();
     window.addEventListener('resize', resizeChart);
   } else {
+    largeChart.value = false;
+    setLargeChartBody(false);
     stopTimer();
     window.removeEventListener('resize', resizeChart);
   }
@@ -410,6 +412,10 @@ function renderChart() {
   };
   const start = period.value === '60' || lineMode ? 0 : rows.length > 80 ? Math.max(0, (rows.length - 80) / rows.length * 100) : 0;
   const isLarge = largeChart.value;
+  const chartTextColor = '#666';
+  const chartLegendColor = '#333';
+  const chartSplitColor = '#edf0f2';
+  const chartSliderBorder = '#e2e5e8';
   const priceGrid = isLarge
     ? { left: 44, right: 10, top: 28, height: '62%' }
     : { left: 48, right: 12, top: 34, height: '56%' };
@@ -417,6 +423,7 @@ function renderChart() {
     ? { left: 44, right: 10, top: '78%', height: '12%' }
     : { left: 48, right: 12, top: '73%', height: '12%' };
   chart.setOption({
+    backgroundColor: '#fff',
     animation: false,
     tooltip: {
       trigger: 'axis',
@@ -425,7 +432,7 @@ function renderChart() {
       formatter: (params) => formatTooltip(params, rows),
     },
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
-    legend: { data: lineMode ? ['价格', '均价', '成交量'] : [priceName, '成交量'], top: 0, itemWidth: isLarge ? 12 : 14, textStyle: { fontSize: isLarge ? 9 : 10 } },
+    legend: { data: lineMode ? ['价格', '均价', '成交量'] : [priceName, '成交量'], top: 0, itemWidth: isLarge ? 12 : 14, textStyle: { fontSize: isLarge ? 9 : 10, color: chartLegendColor } },
     grid: [priceGrid, volumeGrid],
     xAxis: [
       {
@@ -436,18 +443,18 @@ function renderChart() {
           fontSize: 10,
           hideOverlap: true,
           interval: labelInterval,
-          color: (value) => value === '11:30/13:00' ? '#d48806' : '#666',
+          color: (value) => value === '11:30/13:00' ? '#d48806' : chartTextColor,
         },
       },
       { type: 'category', gridIndex: 1, data: labels, boundaryGap: true, axisLabel: { show: false }, axisTick: { show: false } },
     ],
     yAxis: [
-      { scale: true, axisLabel: { fontSize: 9, formatter: formatAxisPrice }, splitLine: { lineStyle: { color: '#edf0f2' } } },
-      { scale: true, gridIndex: 1, splitNumber: 2, axisLabel: { fontSize: 9, formatter: formatCompact }, splitLine: { show: false } },
+      { scale: true, axisLabel: { fontSize: 9, formatter: formatAxisPrice, color: chartTextColor }, splitLine: { lineStyle: { color: chartSplitColor } } },
+      { scale: true, gridIndex: 1, splitNumber: 2, axisLabel: { fontSize: 9, formatter: formatCompact, color: chartTextColor }, splitLine: { show: false } },
     ],
     dataZoom: [
       { type: 'inside', xAxisIndex: [0, 1], start, end: 100 },
-      { type: 'slider', xAxisIndex: [0, 1], start, end: 100, bottom: 2, height: isLarge ? 14 : 18, borderColor: '#e2e5e8', showDetail: !isLarge },
+      { type: 'slider', xAxisIndex: [0, 1], start, end: 100, bottom: 2, height: isLarge ? 14 : 18, borderColor: chartSliderBorder, showDetail: !isLarge },
     ],
     series: [
       priceSeries,
@@ -556,6 +563,10 @@ function renderHistoryChart() {
   const limit = { day: 90, week: 80, month: 60, '5d': 5 }[historyPeriod.value] || 90;
   const start = Math.max(0, (rows.length - Math.min(limit, rows.length)) / rows.length * 100);
   const isLarge = largeChart.value;
+  const chartTextColor = '#666';
+  const chartLegendColor = '#333';
+  const chartSplitColor = '#edf0f2';
+  const chartSliderBorder = '#e2e5e8';
   const priceGrid = isLarge
     ? { left: 44, right: 10, top: 30, height: '60%' }
     : { left: 48, right: 12, top: 42, height: '54%' };
@@ -563,21 +574,22 @@ function renderHistoryChart() {
     ? { left: 44, right: 10, top: '77%', height: '12%' }
     : { left: 48, right: 12, top: '72%', height: '12%' };
   historyChart.setOption({
+    backgroundColor: '#fff',
     animation: false,
     tooltip: { trigger: 'axis', confine: true, axisPointer: { type: 'cross' }, formatter: (params) => formatHistoryTooltip(params, rows) },
-    legend: { data: [priceName, ...averages.map((item) => item.name), '成交量'], top: 0, itemWidth: 12, textStyle: { fontSize: isLarge ? 8 : 9 } },
+    legend: { data: [priceName, ...averages.map((item) => item.name), '成交量'], top: 0, itemWidth: 12, textStyle: { fontSize: isLarge ? 8 : 9, color: chartLegendColor } },
     grid: [priceGrid, volumeGrid],
     xAxis: [
-      { type: 'category', data: dates, boundaryGap: true, axisLabel: { fontSize: 9, hideOverlap: true } },
+      { type: 'category', data: dates, boundaryGap: true, axisLabel: { fontSize: 9, hideOverlap: true, color: chartTextColor } },
       { type: 'category', gridIndex: 1, data: dates, boundaryGap: true, axisLabel: { show: false }, axisTick: { show: false } },
     ],
     yAxis: [
-      { scale: true, axisLabel: { fontSize: 9, formatter: formatAxisPrice }, splitLine: { lineStyle: { color: '#edf0f2' } } },
-      { scale: true, gridIndex: 1, splitNumber: 2, axisLabel: { fontSize: 9, formatter: formatCompact }, splitLine: { show: false } },
+      { scale: true, axisLabel: { fontSize: 9, formatter: formatAxisPrice, color: chartTextColor }, splitLine: { lineStyle: { color: chartSplitColor } } },
+      { scale: true, gridIndex: 1, splitNumber: 2, axisLabel: { fontSize: 9, formatter: formatCompact, color: chartTextColor }, splitLine: { show: false } },
     ],
     dataZoom: historyPeriod.value === '5d'
       ? [{ type: 'inside', xAxisIndex: [0, 1], start: 0, end: 100 }]
-      : [{ type: 'inside', xAxisIndex: [0, 1], start, end: 100 }, { type: 'slider', xAxisIndex: [0, 1], start, end: 100, bottom: 2, height: isLarge ? 14 : 18, showDetail: !isLarge }],
+      : [{ type: 'inside', xAxisIndex: [0, 1], start, end: 100 }, { type: 'slider', xAxisIndex: [0, 1], start, end: 100, bottom: 2, height: isLarge ? 14 : 18, showDetail: !isLarge, borderColor: chartSliderBorder }],
     series: [priceSeries, ...averages.map((item) => ({ name: item.name, type: 'line', data: rows.map((row) => row[item.key]), showSymbol: false, connectNulls: false, lineStyle: { width: 1.1, color: item.color }, itemStyle: { color: item.color } })),
       { name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: rows.map((item) => item.volume), itemStyle: { color: ({ dataIndex }) => Number(rows[dataIndex]?.closePrice) >= Number(rows[dataIndex]?.openPrice) ? '#e59b9f' : '#78b7a4' } }],
   }, true);
@@ -767,16 +779,30 @@ function stopTimer() {
   timer = undefined;
 }
 function resizeChart() {
+  ensureLargeChartHeight();
   chart?.resize();
   historyChart?.resize();
 }
+
+function ensureLargeChartHeight() {
+  if (!largeChart.value || typeof window === 'undefined') return;
+  const viewportShort = Math.min(window.innerWidth || 0, window.innerHeight || 0);
+  const viewportLong = Math.max(window.innerWidth || 0, window.innerHeight || 0);
+  const rotated = window.matchMedia && window.matchMedia('(orientation: portrait)').matches;
+  const available = Math.max(260, (rotated ? viewportShort : viewportLong) - 128);
+  [chartRef.value, historyChartRef.value].forEach((el) => {
+    if (el) el.style.height = `${available}px`;
+  });
+}
 function toggleLargeChart() {
-  largeChart.value = !largeChart.value;
+  const nextLarge = !largeChart.value;
+  largeChart.value = nextLarge;
+  setLargeChartBody(nextLarge);
   nextTick(() => {
     resizeChart();
     if (viewMode.value === 'minute') renderChart();
     else renderHistoryChart();
-    [80, 180, 320].forEach((delay) => window.setTimeout(() => {
+    [60, 140, 260, 420, 680, 980].forEach((delay) => window.setTimeout(() => {
       resizeChart();
       if (viewMode.value === 'minute') renderChart();
       else renderHistoryChart();
@@ -784,9 +810,16 @@ function toggleLargeChart() {
   });
 }
 
+function setLargeChartBody(enabled) {
+  if (typeof document === 'undefined') return;
+  document.body.classList.toggle('mobile-kline-large-open', enabled);
+  document.documentElement.classList.toggle('mobile-kline-large-open', enabled);
+}
+
 onBeforeUnmount(() => {
   stopTimer();
   window.removeEventListener('resize', resizeChart);
+  setLargeChartBody(false);
   chart?.dispose();
   historyChart?.dispose();
 });
@@ -841,41 +874,53 @@ defineExpose({ open });
 .large-point-strip { display: none; }
 .minute-chart { width: 100%; height: min(420px, 52vh); min-height: 330px; }
 .chart-expand-fab { position: absolute; right: 10px; bottom: 12px; z-index: 2; width: 34px; height: 34px; border: 0; border-radius: 18px; background: rgba(255,255,255,.9); color: #7b828a; box-shadow: 0 4px 14px rgba(31, 45, 61, .16); display: grid; place-items: center; }
-:global(.mobile-kline-drawer.is-large-chart.ant-drawer-bottom .ant-drawer-content-wrapper) { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; transform: none !important; }
-:global(.mobile-kline-drawer.is-large-chart .ant-drawer-content) { position: absolute; top: 50%; left: 50%; width: 100vh; height: 100vw; max-width: none; border-radius: 0; transform: translate(-50%, -50%) rotate(90deg); transform-origin: center center; overflow: hidden; background: #0f1722; box-shadow: none; }
-:global(.mobile-kline-drawer.is-large-chart .ant-drawer-header) { flex: none; padding: 6px 10px; border-bottom-color: rgba(255,255,255,.08); background: #0f1722; }
+:global(html.mobile-kline-large-open),
+:global(body.mobile-kline-large-open) { width: 100% !important; height: 100% !important; overflow: hidden !important; overscroll-behavior: none; }
+:global(.mobile-kline-drawer.is-large-chart.ant-drawer) { position: fixed !important; inset: 0 !important; z-index: 2200 !important; width: 100vw !important; height: 100vh !important; width: 100dvw !important; height: 100dvh !important; max-width: none !important; max-height: none !important; overflow: hidden !important; background: #fff !important; }
+:global(.mobile-kline-drawer.is-large-chart .ant-drawer-mask) { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; width: 100dvw !important; height: 100dvh !important; background: #fff !important; }
+:global(.mobile-kline-drawer.is-large-chart.ant-drawer-bottom .ant-drawer-content-wrapper) { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; width: 100dvw !important; height: 100dvh !important; max-width: none !important; max-height: none !important; transform: none !important; background: #fff !important; overflow: hidden; }
+:global(.mobile-kline-drawer.is-large-chart .ant-drawer-content) { position: fixed !important; top: 50% !important; left: 50% !important; right: auto !important; bottom: auto !important; width: 100vh !important; height: 100vw !important; width: 100dvh !important; height: 100dvw !important; min-width: 100vh !important; min-height: 100vw !important; max-width: none !important; max-height: none !important; border-radius: 0 !important; transform: translate(-50%, -50%) rotate(90deg) !important; transform-origin: center center !important; overflow: hidden; background: #fff !important; box-shadow: none; }
+:global(.mobile-kline-drawer.is-large-chart .ant-drawer-wrapper-body) { width: 100% !important; height: 100% !important; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: #fff; overflow: hidden; }
+:global(.mobile-kline-drawer.is-large-chart .ant-drawer-header) { flex: none; min-height: 40px; padding: 5px 10px; border-bottom-color: #edf0f2; background: #fff; }
 :global(.mobile-kline-drawer.is-large-chart .ant-drawer-title),
-:global(.mobile-kline-drawer.is-large-chart .drawer-title strong) { color: #eef3f8; }
-:global(.mobile-kline-drawer.is-large-chart .drawer-title span) { color: #8d99a8; }
-:global(.mobile-kline-drawer.is-large-chart .ant-drawer-body) { min-height: 0; padding: 8px 10px 10px; overflow: hidden; display: flex; flex-direction: column; background: #0f1722; }
+:global(.mobile-kline-drawer.is-large-chart .drawer-title strong) { color: #26323d; }
+:global(.mobile-kline-drawer.is-large-chart .drawer-title span) { color: #737c85; }
+:global(.mobile-kline-drawer.is-large-chart .ant-drawer-close) { width: 34px; height: 34px; margin-inline-end: 6px; color: #8a929b; }
+:global(.mobile-kline-drawer.is-large-chart .large-chart-button) { color: #8a929b; }
+:global(.mobile-kline-drawer.is-large-chart .ant-drawer-body) { flex: 1 1 auto; width: 100%; height: 100%; min-width: 0; min-height: 0; padding: 7px 10px 9px; overflow: hidden; display: flex; flex-direction: column; background: #fff; }
+:global(.mobile-kline-drawer.is-large-chart .ant-spin-nested-loading),
+:global(.mobile-kline-drawer.is-large-chart .ant-spin-container) { flex: 1 1 auto; width: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+:global(.mobile-kline-drawer.is-large-chart .ant-spin-container::after) { display: none; }
 :global(.mobile-kline-drawer.is-large-chart .detail-health-card),
 :global(.mobile-kline-drawer.is-large-chart .quote-summary),
 :global(.mobile-kline-drawer.is-large-chart .selected-point-card),
 :global(.mobile-kline-drawer.is-large-chart .data-note) { display: none; }
-:global(.mobile-kline-drawer.is-large-chart .view-switch) { flex: none; margin-bottom: 6px; background: rgba(255,255,255,.08); }
+:global(.mobile-kline-drawer.is-large-chart .view-switch) { flex: none; margin-bottom: 6px; padding: 2px; border-radius: 14px; background: #f2f4f7; }
 :global(.mobile-kline-drawer.is-large-chart .minute-toolbar),
 :global(.mobile-kline-drawer.is-large-chart .history-toolbar) { flex: none; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-bottom: 5px; }
-:global(.mobile-kline-drawer.is-large-chart .quote-primary) { flex: none; margin-bottom: 4px; padding: 4px 10px; border: 1px solid rgba(255,255,255,.08); border-radius: 10px; background: rgba(255,255,255,.06); }
+:global(.mobile-kline-drawer.is-large-chart .minute-toolbar .ant-segmented),
+:global(.mobile-kline-drawer.is-large-chart .history-toolbar .ant-segmented) { border-radius: 14px; background: #f6f7f9; }
+:global(.mobile-kline-drawer.is-large-chart .quote-primary) { flex: none; margin-bottom: 4px; padding: 4px 10px; border: 1px solid #e5e9ef; border-radius: 12px; background: #f8fafc; }
 :global(.mobile-kline-drawer.is-large-chart .quote-primary > span),
 :global(.mobile-kline-drawer.is-large-chart .quote-primary > small),
 :global(.mobile-kline-drawer.is-large-chart .history-heading span),
-:global(.mobile-kline-drawer.is-large-chart .quote-time) { color: #8d99a8; }
+:global(.mobile-kline-drawer.is-large-chart .quote-time) { color: #737c85; }
 :global(.mobile-kline-drawer.is-large-chart .quote-primary > strong),
-:global(.mobile-kline-drawer.is-large-chart .history-heading strong) { color: #eef3f8; }
-:global(.mobile-kline-drawer.is-large-chart .chart-heading) { flex: none; min-height: 28px; color: #dce5ef; }
-:global(.mobile-kline-drawer.is-large-chart .history-heading) { flex: none; margin: 2px 0 4px; color: #dce5ef; }
+:global(.mobile-kline-drawer.is-large-chart .history-heading strong) { color: #26323d; }
+:global(.mobile-kline-drawer.is-large-chart .chart-heading) { flex: none; min-height: 26px; color: #26323d; }
+:global(.mobile-kline-drawer.is-large-chart .history-heading) { flex: none; margin: 2px 0 4px; color: #26323d; }
 :global(.mobile-kline-drawer.is-large-chart .quote-time) { flex: none; margin: -2px 0 2px; }
-:global(.mobile-kline-drawer.is-large-chart .chart-frame) { flex: 1 1 auto; min-height: 0; margin-top: 2px; border-color: rgba(255,255,255,.08); border-radius: 12px; background: #101923; box-shadow: none; }
-:global(.mobile-kline-drawer.is-large-chart .large-point-strip) { position: absolute; left: 10px; right: 52px; top: 8px; z-index: 3; min-height: 30px; padding: 5px 8px; border: 1px solid rgba(255,255,255,.1); border-radius: 10px; background: rgba(15,23,34,.82); backdrop-filter: blur(8px); display: flex; align-items: center; gap: 8px; overflow-x: auto; scrollbar-width: none; }
-:global(.mobile-kline-drawer.is-large-chart .large-point-strip strong) { flex: 0 0 auto; color: #eef3f8; font-size: 11px; }
+:global(.mobile-kline-drawer.is-large-chart .chart-frame) { flex: 1 1 auto; width: 100%; height: auto; min-width: 0; min-height: 260px; margin-top: 2px; border: 0; border-radius: 0; background: #fff; box-shadow: none; }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip) { position: absolute; left: 10px; right: 52px; top: 8px; z-index: 3; min-height: 30px; padding: 5px 8px; border: 1px solid #e5e9ef; border-radius: 10px; background: rgba(255,255,255,.92); backdrop-filter: blur(8px); display: flex; align-items: center; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip strong) { flex: 0 0 auto; color: #26323d; font-size: 11px; }
 :global(.mobile-kline-drawer.is-large-chart .large-point-strip span) { flex: 0 0 auto; display: inline-flex; align-items: baseline; gap: 3px; }
-:global(.mobile-kline-drawer.is-large-chart .large-point-strip em) { color: #8793a2; font-style: normal; font-size: 9px; }
-:global(.mobile-kline-drawer.is-large-chart .large-point-strip b) { color: #dce5ef; font-size: 11px; }
-:global(.mobile-kline-drawer.is-large-chart .minute-chart) { height: calc(100vw - 122px); min-height: 270px; max-height: none; background: #fff; }
-:global(.mobile-kline-drawer.is-large-chart .chart-expand-fab) { right: 12px; bottom: 8px; }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip em) { color: #858d96; font-style: normal; font-size: 9px; }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip b) { color: #26323d; font-size: 11px; }
+:global(.mobile-kline-drawer.is-large-chart .minute-chart) { width: 100%; height: calc(100dvw - 128px); min-height: 260px; max-height: none; background: #fff; }
+:global(.mobile-kline-drawer.is-large-chart .chart-expand-fab) { right: 12px; bottom: 8px; background: rgba(255,255,255,.92); color: #7b828a; box-shadow: 0 4px 14px rgba(31,45,61,.14); }
 @media (orientation: landscape) {
-  :global(.mobile-kline-drawer.is-large-chart .ant-drawer-content) { top: 0; left: 0; width: 100vw; height: 100vh; transform: none; }
-  :global(.mobile-kline-drawer.is-large-chart .minute-chart) { height: calc(100vh - 118px); min-height: 300px; }
+  :global(.mobile-kline-drawer.is-large-chart .ant-drawer-content) { inset: 0 !important; width: 100vw !important; height: 100vh !important; width: 100dvw !important; height: 100dvh !important; min-width: 0 !important; min-height: 0 !important; transform: none !important; }
+  :global(.mobile-kline-drawer.is-large-chart .minute-chart) { height: calc(100dvh - 118px); min-height: 300px; }
 }
 .data-note { margin: 8px 0 0; color: #8a929b; font-size: 10px; line-height: 1.5; text-align: center; }
 .price-up { color: #cf1322; }
