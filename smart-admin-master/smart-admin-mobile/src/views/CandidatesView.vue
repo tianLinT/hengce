@@ -21,10 +21,11 @@
       </div>
       <div v-if="topIndustryStats.length" class="industry-strip">
         <div class="industry-title"><strong>行业分布</strong><span>看机会是否过度集中</span></div>
-        <div v-for="item in topIndustryStats" :key="item[0]" class="industry-row">
-          <span>{{ item[0] }}</span>
-          <i><b :style="{ width: industryShare(item[1]) + '%' }"></b></i>
-          <strong>{{ item[1] }}只</strong>
+        <div v-for="item in topIndustryStats" :key="industryNameOf(item)" class="industry-row">
+          <span>{{ industryNameOf(item) }}</span>
+          <i><b :style="{ width: industryShare(item) + '%' }"></b></i>
+          <strong>{{ industryCount(item) }}只</strong>
+          <small>入选{{ item.selectedCount || 0 }} · 均分{{ metricNumber(item.averageScore) }}</small>
         </div>
       </div>
       <div v-if="pool.diagnostics?.length" class="diagnostics">
@@ -38,7 +39,7 @@
           <b>{{ index + 1 }}</b>
           <div class="candidate-main">
             <strong>{{ item.securityName }}</strong>
-            <span>{{ item.symbol }} · {{ item.industryName || '行业待补充' }}</span>
+            <span>{{ item.symbol }} · {{ industryRankText(item) }}</span>
           </div>
           <div class="score-card">
             <strong>{{ item.totalScore }}</strong>
@@ -83,12 +84,14 @@ const modeOptions = [{ label: '收盘筛选', value: 'CLOSE' }, { label: '盘中
 const typeOptions = [{ label: 'A股', value: 'STOCK' }, { label: 'ETF', value: 'ETF' }, { label: '全部', value: 'ALL' }];
 const candidates = computed(() => pool.candidates || []);
 const industryStats = computed(() => {
+  if ((pool.industryStats || []).length) return pool.industryStats;
   const map = new Map();
   candidates.value.forEach((item) => {
     const industry = item.industryName || '行业待补充';
     map.set(industry, (map.get(industry) || 0) + 1);
   });
-  return [...map.entries()].sort((a, b) => b[1] - a[1]);
+  return [...map.entries()].sort((a, b) => b[1] - a[1])
+    .map(([industryName, count]) => ({ industryName, qualifiedCount: count, selectedCount: count }));
 });
 const topIndustryStats = computed(() => industryStats.value.slice(0, 4));
 const summary = computed(() => [
@@ -100,9 +103,17 @@ const summary = computed(() => [
   { label: '最高评分', value: String(pool.highestScore ?? '--') },
 ]);
 
-function industryShare(count) {
+function industryNameOf(item) { return item?.industryName || item?.[0] || '行业待补充'; }
+function industryCount(item) { return Number(item?.qualifiedCount ?? item?.count ?? item?.[1] ?? 0); }
+function industryShare(item) {
+  if (item?.concentrationPct != null) return Math.max(8, Math.round(Number(item.concentrationPct || 0)));
   const total = candidates.value.length;
-  return total ? Math.max(8, Math.round(Number(count || 0) / total * 100)) : 0;
+  return total ? Math.max(8, Math.round(industryCount(item) / total * 100)) : 0;
+}
+function metricNumber(value) { return value == null ? '--' : Number(value).toFixed(1); }
+function industryRankText(item) {
+  const industry = item.industryName || '行业待补充';
+  return item.industryRank ? `${industry} · 行业第${item.industryRank}/${item.industryCandidateCount || '--'}` : industry;
 }
 function scoreChange(value) {
   const n = Number(value || 0);
@@ -133,6 +144,7 @@ function analyze(item) {
 .industry-title strong { color: #202631; font-size: 14px; }
 .industry-title span { color: #89919a; font-size: 11px; }
 .industry-row { display: grid; grid-template-columns: 78px minmax(0, 1fr) 38px; align-items: center; gap: 8px; margin-top: 8px; color: #606976; font-size: 12px; }
+.industry-row small { grid-column: 1 / -1; color: #9aa2ad; font-size: 10px; }
 .industry-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .industry-row i { height: 6px; border-radius: 999px; background: #f1f4f7; overflow: hidden; }
 .industry-row b { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #cf1322, #f59e0b); }
@@ -160,3 +172,4 @@ function analyze(item) {
 .candidate-card footer { min-height: 46px; padding: 6px 8px 6px 14px; border-top: 1px solid #edf0f2; display: flex; align-items: center; justify-content: space-between; }
 .candidate-card footer span { color: #737b85; font-size: 11px; }
 </style>
+

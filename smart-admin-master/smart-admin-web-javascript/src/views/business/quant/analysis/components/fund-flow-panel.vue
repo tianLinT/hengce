@@ -1,9 +1,9 @@
-﻿<template>
+<template>
   <section class="fund-flow-section">
     <div class="flow-header">
       <div class="flow-title">
         <SwapOutlined />
-        <div><h2>主力资金流向</h2><span>{{ flow.dataSource || '东方财富公开板块资金流向' }}</span></div>
+        <div><h2>主力资金流向</h2><span>{{ flow.dataSource ? '公开资金流向' : '公开板块资金流向' }}</span></div>
       </div>
       <div class="flow-actions">
         <a-segmented v-model:value="sectorType" :options="typeOptions" @change="loadFlow" />
@@ -127,3 +127,4 @@
     .flow-summary > div:nth-child(2) { border-right: 0; }
   }
 </style>
+

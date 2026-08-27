@@ -26,6 +26,8 @@ export const quantDecisionApi = {
   batchBacktest: (param) => postRequest('/quant/decision/backtest/batch', param),
   listBacktestIndustries: () => getRequest('/quant/decision/backtest/industry/options'),
   getFactorConfig: () => getRequest('/quant/factor-config'),
+  getFactorRecommendations: () => getRequest('/quant/factor-config/recommendations'),
+  getFactorRecommendationRuns: (limit = 8) => getRequest('/quant/factor-config/recommendation-runs', { limit }),
   saveFactorConfig: (param) => postRequest('/quant/factor-config', param),
   listStrategyVersions: () => getRequest('/quant/factor-config/version/list'),
   saveStrategyVersion: (param) => postRequest('/quant/factor-config/version/save', param),
@@ -48,3 +50,6 @@ export const quantDecisionApi = {
   reversePaperLedger: (ledgerId) => getRequest(`/quant/decision/paper/ledger/reverse/${ledgerId}`),
   exportPaperTrading: () => getDownload('/quant/decision/paper/export'),
 };
+
+
+

@@ -79,11 +79,18 @@
               :options="adjustOptions"
               @change="handleAdjustTypeChange"
             />
-            <span class="source-badge"><i></i>AKShare</span>
+            <span class="source-badge"><i></i>公开行情</span>
             <span v-if="cacheBadgeText" class="cache-badge">{{ cacheBadgeText }}</span>
           </div>
           <div class="toolbar-group chart-group">
             <span class="toolbar-label">图形</span>
+            <a-select
+              v-model:value="indicatorPreset"
+              size="small"
+              class="indicator-preset-select"
+              :options="indicatorPresetOptions"
+              @change="handleIndicatorPresetChange"
+            />
             <div class="chart-type-switch">
               <a-tooltip title="折线图">
                 <a-button size="small" type="text" :class="{ active: activeChartType === 'line' }" @click="selectChartType('line')">
@@ -193,7 +200,7 @@
       <div v-show="viewMode === 'minute'" class="chart-stage">
         <a-spin :spinning="intradayLoading && !minuteRows.length">
           <div v-show="minuteRows.length" ref="minuteChartRef" class="kline-chart"></div>
-          <a-empty v-if="!intradayLoading && !minuteRows.length" class="chart-empty" description="暂无当天分钟行情，请检查AKShare服务" />
+          <a-empty v-if="!intradayLoading && !minuteRows.length" class="chart-empty" description="暂无当天分钟行情，请稍后刷新或检查行情服务" />
         </a-spin>
       </div>
     </section>
@@ -258,6 +265,18 @@
     { key: 'vma10', name: 'VMA10', color: '#d8dde6' },
     { key: 'vma20', name: 'VMA20', color: '#27a9ff' },
   ];
+  const indicatorPresetOptions = [
+    { label: '精简指标', value: 'core' },
+    { label: '短线指标', value: 'short' },
+    { label: '全部均线', value: 'all' },
+    { label: '只看价格', value: 'price' },
+  ];
+  const indicatorPresetMap = {
+    core: { ma: ['ma5', 'ma20', 'ma60'], vma: ['vma5', 'vma10'] },
+    short: { ma: ['ma5', 'ma10', 'ma20'], vma: ['vma5'] },
+    all: { ma: maDefinitions.map((item) => item.key), vma: volumeMaDefinitions.map((item) => item.key) },
+    price: { ma: [], vma: [] },
+  };
   const terminalColors = {
     background: '#16181d', panel: '#1b1e24', grid: '#2b3038', axis: '#848d99', text: '#d8dde6', up: '#ff3b3b', down: '#00d16f', muted: '#77808c',
   };
@@ -270,6 +289,7 @@
   const historyChartType = ref('candlestick');
   const minutePeriod = ref('1');
   const minuteChartType = ref('candlestick');
+  const indicatorPreset = ref('core');
   const dataList = ref([]);
   const realtimeQuote = ref();
   const minuteBars = ref([]);
@@ -358,7 +378,15 @@
     if (rows.length < 2 || !Number(rows[rows.length - 2].closePrice)) return undefined;
     return displayChangeAmount.value / Number(rows[rows.length - 2].closePrice) * 100;
   });
-  const indicatorItems = computed(() => maDefinitions
+  const visibleMaDefinitions = computed(() => {
+    const keys = indicatorPresetMap[indicatorPreset.value]?.ma || indicatorPresetMap.core.ma;
+    return maDefinitions.filter((item) => keys.includes(item.key));
+  });
+  const visibleVolumeMaDefinitions = computed(() => {
+    const keys = indicatorPresetMap[indicatorPreset.value]?.vma || indicatorPresetMap.core.vma;
+    return volumeMaDefinitions.filter((item) => keys.includes(item.key));
+  });
+  const indicatorItems = computed(() => visibleMaDefinitions.value
     .map((item) => ({ ...item, value: activeRow.value?.[item.key] }))
     .filter((item) => Number.isFinite(Number(item.value))));
   const quoteMetricItems = computed(() => {
@@ -627,6 +655,11 @@ const marketStatusMeta = computed(() => {
     }
   }
 
+  async function handleIndicatorPresetChange() {
+    await nextTick();
+    if (viewMode.value === 'history') renderHistoryChart();
+    else renderMinuteChart();
+  }
 
   function openPatternBacktest() {
     if (!patternSupported.value) return;
@@ -900,7 +933,7 @@ const marketStatusMeta = computed(() => {
     if (!lineMode) priceSeries.markPoint = createHighLowMarks(rows);
     historyChart.setOption({
       ...baseChartOption(),
-      legend: createLegend([priceName, ...maDefinitions.map((item) => item.name), '成交量', ...volumeMaDefinitions.map((item) => item.name)]),
+      legend: createLegend([priceName, ...visibleMaDefinitions.value.map((item) => item.name), '成交量', ...visibleVolumeMaDefinitions.value.map((item) => item.name)]),
       grid: createGrids(62, 68),
       xAxis: createCategoryAxes(axisDates, (value) => formatHistoryAxis(value)),
       yAxis: createHistoryAxes(),
@@ -908,12 +941,12 @@ const marketStatusMeta = computed(() => {
       tooltip: createTooltip((params) => formatHistoryTooltip(params, rows)),
       series: [
         priceSeries,
-        ...createMaSeries(rows, maDefinitions),
+        ...createMaSeries(rows, visibleMaDefinitions.value),
         createVolumeSeries(rows, 1),
-        ...createVolumeMaSeries(rows, 1, 1),
+        ...createVolumeMaSeries(rows, visibleVolumeMaDefinitions.value, 1, 1),
         ...patternSeries,
       ],
-    }, true);
+    }, true, true);
     historyChart.resize();
     attachDrawingChart(historyChart, axisDates, 'history', historyPeriod.value);
   }
@@ -979,17 +1012,17 @@ const marketStatusMeta = computed(() => {
     if (!lineMode) priceSeries.markPoint = createHighLowMarks(rows);
     const mainSeries = lineMode
       ? [priceSeries, createAveragePriceSeries(rows)]
-      : [priceSeries, ...createMaSeries(rows, maDefinitions)];
+      : [priceSeries, ...createMaSeries(rows, visibleMaDefinitions.value)];
     minuteChart.setOption({
       ...baseChartOption(),
-      legend: createLegend([...mainSeries.map((item) => item.name), '成交量', ...volumeMaDefinitions.map((item) => item.name)]),
+      legend: createLegend([...mainSeries.map((item) => item.name), '成交量', ...visibleVolumeMaDefinitions.value.map((item) => item.name)]),
       grid: createGrids(64, 72),
       xAxis: createCategoryAxes(labels, (value, index) => createMinuteLabelInterval(labels)(index, value) ? value : ''),
       yAxis: createMinuteAxes(bounds),
       dataZoom: createDataZoom(start),
       tooltip: createTooltip((params) => formatMinuteTooltip(params, rows)),
-      series: [...mainSeries, createVolumeSeries(rows, 2), ...createVolumeMaSeries(rows, 1, 2)],
-    }, true);
+      series: [...mainSeries, createVolumeSeries(rows, 2), ...createVolumeMaSeries(rows, visibleVolumeMaDefinitions.value, 1, 2)],
+    }, true, true);
     if (selectedMinuteIndex.value >= rows.length) selectedMinuteIndex.value = rows.length - 1;
     bindMinuteChartSelection();
     minuteChart.resize();
@@ -1115,8 +1148,8 @@ const marketStatusMeta = computed(() => {
     };
   }
 
-  function createVolumeMaSeries(rows, xAxisIndex, yAxisIndex) {
-    return volumeMaDefinitions.map((item) => ({ name: item.name, type: 'line', xAxisIndex, yAxisIndex, data: rows.map((row) => row[item.key]), showSymbol: false, connectNulls: false, lineStyle: { width: 1, color: item.color }, itemStyle: { color: item.color }, emphasis: { disabled: true } }));
+  function createVolumeMaSeries(rows, definitions, xAxisIndex, yAxisIndex) {
+    return definitions.map((item) => ({ name: item.name, type: 'line', xAxisIndex, yAxisIndex, data: rows.map((row) => row[item.key]), showSymbol: false, connectNulls: false, lineStyle: { width: 1, color: item.color }, itemStyle: { color: item.color }, emphasis: { disabled: true } }));
   }
 
   function createLastPriceMark(rows) {
@@ -1283,7 +1316,7 @@ const marketStatusMeta = computed(() => {
       ['开盘', formatChartPrice(row.openPrice)], ['收盘', formatChartPrice(row.closePrice)], ['最高', formatChartPrice(row.highPrice)], ['最低', formatChartPrice(row.lowPrice)],
       ['涨跌', formatSigned(change), tooltipPriceColor(change)], ['涨幅', formatPercent(changePct), tooltipPriceColor(change)], ['振幅', formatPercent(amplitude)],
       ['成交量', formatVolume(row.volume)], ['成交额', formatAmount(row.amount)], ['换手率', formatPercentPoint(row.turnoverRate)],
-      ...maDefinitions.map((item) => [item.name, formatChartPrice(row[item.key]), item.color]),
+      ...visibleMaDefinitions.value.map((item) => [item.name, formatChartPrice(row[item.key]), item.color]),
     ]);
   }
 
@@ -1404,6 +1437,10 @@ const marketStatusMeta = computed(() => {
   .data-group { padding-left: 7px; }
   .refresh-group { padding: 3px; }
   .adjust-select { width: 104px; }
+  .indicator-preset-select { width: 96px; }
+  .indicator-preset-select :deep(.ant-select-selector) { height: 25px !important; border-color: #3a4049 !important; color: #d5dbe3 !important; background: #20262e !important; border-radius: 8px !important; }
+  .indicator-preset-select :deep(.ant-select-selection-item) { line-height: 23px !important; }
+  .indicator-preset-select :deep(.ant-select-arrow) { color: #89929d; }
   .adjust-select :deep(.ant-select-selector) { height: 25px !important; border-color: #3a4049 !important; color: #d5dbe3 !important; background: #20262e !important; border-radius: 8px !important; }
   .adjust-select :deep(.ant-select-selection-item) { line-height: 23px !important; }
   .adjust-select :deep(.ant-select-arrow) { color: #89929d; }

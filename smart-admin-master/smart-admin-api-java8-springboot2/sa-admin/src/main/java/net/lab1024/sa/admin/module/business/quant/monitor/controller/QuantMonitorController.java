@@ -10,6 +10,7 @@ import net.lab1024.sa.admin.module.business.quant.monitor.domain.form.MonitorRep
 import net.lab1024.sa.admin.module.business.quant.monitor.domain.form.StrategyStateChangeForm;
 import net.lab1024.sa.admin.module.business.quant.monitor.domain.vo.QuantMonitorOverviewVO;
 import net.lab1024.sa.admin.module.business.quant.monitor.service.QuantMonitorService;
+import net.lab1024.sa.admin.module.business.quant.monitor.service.QuantDataHealthSnapshotService;
 import net.lab1024.sa.admin.module.business.quant.monitor.service.QuantResourceAlertNotifyService;
 import net.lab1024.sa.base.common.annoation.NoNeedLogin;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
@@ -29,6 +30,7 @@ public class QuantMonitorController {
 
     @Resource private QuantMonitorService monitorService;
     @Resource private QuantResourceAlertNotifyService resourceAlertNotifyService;
+    @Resource private QuantDataHealthSnapshotService dataHealthSnapshotService;
 
     @GetMapping("/overview")
     @Operation(summary = "评估统一买入门禁并查询运行监控全景")
@@ -37,6 +39,13 @@ public class QuantMonitorController {
         return monitorService.overview();
     }
 
+
+    @PostMapping("/data-health/check")
+    @Operation(summary = "执行数据健康巡检并保存今日快照", description = "按股票、ETF、可转债、指数统计数据质量，保存今日快照供最近7天趋势展示。")
+    @SaCheckPermission("quant:monitor:update")
+    public ResponseDTO<String> checkDataHealth() {
+        return ResponseDTO.okMsg(dataHealthSnapshotService.snapshotToday());
+    }
     @PostMapping("/policy/save")
     @Operation(summary = "保存监控阈值并记录审计")
     @SaCheckPermission("quant:monitor:update")
@@ -72,3 +81,4 @@ public class QuantMonitorController {
         return resourceAlertNotifyService.notifyAdmin(form);
     }
 }
+

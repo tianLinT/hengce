@@ -9,15 +9,15 @@ const API_ERROR_TOAST_STATE = new Map();
 const TICKFLOW_RATE_LIMIT_REG = /TickFlow.*(免费额度|调用上限|每分钟|限流)/i;
 const DATA_SOURCE_ERROR_REG = /^【数据源：([^】]+)】(.+)$/;
 const DATA_SOURCE_ERROR_TEXT = {
-  限流: '数据源限流，稍后刷新',
-  超时: '数据源超时，稍后重试',
-  空数据: '数据源空数据，可能暂无覆盖',
-  字段变更: '上游字段变化，请检查服务',
+  限流: '行情服务繁忙，稍后刷新',
+  超时: '行情服务响应超时，稍后重试',
+  空数据: '暂无可用行情数据，可能暂未覆盖',
+  字段变更: '行情服务返回变化，请稍后重试',
   无覆盖: '当前标的/周期暂未覆盖',
-  服务不可用: '数据源服务不可用',
-  配置未启用: '数据源配置未启用',
-  熔断中: '数据源熔断中，等待恢复',
-  未知异常: '数据源异常',
+  服务不可用: '行情服务暂时不可用',
+  配置未启用: '服务配置暂不可用',
+  熔断中: '行情服务保护中，等待恢复',
+  未知异常: '行情服务异常',
 };
 const DATA_SOURCE_COOLDOWN = {
   限流: 60_000,
@@ -50,7 +50,7 @@ function fail(message) {
   API_ERROR_TOAST_STATE.set(key, now);
   uni.showToast({
     title: dataSourceError ? (DATA_SOURCE_ERROR_TEXT[dataSourceError.category] || DATA_SOURCE_ERROR_TEXT.未知异常)
-      : (isRateLimit ? 'TickFlow限流，60秒内不再重复提示' : text),
+      : (isRateLimit ? '行情服务繁忙，60秒内不再重复提示' : text),
     icon: 'none',
     duration: isRateLimit || dataSourceError ? 3500 : 2500,
   });
@@ -149,3 +149,4 @@ export function download(url, filename) {
     });
   });
 }
+

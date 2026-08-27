@@ -70,7 +70,8 @@ public class QuantDecisionEngine {
         int fundamentalWeight = weight(config.getFundamentalWeight());
         QuantFinancialMetricEntity financialMetric = null;
         QuantFundamentalFactorScorer.ScoreResult fundamental = null;
-        if (fundamentalWeight > 0 && !"ETF".equalsIgnoreCase(securityType) && financialMetricService != null) {
+        boolean stockSecurity = securityType == null || securityType.trim().isEmpty() || "STOCK".equalsIgnoreCase(securityType);
+        if (fundamentalWeight > 0 && stockSecurity && financialMetricService != null) {
             financialMetric = financialMetricService.findLatestAvailable(quotes.get(index).getSecurityId(), quotes.get(index).getTradeDate());
             fundamental = fundamentalFactorScorer.score(financialMetric);
         }
@@ -115,10 +116,10 @@ public class QuantDecisionEngine {
         int fundamentalScore = 0;
         if (fundamentalWeight > 0) {
             String status = fundamentalAvailable ? fundamental.getStatus()
-                    : "ETF".equalsIgnoreCase(securityType) ? "ETF不适用" : "暂无可用财报";
+                    : stockSecurity ? "暂无可用财报" : "非股票不适用";
             String description = fundamentalAvailable
                     ? financialMetric.getReportDate() + "报告期，" + financialMetric.getDisclosureDate() + "披露；" + fundamental.getDescription()
-                    : "缺少在评分日前已披露且至少包含两项有效指标的财报，不作零分惩罚";
+                    : stockSecurity ? "缺少在评分日前已披露且至少包含两项有效指标的财报，不作零分惩罚" : "ETF、可转债等非股票标的不强行使用财报基本面，基本面权重自动回配技术因子";
             int maxScore = fundamentalAvailable ? fundamentalWeight : 0;
             fundamentalScore = fundamentalAvailable ? weightedScore(fundamental.getRawScore(), 100, fundamentalWeight) : 0;
             metrics.getFactors().add(new FactorScoreVO("FUNDAMENTAL", "基本面", fundamentalScore, maxScore, status,
@@ -336,3 +337,5 @@ public class QuantDecisionEngine {
         private List<FactorScoreVO> factors = new ArrayList<>();
     }
 }
+
+

@@ -13,7 +13,7 @@
       </div>
     </PageSection>
 
-    <a-alert type="info" show-icon :message="`AKShare · ${result.tradeDate || tradeDate}`" :description="cacheDescription" />
+    <a-alert type="info" show-icon :message="`公开市场数据 · ${result.tradeDate || tradeDate}`" :description="cacheDescription" />
     <a-alert v-if="warnings.length" type="warning" show-icon :message="warningTitle" :description="warnings.join('；')" />
     <MarketHeatOverview v-if="view === 'heat' && heatActivity" :section="heatActivity" />
 
@@ -103,7 +103,7 @@ async function loadData(forceRefresh = false) {
     cacheMeta.value = { savedAt: 0, stale: false };
     if (hasRows(data, ['sections'])) writeCache(key, data);
   } catch (error) {
-    errorMessage.value = error?.msg || error?.message || '网络或数据源暂时不可用，请稍后重试。';
+    errorMessage.value = error?.msg || error?.message || '行情服务暂时不可用，请稍后重试。';
   } finally { if (showLoading) loading.value = false; }
 }
 watch(view, () => { resetScope(); loadData(); });
@@ -113,3 +113,4 @@ onMounted(() => { resetScope(); loadData(); });
 <style scoped>
 .filter-stack{padding:12px;display:flex;flex-direction:column;gap:10px}.risk-note{margin:0;padding:2px 4px 12px;color:#8a6262;font-size:10px;line-height:1.6}
 </style>
+

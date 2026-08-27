@@ -31,9 +31,17 @@ import java.util.TreeSet;
 public class QuantPortfolioBacktestEngine {
 
     private static final BigDecimal ONE_HUNDRED = new BigDecimal("100");
-    private final QuantDecisionEngine decisionEngine = new QuantDecisionEngine();
+    private final QuantDecisionEngine decisionEngine;
     private final QuantTradeExecutionEngine executionEngine = new QuantTradeExecutionEngine();
     private final QuantCorporateActionBacktestService corporateActionBacktestService = new QuantCorporateActionBacktestService();
+
+    public QuantPortfolioBacktestEngine() {
+        this(new QuantDecisionEngine());
+    }
+
+    public QuantPortfolioBacktestEngine(QuantDecisionEngine decisionEngine) {
+        this.decisionEngine = decisionEngine == null ? new QuantDecisionEngine() : decisionEngine;
+    }
 
     public PortfolioBacktestResultVO run(List<SecurityData> inputs, QuantFactorConfigEntity config,
                                          PortfolioBacktestForm form, Map<LocalDate, BigDecimal> benchmarkCloses) {
@@ -363,7 +371,7 @@ public class QuantPortfolioBacktestEngine {
         for (SecurityData data : securities) {
             int index = priorIndex(data.quotes, date);
             if (index < 59) continue;
-            QuantDecisionEngine.Metrics metrics = decisionEngine.evaluate(data.quotes, index, config);
+            QuantDecisionEngine.Metrics metrics = decisionEngine.evaluate(data.quotes, index, config, data.security.getSecurityType());
             if (metrics.isSufficient()) result.put(data.security.getSecurityId(), new SignalContext(metrics.getScore(), data.quotes.get(index).getTradeDate(), metrics));
         }
         return result;
@@ -586,3 +594,5 @@ public class QuantPortfolioBacktestEngine {
         private BigDecimal returnPct() { return !available || latest == null ? null : percent(latest.subtract(base), base); }
     }
 }
+
+

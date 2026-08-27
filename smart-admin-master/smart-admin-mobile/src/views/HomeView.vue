@@ -42,6 +42,21 @@
       <StateBlock v-else compact title="当前没有开放告警" description="没有开放告警不代表可以买入，还要结合策略评分和人工判断。" />
     </PageSection>
 
+
+    <PageSection title="微信持仓提醒" :description="notificationSummary">
+      <template #action><a-button type="link" size="small" @click="router.push('/notifications')">设置</a-button></template>
+      <div class="notify-status-card" :class="notificationTone">
+        <div class="notify-status-main">
+          <NotificationOutlined />
+          <div><strong>{{ notificationHeadline }}</strong><span>{{ notificationDetail }}</span></div>
+        </div>
+        <button type="button" @click="router.push('/notifications')">查看提醒<RightOutlined /></button>
+      </div>
+      <div v-if="latestNotification" class="latest-notice-row" role="button" tabindex="0" @click="router.push('/notifications')" @keydown.enter="router.push('/notifications')">
+        <div><strong>{{ auditLabel(latestNotification.title || latestNotification.signalLabel || '持仓提醒') }}</strong><small>{{ formatNoticeTime(latestNotification.sentTime || latestNotification.createTime) }} · {{ auditLabel(latestNotification.signalLabel || latestNotification.signalAction) || '研究提示' }}</small></div>
+        <a-tag :color="latestNotification.status === 'SENT' ? 'green' : latestNotification.status === 'FAILED' ? 'red' : 'orange'">{{ latestNotification.status === 'SENT' ? '已发送' : latestNotification.status === 'FAILED' ? '失败' : '待发送' }}</a-tag>
+      </div>
+    </PageSection>
     <PageSection title="快捷入口" description="研究、验证、执行和监控常用路径">
       <div class="action-grid">
         <button v-for="item in quick" :key="item.path" class="action-link" @click="router.push(item.path)"><span class="action-link-icon"><component :is="item.icon" /></span><span><strong>{{ item.title }}</strong><small>{{ item.note }}</small></span><RightOutlined /></button>
@@ -76,6 +91,9 @@ const loading = ref(false);
 const indexQuotes = ref([]);
 const portfolio = reactive({ setting: {}, positions: [] });
 const monitor = reactive({ riskGate: null, dataHealth: {}, taskHealth: {}, alerts: [] });
+const notification = reactive({});
+const notificationHistory = ref([]);
+const notificationSilences = ref([]);
 const today = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date());
 const greeting = computed(() => { const hour = new Date().getHours(); if (hour < 6) return '夜深了'; if (hour < 12) return '上午好'; if (hour < 14) return '中午好'; if (hour < 18) return '下午好'; return '晚上好'; });
 const positions = computed(() => [...(portfolio.positions || [])].sort((a, b) => Number(b.marketValue || 0) - Number(a.marketValue || 0)));
@@ -83,6 +101,15 @@ const riskAllowed = computed(() => monitor.riskGate?.buyAllowed !== false);
 const riskReason = computed(() => monitor.riskGate?.reasons?.[0]?.message || '当前未发现阻断条件');
 const openAlerts = computed(() => (monitor.alerts || []).filter((item) => item.alertStatus !== 'RESOLVED'));
 const quoteTime = computed(() => indexQuotes.value[0]?.quoteTime ? `更新 ${String(indexQuotes.value[0].quoteTime).replace('T', ' ').slice(5, 16)}` : '等待行情更新');
+const latestNotification = computed(() => notificationHistory.value[0]);
+const notificationTone = computed(() => notification.enabledFlag ? 'on' : notification.verifiedFlag || notification.bindingId ? 'paused' : 'off');
+const notificationHeadline = computed(() => notification.enabledFlag ? '提醒已启用' : notification.verifiedFlag ? '提醒已暂停' : notification.bindingId ? '已绑定待测试' : '尚未绑定提醒');
+const notificationSummary = computed(() => notification.enabledFlag ? '微信消息通道正常' : notification.bindingId ? '已绑定但未启用，建议测试或开启' : '绑定后可接收持仓研究和风险提示');
+const notificationDetail = computed(() => {
+  if (notificationSilences.value.length) return `今日已静默 ${notificationSilences.value.length} 个标的，明天自动恢复`;
+  if (latestNotification.value) return `最近：${auditLabel(latestNotification.value.title || latestNotification.value.signalLabel || '持仓提醒')}`;
+  return notification.enabledFlag ? '暂无最近通知，符合条件时会推送' : '进入设置页完成绑定、测试和启用';
+});
 const metrics = computed(() => [
   { label: '账户总资金', value: money(portfolio.setting?.totalCapital), note: `投入 ${money(portfolio.totalPositionAmount)}`, tone: 'brand' },
   { label: '持仓市值', value: money(portfolio.totalMarketValue), note: `${positions.value.length} 个标的`, tone: 'info' },
@@ -103,10 +130,13 @@ const quick = [
 ];
 async function load() {
   loading.value = true;
-  const [overview, quotes, health] = await Promise.allSettled([quantApi.overview(false), quantApi.indexQuotes(), quantApi.monitor()]);
+  const [overview, quotes, health, noticeStatus, noticeHistory, noticeSilence] = await Promise.allSettled([quantApi.overview(false), quantApi.indexQuotes(), quantApi.monitor(), quantApi.notificationSelf(), quantApi.notificationHistory(3), quantApi.notificationTodaySilences()]);
   if (overview.status === 'fulfilled') Object.assign(portfolio, overview.value.data || {});
   if (quotes.status === 'fulfilled') indexQuotes.value = quotes.value.data || [];
   if (health.status === 'fulfilled') Object.assign(monitor, health.value.data || {});
+  if (noticeStatus.status === 'fulfilled') Object.assign(notification, noticeStatus.value.data || {});
+  if (noticeHistory.status === 'fulfilled') notificationHistory.value = noticeHistory.value.data || [];
+  if (noticeSilence.status === 'fulfilled') notificationSilences.value = noticeSilence.value.data || [];
   loading.value = false;
 }
 function openPositionDecision(item) {
@@ -115,6 +145,8 @@ function openPositionDecision(item) {
 }
 function taskName(value) { return ({ SUCCESS: '正常', RUNNING: '同步中', FAILED: '失败', PARTIAL_SUCCESS: '部分成功' }[value] || '暂无记录'); }
 function severityName(value) { return ({ CRITICAL: '严重', WARNING: '警告', INFO: '提示', HIGH: '高', MEDIUM: '中', LOW: '低' }[value] || '提醒'); }
+function auditLabel(value) { return String(value || '').replace(/买入/g, '关注').replace(/卖出/g, '退出观察').replace(/加仓/g, '增强观察').replace(/减仓/g, '降低风险观察').replace(/止损/g, '风险线').replace(/清仓/g, '退出观察').replace(/交易/g, '研究'); }
+function formatNoticeTime(value) { return value ? String(value).replace('T', ' ').slice(5, 16) : '--'; }
 onMounted(load);
 </script>
 
@@ -127,3 +159,4 @@ onMounted(load);
 .alert-stack { margin-top: 12px; display: grid; gap: 8px; }.alert-item { padding: 12px; border: 1px solid #edf0f2; border-radius: 8px; background: #fff; display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 10px; }.alert-item strong, .alert-item small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.alert-item small { margin-top: 3px; color: #7f8790; font-size: 11px; }.severity { height: 22px; border-radius: 999px; background: #eef1f5; color: #68727e; display: grid; place-items: center; font-size: 11px; }.severity.critical { background: #fff1f0; color: #cf1322; }.severity.warning { background: #fff7e6; color: #d48806; }.severity.info { background: #e6f4ff; color: #1677ff; }.severity.high { background: #fff2e8; color: #d4380d; }.severity.medium { background: #fff7e6; color: #d48806; }.severity.low { background: #e6f4ff; color: #1677ff; }
 .status-detail .detail-item small { margin-top: 4px; color: #9aa0a8; font-size: 11px; line-height: 1.35; }
 </style>
+

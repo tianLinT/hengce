@@ -78,6 +78,7 @@ public class QuantFactorLayerValidationService {
         Map<Long, QuantSecurityEntity> securityMap = sampled.stream().collect(Collectors.toMap(QuantSecurityEntity::getSecurityId, item -> item));
         Map<Long, String> typeMap = sampled.stream().collect(Collectors.toMap(QuantSecurityEntity::getSecurityId, QuantSecurityEntity::getSecurityType));
         Map<Long, List<QuantDailyQuoteEntity>> quoteMap = quotes.stream().collect(Collectors.groupingBy(QuantDailyQuoteEntity::getSecurityId, LinkedHashMap::new, Collectors.toList()));
+        Map<LocalDate, BigDecimal> marketTrendMap = buildMarketTrendMap(quoteMap, 20);
         Map<String, List<Observation>> observationMap = new LinkedHashMap<>();
         observationMap.put("TOTAL", new ArrayList<>());
         for (String factorCode : Arrays.asList("TREND", "MOMENTUM", "VOLUME", "RISK", "STABILITY", "FUNDAMENTAL")) {
@@ -107,7 +108,8 @@ public class QuantFactorLayerValidationService {
                 }
                 Observation totalObservation = new Observation("TOTAL", "综合评分", metrics.getScore(), forwardReturn);
                 observationMap.get("TOTAL").add(totalObservation);
-                collectGroupObservations(groupObservationMap, securityMap.get(entry.getKey()), quote, totalObservation);
+                collectGroupObservations(groupObservationMap, securityMap.get(entry.getKey()), quote, totalObservation,
+                        marketEnvironment(marketTrendMap.get(quote.getTradeDate())));
                 Map<String, Integer> scoreRow = new HashMap<>();
                 scoreRow.put("TOTAL", metrics.getScore());
                 for (FactorScoreVO factor : metrics.getFactors()) {
@@ -150,7 +152,7 @@ public class QuantFactorLayerValidationService {
         result.setParameterSensitivityRisk(result.getParameterSensitivities().stream().anyMatch(item -> Boolean.FALSE.equals(item.getStableFlag())
                 && item.getObservationCount() != null && item.getObservationCount() >= MIN_OBSERVATIONS));
         result.setConclusion(overallConclusion(result));
-        result.setNote("评分使用T日及以前数据，未来收益使用T+" + normalized.getHoldingDays() + "个交易日收盘价；样本不足或高低分组收益差不稳定时仅作为观察，不建议据此单独调参。");
+        result.setNote("评分使用T日及以前数据，未来收益使用T+" + normalized.getHoldingDays() + "个交易日收盘价；股票使用已披露财报基本面，ETF/可转债等非股票标的不强行使用财报因子；样本不足或高低分组收益差不稳定时仅作为观察，不建议据此单独调参。");
         persistRun(normalized, result);
         return ResponseDTO.ok(result);
     }
@@ -208,15 +210,16 @@ public class QuantFactorLayerValidationService {
         return null;
     }
     private void collectGroupObservations(Map<GroupKey, List<Observation>> target, QuantSecurityEntity security,
-                                          QuantDailyQuoteEntity quote, Observation observation) {
+                                          QuantDailyQuoteEntity quote, Observation observation, String marketEnvironment) {
         if (security == null || observation == null) return;
+        String env = trimToDefault(marketEnvironment, "行情环境待判断");
+        addGroupObservation(target, new GroupKey("MARKET_ENV", "市场环境", env, env), observation);
         addGroupObservation(target, new GroupKey("INDUSTRY", "行业", trimToDefault(security.getIndustryName(), "行业待补齐"), trimToDefault(security.getIndustryName(), "行业待补齐")), observation);
         String styleTag = trimToDefault(security.getStyleTag(), "UNKNOWN_STYLE");
         addGroupObservation(target, new GroupKey("STYLE", "风格", styleTag, styleName(styleTag)), observation);
         String liquidityCode = liquidityBucketCode(quote == null ? null : quote.getAmount());
         addGroupObservation(target, new GroupKey("LIQUIDITY_PROXY", "市值/流动性代理", liquidityCode, liquidityBucketName(liquidityCode)), observation);
     }
-
     private void addGroupObservation(Map<GroupKey, List<Observation>> target, GroupKey key, Observation observation) {
         target.computeIfAbsent(key, ignored -> new ArrayList<>()).add(observation);
     }
@@ -245,14 +248,46 @@ public class QuantFactorLayerValidationService {
     }
 
     private int dimensionOrder(String type) {
-        if ("INDUSTRY".equals(type)) return 1;
-        if ("STYLE".equals(type)) return 2;
-        if ("LIQUIDITY_PROXY".equals(type)) return 3;
+        if ("MARKET_ENV".equals(type)) return 1;
+        if ("INDUSTRY".equals(type)) return 2;
+        if ("STYLE".equals(type)) return 3;
+        if ("LIQUIDITY_PROXY".equals(type)) return 4;
         return 9;
+    }
+
+    private Map<LocalDate, BigDecimal> buildMarketTrendMap(Map<Long, List<QuantDailyQuoteEntity>> quoteMap, int lookback) {
+        Map<LocalDate, List<BigDecimal>> dateReturns = new HashMap<>();
+        if (quoteMap == null || quoteMap.isEmpty()) return new HashMap<>();
+        for (List<QuantDailyQuoteEntity> securityQuotes : quoteMap.values()) {
+            if (securityQuotes == null || securityQuotes.size() <= lookback) continue;
+            securityQuotes.sort(Comparator.comparing(QuantDailyQuoteEntity::getTradeDate));
+            for (int i = lookback; i < securityQuotes.size(); i++) {
+                QuantDailyQuoteEntity current = securityQuotes.get(i);
+                QuantDailyQuoteEntity previous = securityQuotes.get(i - lookback);
+                BigDecimal value = forwardReturn(previous.getClosePrice(), current.getClosePrice());
+                if (current.getTradeDate() == null || value == null) continue;
+                dateReturns.computeIfAbsent(current.getTradeDate(), key -> new ArrayList<>()).add(value);
+            }
+        }
+        Map<LocalDate, BigDecimal> result = new HashMap<>();
+        for (Map.Entry<LocalDate, List<BigDecimal>> entry : dateReturns.entrySet()) {
+            if (entry.getValue().size() < 20) continue;
+            BigDecimal sum = BigDecimal.ZERO;
+            for (BigDecimal value : entry.getValue()) sum = sum.add(value);
+            result.put(entry.getKey(), sum.divide(BigDecimal.valueOf(entry.getValue().size()), 6, RoundingMode.HALF_UP));
+        }
+        return result;
+    }
+
+    private String marketEnvironment(BigDecimal averageReturn20) {
+        if (averageReturn20 == null) return "行情环境待判断";
+        if (averageReturn20.compareTo(new BigDecimal("0.03")) >= 0) return "上涨环境";
+        if (averageReturn20.compareTo(new BigDecimal("-0.03")) <= 0) return "下跌环境";
+        return "震荡环境";
     }
     private FactorLayerValidationForm normalize(FactorLayerValidationForm form) {
         FactorLayerValidationForm normalized = form == null ? new FactorLayerValidationForm() : form;
-        if (normalized.getSecurityType() == null || normalized.getSecurityType().trim().isEmpty()) normalized.setSecurityType("STOCK");
+        normalized.setSecurityType(normalizeSecurityType(normalized.getSecurityType()));
         if (normalized.getAdjustType() == null || normalized.getAdjustType().trim().isEmpty()) normalized.setAdjustType("forward");
         if (normalized.getLayerCount() == null) normalized.setLayerCount(5);
         if (normalized.getHoldingDays() == null) normalized.setHoldingDays(5);
@@ -273,6 +308,14 @@ public class QuantFactorLayerValidationService {
         return normalized;
     }
 
+    private String normalizeSecurityType(String securityType) {
+        if (securityType == null || securityType.trim().isEmpty()) return "STOCK";
+        String normalized = securityType.trim().toUpperCase();
+        if ("STOCK".equals(normalized) || "ETF".equals(normalized) || "CONVERTIBLE_BOND".equals(normalized) || "ALL".equals(normalized)) {
+            return normalized;
+        }
+        return "STOCK";
+    }
     private List<QuantSecurityEntity> sample(List<QuantSecurityEntity> universe, int limit) {
         if (universe.size() <= limit) return universe;
         List<QuantSecurityEntity> sampled = new ArrayList<>(limit);
@@ -683,3 +726,6 @@ public class QuantFactorLayerValidationService {
         }
     }
 }
+
+
+

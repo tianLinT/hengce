@@ -104,6 +104,22 @@ D:\guupiao\smart-admin\smart-admin-master
 sql/quant_kline_query_index_upgrade.sql
 ```
 
+
+## 4.1 已有基准包后的补发包
+
+当用户明确说明某个包已经发过线上，例如：
+
+```text
+hengce-release-20260826-1656.tar.gz 已经发过了
+```
+
+AI 必须以该包为基准，只整理之后的新改动。规则：
+
+1. 不重复打已经发过的 SQL；如果本轮没有新增 SQL，必须明确写“本包不包含 SQL”。
+2. 包名使用 `post基准时间` 或类似可读命名，例如 `hengce-release-post1656-YYYYMMDD-HHMM.tar.gz`。
+3. 总包内至少包含应用更新包、必要的运维脚本包、`README.md` 和 `SERVER_COMMANDS.md`。
+4. `SERVER_COMMANDS.md` 必须先更新脚本，再执行 `backup.sh` 和 `apply-update.sh`，最后执行 `post-deploy-verify.sh`。
+5. 最终回复用户时，必须说明：基准包已发、本包只补发后续改动、是否包含 SQL、服务器执行命令。
 ## 5. 全量包提示词
 
 ```text

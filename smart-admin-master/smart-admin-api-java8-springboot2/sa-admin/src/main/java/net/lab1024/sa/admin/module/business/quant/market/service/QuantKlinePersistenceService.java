@@ -2,11 +2,9 @@ package net.lab1024.sa.admin.module.business.quant.market.service;
 
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
-import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.KlineSyncResultDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
-import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDataQualityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.KlineQueryForm;
 import org.springframework.stereotype.Service;
@@ -16,7 +14,6 @@ import org.springframework.transaction.annotation.Transactional;
 import javax.annotation.Resource;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.LocalDateTime;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,12 +23,8 @@ import java.util.stream.Collectors;
 @Service
 public class QuantKlinePersistenceService {
 
-    private static final String ADJUST_FORWARD = "forward";
-
     @Resource
     private QuantDailyQuoteDao dailyQuoteDao;
-    @Resource
-    private QuantSecurityDao securityDao;
     @Resource
     private QuantDataQualityService dataQualityService;
 
@@ -47,24 +40,13 @@ public class QuantKlinePersistenceService {
                     Math.min(from + QuantKlineSyncConstants.DATABASE_BATCH_SIZE, entities.size())));
         }
 
-        QuantDataQualityEntity quality = null;
-        if (ADJUST_FORWARD.equals(form.getAdjustType())) {
-            quality = dataQualityService.checkSecurityLocal(security.getSecurityId());
-        }
-        if (form.getCount() >= QuantKlineSyncConstants.FULL_HISTORY_COUNT
-                && ADJUST_FORWARD.equals(form.getAdjustType())) {
-            security.setFullKlineSyncedFlag(quality != null && "COMPLETE".equals(quality.getQualityStatus()));
-            security.setFullKlineSyncTime(LocalDateTime.now());
-            security.setFullKlineSyncCount(quality == null ? klines.size() : quality.getActualCount());
-            securityDao.updateById(security);
-        }
+
         LocalDate earliestDate = completedKlines.stream().map(TickFlowKlineDTO::getTradeDate)
                 .filter(item -> item != null).min(LocalDate::compareTo).orElse(null);
         LocalDate latestDate = completedKlines.stream().map(TickFlowKlineDTO::getTradeDate)
                 .filter(item -> item != null).max(LocalDate::compareTo).orElse(null);
         return new KlineSyncResultDTO(klines.size(), completedKlines.size(), earliestDate, latestDate,
-                quality == null ? null : quality.getQualityStatus(),
-                quality == null ? null : quality.getProblemReason());
+                null, null);
     }
 
     private List<QuantDailyQuoteEntity> toEntities(Long securityId, String adjustType,
@@ -111,3 +93,4 @@ public class QuantKlinePersistenceService {
         return volume;
     }
 }
+

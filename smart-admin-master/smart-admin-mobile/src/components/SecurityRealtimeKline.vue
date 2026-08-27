@@ -66,10 +66,17 @@
             </div>
           </div>
         </div>
-        <div v-show="bars.length" class="chart-frame"><div ref="chartRef" class="minute-chart"></div><button class="chart-expand-fab" type="button" @click.stop="toggleLargeChart"><component :is="largeChart ? FullscreenExitOutlined : FullscreenOutlined" /></button></div>
+                <div v-show="bars.length" class="chart-frame">
+          <div v-if="largeChart && selectedMinuteRow" class="large-point-strip">
+            <strong>{{ selectedMinuteTitle }}</strong>
+            <span v-for="item in selectedMinuteMetrics.slice(0, 6)" :key="item.label"><em>{{ item.label }}</em><b :class="item.className">{{ item.value }}</b></span>
+          </div>
+          <div ref="chartRef" class="minute-chart"></div>
+          <button class="chart-expand-fab" type="button" @click.stop="toggleLargeChart"><component :is="largeChart ? FullscreenExitOutlined : FullscreenOutlined" /></button>
+        </div>
         <a-empty v-if="!loading && !bars.length" description="暂无当天分钟K数据" />
       </a-spin>
-      <p class="data-note">数据来自 AKShare 公开行情；盘中K线会变化，仅供量化分析参考。</p>
+      <p class="data-note">行情来自公开市场服务；盘中K线会变化，仅供量化分析参考。</p>
     </template>
 
     <template v-else>
@@ -94,7 +101,14 @@
             </div>
           </div>
         </div>
-        <div v-show="historyRows.length" class="chart-frame"><div ref="historyChartRef" class="minute-chart"></div><button class="chart-expand-fab" type="button" @click.stop="toggleLargeChart"><component :is="largeChart ? FullscreenExitOutlined : FullscreenOutlined" /></button></div>
+                <div v-show="historyRows.length" class="chart-frame">
+          <div v-if="largeChart && selectedHistoryRow" class="large-point-strip">
+            <strong>{{ selectedHistoryTitle }}</strong>
+            <span v-for="item in selectedHistoryMetrics.slice(0, 6)" :key="item.label"><em>{{ item.label }}</em><b :class="item.className">{{ item.value }}</b></span>
+          </div>
+          <div ref="historyChartRef" class="minute-chart"></div>
+          <button class="chart-expand-fab" type="button" @click.stop="toggleLargeChart"><component :is="largeChart ? FullscreenExitOutlined : FullscreenOutlined" /></button>
+        </div>
         <a-empty v-if="!historyLoading && !historyRows.length" description="暂无历史K线，请先同步标的数据" />
       </a-spin>
       <p class="data-note">周K、月K由现有前复权日K聚合；五日为最近五个交易日收盘走势。</p>
@@ -395,6 +409,13 @@ function renderChart() {
     itemStyle: { color: '#d48806' },
   };
   const start = period.value === '60' || lineMode ? 0 : rows.length > 80 ? Math.max(0, (rows.length - 80) / rows.length * 100) : 0;
+  const isLarge = largeChart.value;
+  const priceGrid = isLarge
+    ? { left: 44, right: 10, top: 28, height: '62%' }
+    : { left: 48, right: 12, top: 34, height: '56%' };
+  const volumeGrid = isLarge
+    ? { left: 44, right: 10, top: '78%', height: '12%' }
+    : { left: 48, right: 12, top: '73%', height: '12%' };
   chart.setOption({
     animation: false,
     tooltip: {
@@ -404,11 +425,8 @@ function renderChart() {
       formatter: (params) => formatTooltip(params, rows),
     },
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
-    legend: { data: lineMode ? ['价格', '均价', '成交量'] : [priceName, '成交量'], top: 0, itemWidth: 14, textStyle: { fontSize: 10 } },
-    grid: [
-      { left: 48, right: 12, top: 34, height: '56%' },
-      { left: 48, right: 12, top: '73%', height: '12%' },
-    ],
+    legend: { data: lineMode ? ['价格', '均价', '成交量'] : [priceName, '成交量'], top: 0, itemWidth: isLarge ? 12 : 14, textStyle: { fontSize: isLarge ? 9 : 10 } },
+    grid: [priceGrid, volumeGrid],
     xAxis: [
       {
         type: 'category',
@@ -429,7 +447,7 @@ function renderChart() {
     ],
     dataZoom: [
       { type: 'inside', xAxisIndex: [0, 1], start, end: 100 },
-      { type: 'slider', xAxisIndex: [0, 1], start, end: 100, bottom: 2, height: 18, borderColor: '#e2e5e8' },
+      { type: 'slider', xAxisIndex: [0, 1], start, end: 100, bottom: 2, height: isLarge ? 14 : 18, borderColor: '#e2e5e8', showDetail: !isLarge },
     ],
     series: [
       priceSeries,
@@ -537,11 +555,18 @@ function renderHistoryChart() {
   ];
   const limit = { day: 90, week: 80, month: 60, '5d': 5 }[historyPeriod.value] || 90;
   const start = Math.max(0, (rows.length - Math.min(limit, rows.length)) / rows.length * 100);
+  const isLarge = largeChart.value;
+  const priceGrid = isLarge
+    ? { left: 44, right: 10, top: 30, height: '60%' }
+    : { left: 48, right: 12, top: 42, height: '54%' };
+  const volumeGrid = isLarge
+    ? { left: 44, right: 10, top: '77%', height: '12%' }
+    : { left: 48, right: 12, top: '72%', height: '12%' };
   historyChart.setOption({
     animation: false,
     tooltip: { trigger: 'axis', confine: true, axisPointer: { type: 'cross' }, formatter: (params) => formatHistoryTooltip(params, rows) },
-    legend: { data: [priceName, ...averages.map((item) => item.name), '成交量'], top: 0, itemWidth: 12, textStyle: { fontSize: 9 } },
-    grid: [{ left: 48, right: 12, top: 42, height: '54%' }, { left: 48, right: 12, top: '72%', height: '12%' }],
+    legend: { data: [priceName, ...averages.map((item) => item.name), '成交量'], top: 0, itemWidth: 12, textStyle: { fontSize: isLarge ? 8 : 9 } },
+    grid: [priceGrid, volumeGrid],
     xAxis: [
       { type: 'category', data: dates, boundaryGap: true, axisLabel: { fontSize: 9, hideOverlap: true } },
       { type: 'category', gridIndex: 1, data: dates, boundaryGap: true, axisLabel: { show: false }, axisTick: { show: false } },
@@ -552,7 +577,7 @@ function renderHistoryChart() {
     ],
     dataZoom: historyPeriod.value === '5d'
       ? [{ type: 'inside', xAxisIndex: [0, 1], start: 0, end: 100 }]
-      : [{ type: 'inside', xAxisIndex: [0, 1], start, end: 100 }, { type: 'slider', xAxisIndex: [0, 1], start, end: 100, bottom: 2, height: 18 }],
+      : [{ type: 'inside', xAxisIndex: [0, 1], start, end: 100 }, { type: 'slider', xAxisIndex: [0, 1], start, end: 100, bottom: 2, height: isLarge ? 14 : 18, showDetail: !isLarge }],
     series: [priceSeries, ...averages.map((item) => ({ name: item.name, type: 'line', data: rows.map((row) => row[item.key]), showSymbol: false, connectNulls: false, lineStyle: { width: 1.1, color: item.color }, itemStyle: { color: item.color } })),
       { name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: rows.map((item) => item.volume), itemStyle: { color: ({ dataIndex }) => Number(rows[dataIndex]?.closePrice) >= Number(rows[dataIndex]?.openPrice) ? '#e59b9f' : '#78b7a4' } }],
   }, true);
@@ -751,11 +776,11 @@ function toggleLargeChart() {
     resizeChart();
     if (viewMode.value === 'minute') renderChart();
     else renderHistoryChart();
-    window.setTimeout(() => {
+    [80, 180, 320].forEach((delay) => window.setTimeout(() => {
       resizeChart();
       if (viewMode.value === 'minute') renderChart();
       else renderHistoryChart();
-    }, 120);
+    }, delay));
   });
 }
 
@@ -813,25 +838,45 @@ defineExpose({ open });
 .selected-point-grid strong { display: block; margin-top: 2px; color: #28323c; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .chart-frame { position: relative; overflow: hidden; margin-top: 6px; border: 1px solid #e0e6ee; border-radius: 14px; background: #fff; box-shadow: 0 10px 22px rgba(21,35,52,.06); }
+.large-point-strip { display: none; }
 .minute-chart { width: 100%; height: min(420px, 52vh); min-height: 330px; }
 .chart-expand-fab { position: absolute; right: 10px; bottom: 12px; z-index: 2; width: 34px; height: 34px; border: 0; border-radius: 18px; background: rgba(255,255,255,.9); color: #7b828a; box-shadow: 0 4px 14px rgba(31, 45, 61, .16); display: grid; place-items: center; }
-:global(.mobile-kline-drawer.is-large-chart.ant-drawer-bottom .ant-drawer-content-wrapper) { height: 100vh !important; }
-:global(.mobile-kline-drawer.is-large-chart .ant-drawer-content) { position: fixed; top: 50%; left: 50%; width: 100vh; height: 100vw; border-radius: 0; transform: translate(-50%, -50%) rotate(90deg); transform-origin: center center; overflow: hidden; }
-:global(.mobile-kline-drawer.is-large-chart .ant-drawer-header) { padding: 8px 12px; }
-:global(.mobile-kline-drawer.is-large-chart .ant-drawer-body) { padding: 8px 12px 10px; overflow: hidden; display: flex; flex-direction: column; }
+:global(.mobile-kline-drawer.is-large-chart.ant-drawer-bottom .ant-drawer-content-wrapper) { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; transform: none !important; }
+:global(.mobile-kline-drawer.is-large-chart .ant-drawer-content) { position: absolute; top: 50%; left: 50%; width: 100vh; height: 100vw; max-width: none; border-radius: 0; transform: translate(-50%, -50%) rotate(90deg); transform-origin: center center; overflow: hidden; background: #0f1722; box-shadow: none; }
+:global(.mobile-kline-drawer.is-large-chart .ant-drawer-header) { flex: none; padding: 6px 10px; border-bottom-color: rgba(255,255,255,.08); background: #0f1722; }
+:global(.mobile-kline-drawer.is-large-chart .ant-drawer-title),
+:global(.mobile-kline-drawer.is-large-chart .drawer-title strong) { color: #eef3f8; }
+:global(.mobile-kline-drawer.is-large-chart .drawer-title span) { color: #8d99a8; }
+:global(.mobile-kline-drawer.is-large-chart .ant-drawer-body) { min-height: 0; padding: 8px 10px 10px; overflow: hidden; display: flex; flex-direction: column; background: #0f1722; }
 :global(.mobile-kline-drawer.is-large-chart .detail-health-card),
 :global(.mobile-kline-drawer.is-large-chart .quote-summary),
 :global(.mobile-kline-drawer.is-large-chart .selected-point-card),
 :global(.mobile-kline-drawer.is-large-chart .data-note) { display: none; }
-:global(.mobile-kline-drawer.is-large-chart .view-switch) { margin-bottom: 8px; }
+:global(.mobile-kline-drawer.is-large-chart .view-switch) { flex: none; margin-bottom: 6px; background: rgba(255,255,255,.08); }
 :global(.mobile-kline-drawer.is-large-chart .minute-toolbar),
-:global(.mobile-kline-drawer.is-large-chart .history-toolbar) { grid-template-columns: minmax(0, 1fr) auto; margin-bottom: 6px; }
-:global(.mobile-kline-drawer.is-large-chart .quote-primary) { margin-bottom: 4px; padding: 5px 10px; border: 0; border-radius: 10px; background: #f7f9fb; }
-:global(.mobile-kline-drawer.is-large-chart .chart-heading) { min-height: 32px; }
-:global(.mobile-kline-drawer.is-large-chart .history-heading) { margin: 3px 0; }
-:global(.mobile-kline-drawer.is-large-chart .quote-time) { margin: -2px 0 2px; }
-:global(.mobile-kline-drawer.is-large-chart .minute-chart) { height: calc(100vw - 174px); min-height: 230px; }
+:global(.mobile-kline-drawer.is-large-chart .history-toolbar) { flex: none; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-bottom: 5px; }
+:global(.mobile-kline-drawer.is-large-chart .quote-primary) { flex: none; margin-bottom: 4px; padding: 4px 10px; border: 1px solid rgba(255,255,255,.08); border-radius: 10px; background: rgba(255,255,255,.06); }
+:global(.mobile-kline-drawer.is-large-chart .quote-primary > span),
+:global(.mobile-kline-drawer.is-large-chart .quote-primary > small),
+:global(.mobile-kline-drawer.is-large-chart .history-heading span),
+:global(.mobile-kline-drawer.is-large-chart .quote-time) { color: #8d99a8; }
+:global(.mobile-kline-drawer.is-large-chart .quote-primary > strong),
+:global(.mobile-kline-drawer.is-large-chart .history-heading strong) { color: #eef3f8; }
+:global(.mobile-kline-drawer.is-large-chart .chart-heading) { flex: none; min-height: 28px; color: #dce5ef; }
+:global(.mobile-kline-drawer.is-large-chart .history-heading) { flex: none; margin: 2px 0 4px; color: #dce5ef; }
+:global(.mobile-kline-drawer.is-large-chart .quote-time) { flex: none; margin: -2px 0 2px; }
+:global(.mobile-kline-drawer.is-large-chart .chart-frame) { flex: 1 1 auto; min-height: 0; margin-top: 2px; border-color: rgba(255,255,255,.08); border-radius: 12px; background: #101923; box-shadow: none; }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip) { position: absolute; left: 10px; right: 52px; top: 8px; z-index: 3; min-height: 30px; padding: 5px 8px; border: 1px solid rgba(255,255,255,.1); border-radius: 10px; background: rgba(15,23,34,.82); backdrop-filter: blur(8px); display: flex; align-items: center; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip strong) { flex: 0 0 auto; color: #eef3f8; font-size: 11px; }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip span) { flex: 0 0 auto; display: inline-flex; align-items: baseline; gap: 3px; }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip em) { color: #8793a2; font-style: normal; font-size: 9px; }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip b) { color: #dce5ef; font-size: 11px; }
+:global(.mobile-kline-drawer.is-large-chart .minute-chart) { height: calc(100vw - 122px); min-height: 270px; max-height: none; background: #fff; }
 :global(.mobile-kline-drawer.is-large-chart .chart-expand-fab) { right: 12px; bottom: 8px; }
+@media (orientation: landscape) {
+  :global(.mobile-kline-drawer.is-large-chart .ant-drawer-content) { top: 0; left: 0; width: 100vw; height: 100vh; transform: none; }
+  :global(.mobile-kline-drawer.is-large-chart .minute-chart) { height: calc(100vh - 118px); min-height: 300px; }
+}
 .data-note { margin: 8px 0 0; color: #8a929b; font-size: 10px; line-height: 1.5; text-align: center; }
 .price-up { color: #cf1322; }
 .price-down { color: #07885a; }
@@ -847,6 +892,3 @@ defineExpose({ open });
   .quote-primary > small { margin-left: 0; }
 }
 </style>
-
-
-

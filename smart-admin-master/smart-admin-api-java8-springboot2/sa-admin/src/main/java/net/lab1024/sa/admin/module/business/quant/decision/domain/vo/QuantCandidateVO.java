@@ -17,6 +17,10 @@ public class QuantCandidateVO {
     private String securityType;
     private String market;
     private String industryName;
+    /** 行业内评分排名，从1开始；行业缺失时按“行业待补充”归组。 */
+    private Integer industryRank;
+    /** 同行业达到候选条件的标的数量。 */
+    private Integer industryCandidateCount;
     private LocalDate quoteDate;
     private LocalDateTime quoteTime;
     private BigDecimal closePrice;
@@ -52,4 +56,5 @@ public class QuantCandidateVO {
     private List<String> reasons = new ArrayList<>();
     private List<String> risks = new ArrayList<>();
 }
+
 

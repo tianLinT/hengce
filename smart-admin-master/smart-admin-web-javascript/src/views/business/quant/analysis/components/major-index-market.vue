@@ -3,7 +3,7 @@
     <div class="section-header index-header">
       <div><LineChartOutlined /><h2>主要指数</h2></div>
       <div class="index-actions">
-        <span>AKShare聚合公开行情 · {{ latestQuoteTime || '--' }}</span>
+        <span>公开市场行情 · {{ latestQuoteTime || '--' }}</span>
         <a-button type="text" size="small" :loading="quotesLoading" title="刷新指数行情" @click="loadQuotes(true)">
           <template #icon><ReloadOutlined /></template>
         </a-button>
@@ -237,3 +237,4 @@
     .index-chart { height: 360px; }
   }
 </style>
+

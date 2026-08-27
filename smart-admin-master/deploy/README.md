@@ -294,6 +294,30 @@ bash scripts/post-deploy-verify.sh --public-url https://hengce.cloud
 rm -f /home/ubuntu/hengce-update-mobile.tar.gz
 ```
 
+
+### 3.6 post1656 补发包
+
+当某个 release 已经发过线上，只补发后续改动时，使用 `post1656` 这类补发包。以 `hengce-release-post1656-20260826-1734.tar.gz` 为例，上传到 `/opt/hengce-quant/deploy/` 后执行：
+
+```bash
+cd /opt/hengce-quant/deploy
+
+tar -xzf hengce-release-post1656-20260826-1734.tar.gz
+cp hengce-release-post1656-20260826-1734/hengce-update-all-post1656-20260826-1734.tar.gz .
+cp hengce-release-post1656-20260826-1734/hengce-ops-scripts-post1656-20260826-1734.tar.gz .
+
+mkdir -p /tmp/hengce-ops-scripts-post1656-20260826-1734
+tar -xzf hengce-ops-scripts-post1656-20260826-1734.tar.gz -C /tmp/hengce-ops-scripts-post1656-20260826-1734
+cp -a /tmp/hengce-ops-scripts-post1656-20260826-1734/hengce-ops-scripts-post1656-20260826-1734/deploy/scripts/. scripts/
+chmod +x scripts/*.sh
+bash -n scripts/ops-dashboard.sh scripts/health-check.sh scripts/post-deploy-verify.sh scripts/apply-update.sh
+
+bash scripts/backup.sh
+bash scripts/apply-update.sh /opt/hengce-quant/deploy/hengce-update-all-post1656-20260826-1734.tar.gz
+bash scripts/post-deploy-verify.sh --public-url https://hengce.cloud
+```
+
+该类补发包如果 README 写明“不包含 SQL”，不要重复执行之前已经上线过的增量 SQL。
 ### 3.5 只更新 AKShare
 
 AKShare 不需要本地构建，更新包直接包含 Python 源码和依赖文件：
@@ -453,10 +477,12 @@ docker compose logs --since=24h backend | grep -Ei 'job|schedule|sync|error|exce
 # 健康、内存和磁盘检查
 bash scripts/health-check.sh
 bash scripts/ops-alert-check.sh
+bash scripts/akshare-watchdog.sh
 bash scripts/post-deploy-verify.sh --public-url https://hengce.cloud
 
-# 数据库备份，默认保留14天
-bash scripts/backup.sh
+# 数据库备份，推荐增强脚本：保留每日/周备份，失败时可推送管理员
+bash scripts/daily-db-backup.sh
+cat backups/LATEST_DB_BACKUP
 
 # 停止和启动
 docker compose stop
@@ -472,7 +498,8 @@ crontab -e
 加入：
 
 ```cron
-0 3 * * * cd /opt/hengce-quant/deploy && bash scripts/backup.sh >> logs/backup-cron.log 2>&1
+0 3 * * * cd /opt/hengce-quant/deploy && bash scripts/daily-db-backup.sh >> logs/db-backup-cron.log 2>&1
+*/5 * * * * cd /opt/hengce-quant/deploy && bash scripts/akshare-watchdog.sh >> logs/akshare-watchdog.log 2>&1
 ```
 
 ## 7. 常见故障

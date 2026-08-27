@@ -8,7 +8,7 @@
     <a-tabs v-model:active-key="view" class="research-tabs" @change="loadData()">
       <a-tab-pane v-for="item in views" :key="item.value" :tab="item.short" />
     </a-tabs>
-    <a-alert type="info" show-icon :message="`AKShare · ${activeLabel}${result.persisted ? ' · 已入库' : ''}`" :description="researchDescription" />
+    <a-alert type="info" show-icon :message="`公开资料 · ${activeLabel}${result.persisted ? ' · 已入库' : ''}`" :description="researchDescription" />
     <a-alert v-for="warning in result.warnings || []" :key="warning" type="warning" show-icon :message="warning" />
 
     <a-spin :spinning="loading">
@@ -49,3 +49,4 @@ onMounted(async()=>{try{await loadWatchlist();}finally{await loadData();}});
 <style scoped>
 .research-tabs{padding:0 8px;background:#fff;border:1px solid #e0e4e8}.risk-note{margin:0;padding:2px 4px 12px;color:#8a6262;font-size:10px}
 </style>
+

@@ -84,7 +84,7 @@ public class QuantDataQualityService {
     }
 
     QuantDataQualityEntity checkSecurityLocal(Long securityId) {
-        ensureLocalCalendarIfEmpty();
+        refreshLocalCalendarFromQuotes();
         return evaluateSecurity(securityId);
     }
 
@@ -159,7 +159,7 @@ public class QuantDataQualityService {
     }
 
     public java.time.LocalDate latestCompletedTradingDate() {
-        ensureLocalCalendarIfEmpty();
+        refreshLocalCalendarFromQuotes();
         List<java.time.LocalDate> completed = completedTradingDates(tradeCalendarDao.selectTradingDates());
         return completed.isEmpty() ? null : completed.get(completed.size() - 1);
     }
@@ -175,6 +175,14 @@ public class QuantDataQualityService {
         if (allowRemote) {
             refreshBenchmarkCalendar();
         }
+        refreshLocalCalendarFromQuotes();
+    }
+
+    /**
+     * 使用本地已落库日K补齐交易日历。单标日K在收盘后同步到当天时，质量巡检必须先看到当天日期，
+     * 否则会继续按旧日历判断“只能到上一交易日”。
+     */
+    private void refreshLocalCalendarFromQuotes() {
         java.time.LocalDate latestQuoteDate = tradeCalendarDao.selectLatestLocalQuoteDate();
         if (latestQuoteDate == null) return;
         java.time.LocalDate latestCalendarDate = tradeCalendarDao.selectLatestTradingDate();
@@ -184,13 +192,6 @@ public class QuantDataQualityService {
         }
         if (latestQuoteDate.isAfter(latestCalendarDate)) {
             tradeCalendarDao.importFromLocalQuotesAfter(latestCalendarDate);
-        }
-    }
-
-    /** 批量同步期间只在交易日历为空时执行一次本地补建，避免每只标的扫描整张日K表。 */
-    private void ensureLocalCalendarIfEmpty() {
-        if (tradeCalendarDao.selectLatestTradingDate() == null) {
-            tradeCalendarDao.importFromLocalQuotes();
         }
     }
 
@@ -213,3 +214,6 @@ public class QuantDataQualityService {
         }
     }
 }
+
+
+

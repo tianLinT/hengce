@@ -2,13 +2,23 @@ package net.lab1024.sa.admin.module.business.quant.decision.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
-import net.lab1024.sa.admin.module.business.quant.decision.domain.form.QuantFactorConfigForm;
-import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorConfigService;
-import net.lab1024.sa.admin.module.business.quant.decision.service.QuantStrategyVersionService;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantStrategyVersionEntity;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.form.QuantFactorConfigForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.StrategyVersionSaveForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactorRecommendationResultVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactorRecommendationRunVO;
+import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorConfigService;
+import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorRecommendationService;
+import net.lab1024.sa.admin.module.business.quant.decision.service.QuantStrategyVersionService;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
 import javax.annotation.Resource;
 import javax.validation.Valid;
 import java.util.List;
@@ -18,6 +28,7 @@ import java.util.List;
 public class QuantFactorConfigController {
     @Resource private QuantFactorConfigService quantFactorConfigService;
     @Resource private QuantStrategyVersionService quantStrategyVersionService;
+    @Resource private QuantFactorRecommendationService quantFactorRecommendationService;
 
     @GetMapping
     @SaCheckPermission("quant:factor:query")
@@ -27,6 +38,16 @@ public class QuantFactorConfigController {
     @SaCheckPermission("quant:factor:update")
     public ResponseDTO<QuantFactorConfigEntity> update(@Valid @RequestBody QuantFactorConfigForm form) {
         return ResponseDTO.userErrorParam("因子参数不允许直接覆盖当前启用配置，请先保存为策略版本，完成滚动验证或人工风险确认后再启用");
+    }
+
+    @GetMapping("/recommendations")
+    @SaCheckPermission("quant:factor:query")
+    public ResponseDTO<QuantFactorRecommendationResultVO> recommendations() { return ResponseDTO.ok(quantFactorRecommendationService.recommend()); }
+
+    @GetMapping("/recommendation-runs")
+    @SaCheckPermission("quant:factor:query")
+    public ResponseDTO<List<QuantFactorRecommendationRunVO>> recommendationRuns(@RequestParam(defaultValue = "8") Integer limit) {
+        return ResponseDTO.ok(quantFactorRecommendationService.listRecent(limit == null ? 8 : limit));
     }
 
     @GetMapping("/version/list")

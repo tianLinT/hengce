@@ -1,7 +1,7 @@
 <template>
   <div class="news-center">
     <section class="news-hero">
-      <div><span>AKShare资讯聚合</span><h1>财经快讯</h1><p>按媒体、日期和主题查看国内外财经快讯，盘中持续刷新。</p></div>
+      <div><span>公开资讯聚合</span><h1>财经快讯</h1><p>按媒体、日期和主题查看国内外财经快讯，盘中持续刷新。</p></div>
       <div><strong>{{ items.length }}</strong><span>当前资讯</span><small>{{ result.fetchedAt ? formatTime(result.fetchedAt) : '等待查询' }}</small></div>
     </section>
 
@@ -20,7 +20,7 @@
       </a-form-item>
     </a-form>
 
-    <a-alert type="info" show-icon class="source-note" :message="result.source || 'AKShare公开资讯'" :description="flashDescription" />
+    <a-alert type="info" show-icon class="source-note" :message="'公开资讯'" :description="flashDescription" />
     <a-alert v-for="warning in result.warnings || []" :key="warning" type="warning" show-icon class="source-note" :message="warning" />
 
     <a-spin :spinning="loading">
@@ -28,7 +28,7 @@
         <article v-for="item in items" :key="item.eventId">
           <div class="news-time"><strong>{{ timePart(item.publishTime) }}</strong><span>{{ datePart(item.publishTime) }}</span></div>
           <div class="news-content">
-            <div><a-tag color="red">{{ item.mediaName || '公开资讯' }}</a-tag><span>{{ sourceName }}</span></div>
+            <div><a-tag color="red">{{ sourceName }}</a-tag><span>{{ sourceName }}</span></div>
             <h2>{{ item.title }}</h2>
             <p>{{ item.summary || '暂无摘要' }}</p>
           </div>
@@ -43,7 +43,7 @@
     <p class="risk-note">新闻热度用于解释市场事件，不是买卖信号；重大消息需打开原文核对发布时间和上下文。</p>
 
     <a-drawer v-model:open="detailVisible" title="资讯详情" width="560">
-      <div v-if="selectedItem" class="news-detail"><span>{{ selectedItem.mediaName }} · {{ formatTime(selectedItem.publishTime) }}</span><h2>{{ selectedItem.title }}</h2><p>{{ selectedItem.summary }}</p></div>
+      <div v-if="selectedItem" class="news-detail"><span>{{ formatTime(selectedItem.publishTime) }}</span><h2>{{ selectedItem.title }}</h2><p>{{ selectedItem.summary }}</p></div>
     </a-drawer>
   </div>
 </template>
@@ -69,9 +69,9 @@ const selectedItem = ref(null);
 let refreshTimer;
 const items = computed(() => result.value.items || []);
 const sourceOptions = [
-  { label: '聚合资讯', value: 'aggregate' }, { label: '东方财富', value: 'eastmoney' },
-  { label: '财联社', value: 'cls' }, { label: '新浪财经', value: 'sina' },
-  { label: '富途', value: 'futu' }, { label: '同花顺', value: 'ths' },
+  { label: '聚合资讯', value: 'aggregate' }, { label: '财经资讯', value: 'eastmoney' },
+  { label: '快讯资讯', value: 'cls' }, { label: '市场资讯', value: 'sina' },
+  { label: '海外资讯', value: 'futu' }, { label: '行情资讯', value: 'ths' },
 ];
 const sourceName = computed(() => sourceOptions.find((item) => item.value === source.value)?.label || '公开资讯');
 const flashDescription = computed(() => (result.value.tradeDate || tradeDate.value) + ' · 相同标题跨媒体自动去重 · ' + items.value.length + '条' + (cacheMeta.value.savedAt ? ' · 先显示缓存 ' + cacheTime(cacheMeta.value.savedAt) + (cacheMeta.value.stale ? '，后台刷新中' : '') : ''));
@@ -133,3 +133,6 @@ onBeforeUnmount(() => window.clearInterval(refreshTimer));
 .risk-note { margin: 14px 2px 0; color: #826064; font-size: 12px; }.news-detail > span { color: #7e8790; }.news-detail h2 { margin: 16px 0; line-height: 1.5; }.news-detail p { white-space: pre-wrap; line-height: 1.8; }
 @media (max-width: 760px) { .news-list article { grid-template-columns: 64px minmax(0,1fr); }.news-list article > .ant-btn { grid-column: 2; justify-self: end; }.news-hero { align-items: flex-start; flex-direction: column; } }
 </style>
+
+
+

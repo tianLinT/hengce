@@ -26,6 +26,96 @@
       </div>
     </section>
 
+    <section class="recommendation-panel">
+      <div class="recommendation-head">
+        <div>
+          <h2>参数推荐</h2>
+          <p>{{ recommendationResult.evidenceSummary || '基于当前配置、最近验证证据和保守调参模板生成；推荐只作为观察版本候选。' }}</p>
+        </div>
+        <a-button size="small" :loading="recommendationLoading" @click="loadRecommendations">刷新推荐</a-button>
+      </div>
+      <div class="recommendation-overview" v-if="recommendationOverview.length">
+        <div v-for="item in recommendationOverview" :key="item.label" :class="['recommendation-overview-item', item.level]">
+          <span>{{ item.label }}</span>
+          <strong>{{ item.value }}</strong>
+          <small>{{ item.tip }}</small>
+        </div>
+      </div>
+      <a-skeleton v-if="recommendationLoading && !recommendations.length" active :paragraph="{ rows: 3 }" />
+      <div v-else class="recommendation-grid">
+        <article v-for="item in recommendations" :key="item.profileCode" class="recommendation-card" :class="'profile-' + String(item.profileCode || '').toLowerCase()">
+          <header>
+            <div>
+              <span>{{ item.profileName }}</span>
+              <strong>{{ recommendationWeights(item.proposedConfig) }}</strong>
+            </div>
+            <a-tag :color="recommendationColor(item.profileCode)">{{ item.riskLevel || '--' }}</a-tag>
+          </header>
+          <p>{{ item.summary }}</p>
+          <div class="recommendation-metrics">
+            <div><span>证据分</span><strong>{{ metricNumber(item.evidenceScore) }}</strong></div>
+            <div><span>平均高低差</span><strong :class="{ positive: Number(item.avgLayerSpreadPct || 0) > 0, negative: Number(item.avgLayerSpreadPct || 0) <= 0 }">{{ signedPct(item.avgLayerSpreadPct) }}</strong></div>
+            <div><span>正向次数</span><strong>{{ item.positiveEvidenceCount || 0 }}/{{ item.evidenceCount || 0 }}</strong></div>
+          </div>
+          <div v-if="recommendationBacktests(item).length" class="recommendation-backtest">
+            <div v-for="bt in recommendationBacktests(item)" :key="bt.scopeCode" class="recommendation-backtest-row">
+              <div class="recommendation-backtest-title">
+                <strong>{{ bt.scopeName }}</strong>
+                <span>{{ bt.startDate || '--' }} 至 {{ bt.endDate || '--' }}</span>
+              </div>
+              <div class="recommendation-backtest-metrics">
+                <span>收益 <b :class="{ positive: Number(bt.totalReturnPct || 0) > 0, negative: Number(bt.totalReturnPct || 0) <= 0 }">{{ signedPct(bt.totalReturnPct) }}</b></span>
+                <span>回撤 <b class="negative">{{ signedPct(bt.maxDrawdownPct) }}</b></span>
+                <span>权益胜率 <b>{{ signedPct(bt.equityWinRatePct) }}</b></span>
+                <span>盈亏比 <b>{{ metricNumber(bt.profitLossRatio) }}</b></span>
+                <span>交易 <b>{{ bt.tradeCount || 0 }}</b></span>
+                <span>样本 <b>{{ bt.securityCount || 0 }}</b></span>
+                <span>样本外/超额 <b :class="{ positive: Number(bt.excessReturnPct || 0) > 0, negative: Number(bt.excessReturnPct || 0) <= 0 }">{{ signedPct(bt.excessReturnPct) }}</b></span>
+              </div>
+            </div>
+          </div>
+          <div class="recommendation-rules">
+            <span>分数线 {{ item.proposedConfig?.buyScore }}/{{ item.proposedConfig?.holdScore }}/{{ item.proposedConfig?.sellScore }}</span>
+            <span>止损 {{ item.proposedConfig?.atrStopMultiplier }}ATR · 止盈 {{ item.proposedConfig?.atrTakeProfitMultiplier }}ATR</span>
+          </div>
+          <div class="recommendation-tags">
+            <a-tag v-for="risk in item.riskTags || []" :key="risk" :color="riskTagColor(risk)">{{ risk }}</a-tag>
+            <a-tag v-if="!(item.riskTags || []).length" color="green">暂无明显风险标签</a-tag>
+          </div>
+          <ul>
+            <li v-for="reason in (item.reasons || []).slice(0, 2)" :key="reason">{{ reason }}</li>
+          </ul>
+          <footer>
+            <a-button size="small" @click="applyRecommendation(item)">载入参数</a-button>
+            <a-button size="small" type="primary" @click="saveRecommendationDraft(item)">保存为观察版本</a-button>
+          </footer>
+        </article>
+      </div>
+      <div class="recommendation-history" v-if="recommendationRuns.length">
+        <div class="recommendation-history-head">
+          <div><strong>最近推荐记录</strong><span>记录每次刷新推荐时的证据强度和风险标签，便于后续对比参数是否更稳。</span></div>
+          <a-tag color="blue">最近 {{ recommendationRuns.length }} 次</a-tag>
+        </div>
+        <div class="recommendation-history-list">
+          <div v-for="run in recommendationRuns" :key="run.runId" class="recommendation-history-item">
+            <div class="recommendation-history-main">
+              <strong>#{{ run.runId }} · {{ run.activeVersionName || '当前启用配置' }}</strong>
+              <span>{{ formatDateTime(run.createTime) }}</span>
+            </div>
+            <div class="recommendation-history-metrics">
+              <span>证据分 <b>{{ metricNumber(run.evidenceScore) }}</b></span>
+              <span>高低差 <b :class="{ positive: Number(run.avgLayerSpreadPct || 0) > 0, negative: Number(run.avgLayerSpreadPct || 0) <= 0 }">{{ signedPct(run.avgLayerSpreadPct) }}</b></span>
+              <span>正向 {{ run.positiveEvidenceCount || 0 }}/{{ run.evidenceCount || 0 }}</span>
+              <span>方案 {{ run.recommendationCount || 0 }} 套</span>
+            </div>
+            <div class="recommendation-history-tags">
+              <a-tag v-for="risk in run.riskTags || []" :key="`${run.runId}-${risk}`" :color="riskTagColor(risk)">{{ risk }}</a-tag>
+              <a-tag v-if="!(run.riskTags || []).length" color="green">暂无明显风险</a-tag>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
     <div class="config-workspace">
       <div class="config-column">
         <div class="section-heading"><h2>因子权重</h2><span>六项合计必须等于 100</span></div>
@@ -99,8 +189,13 @@
             <a-tooltip :title="record.remark || '--'"><div class="version-remark">{{ record.remark || '--' }}</div></a-tooltip>
           </template>
           <template v-else-if="column.dataIndex === 'validationStatus'">
-            <a-tag :color="validationColor(record.validationStatus)">{{ validationLabel(record.validationStatus) }}</a-tag>
-            <a-tooltip :title="record.validationNote || record.activationBlockReason"><div class="version-remark">{{ record.validationNote || record.activationBlockReason || '--' }}</div></a-tooltip>
+            <div class="version-status-tags">
+              <a-tag :color="validationColor(record.validationStatus)">{{ validationLabel(record.validationStatus) }}</a-tag>
+              <a-tag v-for="risk in record.evidenceRiskTags || []" :key="risk" :color="riskTagColor(risk)">{{ risk }}</a-tag>
+            </div>
+            <a-tooltip :title="record.evidenceSummary || record.validationNote || record.activationBlockReason">
+              <div class="version-remark">{{ record.evidenceSummary || record.validationNote || record.activationBlockReason || '--' }}</div>
+            </a-tooltip>
           </template>
           <template v-else-if="column.dataIndex === 'factorEvidence'">
             <div v-if="versionEvidence(record).length" class="version-evidence-list">
@@ -177,7 +272,7 @@
       </div>
       <div v-if="layerResult?.groupStabilities?.length" class="group-stability-block">
         <h3>分组稳定性</h3>
-        <p>按行业、风格和“市值/流动性代理”观察综合评分是否在不同样本里都有效。当前系统暂无历史市值字段，市值区间暂用 T 日成交额代理。</p>
+        <p>按市场环境、行业、风格和“市值/流动性代理”观察综合评分是否在不同样本里都有效。市场环境用同日全样本近20日平均涨跌幅划分，市值区间暂用 T 日成交额代理。</p>
         <div class="group-stability-list">
           <div v-for="item in layerResult.groupStabilities" :key="`${item.dimensionType}-${item.groupCode}`" class="group-stability-item">
             <div class="group-stability-title">
@@ -315,7 +410,7 @@
 
         <section v-if="latestEvidenceResult" class="evidence-section two-column">
           <div>
-            <div class="evidence-section-title"><h3>分组稳定性</h3><span>行业/风格/流动性代理</span></div>
+            <div class="evidence-section-title"><h3>分组稳定性</h3><span>市场环境/行业/风格/流动性代理</span></div>
             <div v-if="latestEvidenceResult.groupStabilities?.length" class="mini-evidence-list">
               <div v-for="item in latestEvidenceResult.groupStabilities.slice(0, 8)" :key="`${item.dimensionType}-${item.groupCode}`">
                 <span>{{ item.dimensionName }} · {{ item.groupName }}</span>
@@ -384,6 +479,9 @@
   const layerHistoryLoading = ref(false);
   const layerResult = ref(null);
   const layerHistory = ref([]);
+  const recommendationLoading = ref(false);
+  const recommendationResult = ref({ recommendations: [] });
+  const recommendationRuns = ref([]);
   const layerDateRange = ref([dayjs().subtract(6, 'month'), dayjs().subtract(7, 'day')]);
   const layerForm = reactive({ securityType: 'STOCK', sampleLimit: 200, holdingDays: 5, layerCount: 5, adjustType: 'forward', sensitivityEnabled: true, sensitivityStep: 2 });
   const versionPage = ref(1);
@@ -415,6 +513,22 @@
   const latestEvidenceResult = computed(() => safeJson(evidenceRuns.value[0]?.resultJson));
   const evidenceSummaryItems = computed(() => buildEvidenceSummary(evidenceRecord.value, evidenceRuns.value));
   const evidenceDecision = computed(() => buildEvidenceDecision(evidenceRecord.value, evidenceRuns.value));
+  const recommendations = computed(() => recommendationResult.value?.recommendations || []);
+  const recommendationOverview = computed(() => {
+    const list = recommendations.value || [];
+    if (!list.length && !recommendationRuns.value.length) return [];
+    const avgEvidence = list.length ? list.reduce((sum, item) => sum + Number(item.evidenceScore || 0), 0) / list.length : null;
+    const riskSet = new Set(list.flatMap((item) => item.riskTags || []));
+    const latestRun = recommendationRuns.value?.[0];
+    const outSampleWeak = list.some((item) => Number(item?.outOfSampleBacktest?.excessReturnPct || 0) <= 0);
+    return [
+      { label: '推荐方案', value: `${list.length || 0} 套`, tip: list.length ? '稳健 / 均衡 / 进攻分层对比' : '暂无可用推荐', level: list.length ? 'ok' : 'warn' },
+      { label: '平均证据分', value: avgEvidence == null ? '--' : metricNumber(avgEvidence), tip: '综合最近验证与本地回测证据', level: Number(avgEvidence || 0) >= 60 ? 'ok' : 'warn' },
+      { label: '风险标签', value: `${riskSet.size} 类`, tip: riskSet.size ? '需重点查看样本、回撤、样本外标签' : '暂未发现明显风险', level: riskSet.size ? 'warn' : 'ok' },
+      { label: '样本外提醒', value: outSampleWeak ? '需复核' : '相对正常', tip: outSampleWeak ? '存在样本外超额收益偏弱的方案' : '当前方案未发现明显样本外弱化', level: outSampleWeak ? 'warn' : 'ok' },
+      { label: '最近运行', value: latestRun ? formatDateTime(latestRun.createTime) : '--', tip: latestRun ? `批次 #${latestRun.runId || '--'}` : '刷新推荐后生成记录', level: latestRun ? 'ok' : 'warn' },
+    ];
+  });
   const filteredVersions = computed(() => {
     const keyword = versionKeyword.value.trim().toLowerCase();
     if (!keyword) return versions.value;
@@ -475,7 +589,39 @@
     message.info('已恢复默认值；需要保存为新版本并启用后才会生效');
   }
 
-  async function load() { Object.assign(form, (await quantDecisionApi.getFactorConfig()).data); await loadVersions(); }
+  async function load() { Object.assign(form, (await quantDecisionApi.getFactorConfig()).data); await Promise.all([loadVersions(), loadRecommendations()]); }
+  async function loadRecommendations() {
+    recommendationLoading.value = true;
+    try {
+      recommendationResult.value = (await quantDecisionApi.getFactorRecommendations()).data || { recommendations: [] };
+      await loadRecommendationRuns();
+    } finally {
+      recommendationLoading.value = false;
+    }
+  }
+  async function loadRecommendationRuns() {
+    try { recommendationRuns.value = (await quantDecisionApi.getFactorRecommendationRuns(8)).data || []; }
+    catch (e) { recommendationRuns.value = []; }
+  }
+  function applyRecommendation(item) {
+    if (!item?.proposedConfig) return;
+    Object.assign(form, item.proposedConfig);
+    message.info(`已载入${item.profileName}参数；尚未保存或启用`);
+  }
+  function saveRecommendationDraft(item) {
+    if (!item?.proposedConfig) return;
+    Object.assign(form, item.proposedConfig);
+    const now = dayjs().format('YYYYMMDD-HHmm');
+    versionForm.versionName = `${item.profileName}-观察-${now}`;
+    versionForm.remark = `参数推荐：${item.profileName}。${item.summary || ''} 证据摘要：${recommendationResult.value?.evidenceSummary || '暂无'}。保存后必须重新执行分层、组合和滚动验证，不自动启用。`;
+    versionVisible.value = true;
+  }
+  function recommendationWeights(config = {}) {
+    return `${config.trendWeight || 0}/${config.momentumWeight || 0}/${config.volumeWeight || 0}/${config.riskWeight || 0}/${config.stabilityWeight || 0}/${config.fundamentalWeight || 0}`;
+  }
+  function recommendationColor(code) { return ({ ROBUST: 'green', BALANCED: 'blue', AGGRESSIVE: 'volcano' })[code] || 'default'; }
+  function recommendationBacktests(item) { return [item?.backtest, item?.outOfSampleBacktest].filter(Boolean); }
+  function metricNumber(value) { return value === undefined || value === null ? '--' : Number(value).toFixed(2); }
   function versionEvidence(record) {
     return versionEvidenceMap.value[String(record.versionId)] || [];
   }
@@ -492,7 +638,7 @@
     if (!value) return null;
     try { return JSON.parse(value); } catch (e) { return null; }
   }
-  function riskTagColor(value) { return ({ 样本不足: 'orange', 高分未跑赢: 'red', 参数敏感: 'volcano', 分组不稳: 'purple' })[value] || 'default'; }
+  function riskTagColor(value) { return ({ 样本不足: 'orange', 高分未跑赢: 'red', 参数敏感: 'volcano', 分组不稳: 'purple', 缺少滚动验证: 'orange', 滚动验证未通过: 'red', 滚动参数敏感: 'volcano', 超额收益不足: 'red', 缺少分层验证: 'orange', 分层样本不足: 'orange', 分层参数敏感: 'volcano', '环境/行业不稳': 'purple', 本地回测样本不足: 'orange', 回测验证失败: 'red', 回测标的样本偏少: 'orange', 回测天数偏少: 'orange', 交易样本偏少: 'orange', 收益依赖少数交易: 'volcano', 回撤偏大: 'red', 样本外回撤偏大: 'red', 盈亏结构偏弱: 'purple', 盈亏比样本偏少: 'volcano', 历史未跑赢基准: 'red', 样本外收益偏弱: 'red', 样本外未跑赢基准: 'red', 样本外交易偏少: 'orange', 更容易集中到热门行业: 'volcano' })[value] || 'default'; }
   async function loadVersions() {
     versions.value = (await quantDecisionApi.listStrategyVersions()).data || [];
     const maxPage = Math.max(1, Math.ceil(filteredVersions.value.length / versionPageSize.value));
@@ -543,7 +689,7 @@
   }
   function buildEvidenceDecision(record, runs) {
     if (!record) return { type: 'info', message: '请选择策略版本', description: '' };
-    if (!runs?.length) return { type: 'warning', message: '证据不足，不建议直接启用', description: '该版本暂无因子分层验证批次。建议先执行分层收益验证，至少覆盖股票/ETF目标范围和多个日期窗口。' };
+    if (!runs?.length) return { type: 'warning', message: '证据不足，不建议直接启用', description: '该版本暂无因子分层验证批次。建议先执行分层收益验证，至少覆盖股票、ETF、可转债等目标范围和多个日期窗口。' };
     const latest = runs[0];
     const risks = runs.flatMap((run) => run.riskTags || []);
     if (Number(latest.totalSpreadPct || 0) <= 0) return { type: 'warning', message: '最近验证不支持直接启用', description: '最近一次高低分组收益差不为正，说明高分样本没有稳定跑赢低分样本，应先调整参数或扩大样本。' };
@@ -579,13 +725,13 @@
       layerLoading.value = false;
     }
   }
-  function groupDimensionColor(value) { return ({ INDUSTRY: 'blue', STYLE: 'purple', LIQUIDITY_PROXY: 'cyan' })[value] || 'default'; }
+  function groupDimensionColor(value) { return ({ MARKET_ENV: 'gold', INDUSTRY: 'blue', STYLE: 'purple', LIQUIDITY_PROXY: 'cyan' })[value] || 'default'; }
   async function loadLayerHistory() {
     layerHistoryLoading.value = true;
     try { layerHistory.value = (await quantDecisionApi.getFactorLayerHistory(60)).data || []; }
     finally { layerHistoryLoading.value = false; }
   }
-  function securityTypeLabel(value) { return ({ STOCK: '股票', ETF: 'ETF', ALL: '全部' })[value] || value || '--'; }
+  function securityTypeLabel(value) { return ({ STOCK: '股票', ETF: 'ETF', CONVERTIBLE_BOND: '可转债', ALL: '全部' })[value] || value || '--'; }
   function signedPct(value) { return value === undefined || value === null ? '--' : `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%`; }
   function formatDateTime(value) { return value ? dayjs(value).format('YYYY-MM-DD HH:mm') : '--'; }
   async function activateVersion(record) {
@@ -635,6 +781,39 @@
   .status-item > div strong { margin-top: 0; }
   .status-item strong.invalid { color: #cf1322; }
   .status-item small { margin-top: 2px; color: #8b9199; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .recommendation-panel { margin: 16px auto 0; padding: 16px; border: 1px solid #e0e5eb; border-radius: 10px; background: #fff; }
+  .recommendation-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+  .recommendation-head h2 { margin: 0; font-size: 17px; }
+  .recommendation-head p { margin: 4px 0 0; color: #707780; line-height: 1.55; }
+  .recommendation-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .recommendation-card { min-width: 0; padding: 14px; border: 1px solid #edf0f3; border-top: 4px solid #8c8c8c; border-radius: 10px; background: #fafbfc; display: flex; flex-direction: column; gap: 10px; }
+  .recommendation-card.profile-robust { border-top-color: #389e0d; }
+  .recommendation-card.profile-balanced { border-top-color: #1677ff; }
+  .recommendation-card.profile-aggressive { border-top-color: #d4380d; }
+  .recommendation-card header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .recommendation-card header > div { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .recommendation-card header span { color: #707780; font-size: 12px; }
+  .recommendation-card header strong { font-size: 18px; letter-spacing: .2px; }
+  .recommendation-card p { min-height: 43px; margin: 0; color: #4f5863; line-height: 1.55; }
+  .recommendation-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .recommendation-metrics > div { padding: 8px; border-radius: 8px; background: #fff; display: flex; flex-direction: column; gap: 3px; }
+  .recommendation-metrics span, .recommendation-rules span { color: #7a8089; font-size: 12px; }
+  .recommendation-metrics strong.positive { color: #168f63; }
+  .recommendation-metrics strong.negative { color: #cf1322; }
+  .recommendation-backtest { display: flex; flex-direction: column; gap: 8px; padding: 9px; border: 1px solid #e8edf3; border-radius: 9px; background: #fff; }
+  .recommendation-backtest-row { display: flex; flex-direction: column; gap: 5px; }
+  .recommendation-backtest-row + .recommendation-backtest-row { padding-top: 8px; border-top: 1px dashed #e5eaf0; }
+  .recommendation-backtest-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .recommendation-backtest-title strong { font-size: 13px; color: #20242a; }
+  .recommendation-backtest-title span { color: #8b9199; font-size: 12px; }
+  .recommendation-backtest-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; color: #69717c; font-size: 12px; }
+  .recommendation-backtest-metrics span:last-child { grid-column: 1 / -1; }
+  .recommendation-backtest-metrics b.positive { color: #168f63; }
+  .recommendation-backtest-metrics b.negative { color: #cf1322; }
+  .recommendation-rules { display: flex; flex-direction: column; gap: 3px; }
+  .recommendation-tags { min-height: 24px; }
+  .recommendation-card ul { margin: 0; padding-left: 18px; color: #59636f; line-height: 1.55; }
+  .recommendation-card footer { margin-top: auto; display: flex; justify-content: flex-end; gap: 8px; }
   .config-workspace { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 18px; width: 100%; margin: 0 auto; }
   .config-column { min-width: 0; display: flex; flex-direction: column; }
   .section-heading { width: 100%; margin: 22px auto 9px; display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
@@ -761,6 +940,7 @@
   .evidence-final-alert { margin-top: 16px; }
   .version-panel { width: 100%; margin: 0 auto; border: 1px solid #e4e8ed; border-radius: 6px; background: #fff; overflow: hidden; }
   .version-title-row { min-width: 0; display: flex; align-items: center; gap: 8px; }
+  .version-status-tags { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
   .version-title-row strong { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .version-title-row :deep(.ant-tag) { flex-shrink: 0; }
   .version-remark { display: -webkit-box; margin-top: 5px; overflow: hidden; color: #7a8089; font-size: 12px; line-height: 1.55; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
@@ -768,7 +948,7 @@
   .version-evidence-item { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; color: #68717d; font-size: 12px; }
   .version-evidence-item span { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .no-evidence { color: #a0a7b0; font-size: 12px; }
-  @media (max-width: 1100px) {
+  @media (max-width: 1100px) { .recommendation-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); } .recommendation-grid { grid-template-columns: 1fr; }
     .config-workspace { grid-template-columns: 1fr; gap: 0; }
     .config-workspace .strategy-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 28px; }
   }

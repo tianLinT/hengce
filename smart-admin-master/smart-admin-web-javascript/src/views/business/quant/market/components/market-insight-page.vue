@@ -29,7 +29,7 @@
       </a-form-item>
     </a-form>
 
-    <a-alert class="source-note" type="info" show-icon :message="`AKShare公开数据 · ${result.tradeDate || tradeDate}`" :description="cacheDescription" />
+    <a-alert class="source-note" type="info" show-icon :message="`公开市场数据 · ${result.tradeDate || tradeDate}`" :description="cacheDescription" />
     <a-alert v-if="warnings.length" class="warning-note" type="warning" show-icon :message="warningTitle" :description="warnings.join('；')" />
 
     <MarketHeatOverview v-if="view === 'heat' && heatActivity" :section="heatActivity" :data-time="result.dataTime" />
@@ -42,7 +42,7 @@
         </section>
       </div>
       <QuantState v-else-if="errorMessage" type="error" title="看盘数据加载失败" :description="errorMessage" action-text="刷新数据" @action="loadData(true)" />
-      <QuantState v-else-if="!loading" type="empty" title="当前筛选没有可用数据" description="可以切换日期、范围或稍后重试；公开数据源偶尔会出现空返回。" />
+      <QuantState v-else-if="!loading" type="empty" title="当前筛选没有可用数据" description="可以切换日期、范围或稍后重试；公开市场数据偶尔会出现空返回。" />
     </a-spin>
 
     <p class="risk-note">热度、资金、异动和涨停数据用于观察市场状态，不等于买入信号；真实交易仍需结合量化评分、风险门禁和持仓情况人工确认。</p>
@@ -142,10 +142,10 @@ async function loadData(forceRefresh = false) {
 function disabledFutureDate(current) { return current && current > dayjs().endOf('day'); }
 function formatTime(value) { return String(value).replace('T', ' '); }
 function sourceLabel(key) {
-  if (key.includes('activity')) return '乐咕';
-  if (key.includes('search')) return '百度';
-  if (key.includes('fund-flow')) return '同花顺';
-  return '东方财富';
+  if (key.includes('activity')) return '市场热度';
+  if (key.includes('search')) return '热点搜索';
+  if (key.includes('fund-flow')) return '资金流向';
+  return '公开数据';
 }
 
 onMounted(() => loadData());
@@ -169,3 +169,4 @@ onMounted(() => loadData());
 :deep(.price-up) { color: #c51f32; font-weight: 600; }:deep(.price-down) { color: #16845b; font-weight: 600; }
 @media (max-width: 900px) { .insight-hero { align-items: flex-start; flex-direction: column; }.hero-status { width: 100%; padding: 14px 0 0; border-left: 0; border-top: 1px solid rgba(255,255,255,.25); } }
 </style>
+

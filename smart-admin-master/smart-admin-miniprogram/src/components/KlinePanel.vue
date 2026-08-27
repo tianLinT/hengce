@@ -43,7 +43,7 @@
           <text class="ma5">MA5</text><text class="ma10">MA10</text><text class="ma20">MA20</text><text class="ma60">MA60</text>
         </template>
       </view>
-      <view class="disclaimer">{{ viewMode === 'minute' ? '中中行情用于观察与预警，正式策略信号以已收中数据确认。' : '周K、月K由现有前复权日K聚合；五日为最近五个交易日收中走势。' }}</view>
+      <view class="disclaimer">{{ viewMode === 'minute' ? '盘中行情用于观察与预警，正式策略信号以已收盘数据确认。' : '周K、月K由现有前复权日K聚合；五日为最近五个交易日收盘走势。' }}</view>
     </scroll-view>
   </view>
 </template>
@@ -77,8 +77,12 @@ const loading = ref(false);
 const largeChart = ref(false);
 const systemInfo = uni.getSystemInfoSync();
 const normalChartHeight = 360;
-const largeChartHeight = Math.max(250, Math.min(340, Number(systemInfo.windowWidth || 390) - 132));
-const chartHeight = computed(() => largeChart.value ? largeChartHeight : normalChartHeight);
+function resolveLargeChartHeight() {
+  const info = uni.getSystemInfoSync();
+  const shortSide = Math.min(Number(info.windowWidth || systemInfo.windowWidth || 390), Number(info.windowHeight || systemInfo.windowHeight || 720));
+  return Math.max(270, Math.min(430, shortSide - 88));
+}
+const chartHeight = computed(() => largeChart.value ? resolveLargeChartHeight() : normalChartHeight);
 const chartCanvasStyle = computed(() => `height: ${chartHeight.value}px`);
 const instance = getCurrentInstance()?.proxy;
 let requestVersion = 0;
@@ -121,7 +125,7 @@ const selectedMetrics = computed(() => {
     return [
       { label: '价格', value: price(row.closePrice), className: gainClass(change) },
       { label: '涨跌幅', value: signedPercent(change), className: gainClass(change) },
-      { label: '开中', value: price(row.openPrice) },
+      { label: '开盘', value: price(row.openPrice) },
       { label: '最高', value: price(row.highPrice) },
       { label: '最低', value: price(row.lowPrice) },
       { label: '成交量', value: formatVolume(row.volume) },
@@ -129,8 +133,8 @@ const selectedMetrics = computed(() => {
     ];
   }
   return [
-    { label: '开中', value: price(row.openPrice) },
-    { label: '收中', value: price(row.closePrice) },
+    { label: '开盘', value: price(row.openPrice) },
+    { label: '收盘', value: price(row.closePrice) },
     { label: '最高', value: price(row.highPrice) },
     { label: '最低', value: price(row.lowPrice) },
     { label: '成交量', value: formatVolume(row.volume) },
@@ -279,8 +283,12 @@ function switchChart(value) {
 }
 function toggleLargeChart() {
   largeChart.value = !largeChart.value;
+  chartGeometry = undefined;
   persistState();
-  nextTick(scheduleDraw);
+  nextTick(() => {
+    scheduleDraw();
+    [80, 180, 320].forEach((delay) => setTimeout(scheduleDraw, delay));
+  });
 }
 
 function scheduleDraw() {
@@ -306,12 +314,14 @@ onBeforeUnmount(() => {
 function draw() {
   const rows = displayRows.value;
   if (!rows.length || !visible.value) return;
-  const fallbackWidth = Math.max(300, uni.getSystemInfoSync().windowWidth - 32);
-  const height = chartHeight.value;
+  const info = uni.getSystemInfoSync();
+  const fallbackWidth = Math.max(300, (largeChart.value ? Number(info.windowHeight) : Number(info.windowWidth)) - 32);
+  const expectedHeight = chartHeight.value;
   try {
     uni.createSelectorQuery().in(instance).select('#minuteChart').fields({ node: true, size: true }, (res) => {
       try {
         const width = Math.max(300, Number(res?.width) || fallbackWidth);
+        const height = Math.max(220, Number(res?.height) || expectedHeight);
         if (res?.node?.getContext) {
           const dpr = Math.min(3, Math.max(1, Number(uni.getSystemInfoSync().pixelRatio) || 1));
           const canvas = res.node;
@@ -329,7 +339,7 @@ function draw() {
       }
     }).exec();
   } catch (error) {
-    renderChart(createUniRenderer(uni.createCanvasContext('minuteChart', instance)), fallbackWidth, height);
+    renderChart(createUniRenderer(uni.createCanvasContext('minuteChart', instance)), fallbackWidth, expectedHeight);
   }
 }
 
@@ -600,14 +610,19 @@ defineExpose({ open, close, restoreLast });
 .detail-health-card .warn .health-value { color: #ad6800; }
 .detail-health-card .bad .health-value { color: #cf1322; }
 .kline-sheet { height: 92vh; max-height: 92vh; padding-bottom: calc(30rpx + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
-.kline-sheet.is-large-chart { position: fixed; z-index: 80; top: 50%; left: 50%; width: 100vh; height: 100vw; max-height: none; padding: 18rpx 22rpx; border-radius: 0; transform: translate(-50%, -50%) rotate(90deg); transform-origin: center center; overflow: hidden; }
-.kline-sheet.is-large-chart .detail-health-card, .kline-sheet.is-large-chart .point-detail, .kline-sheet.is-large-chart .disclaimer { display: none; }
-.kline-sheet.is-large-chart .sheet-head { min-height: 58rpx; }
-.kline-sheet.is-large-chart .view-chips { padding-bottom: 6rpx; margin-bottom: 8rpx; }
-.kline-sheet.is-large-chart .chips { gap: 10rpx; margin-bottom: 8rpx; }
-.kline-sheet.is-large-chart .chip { min-height: 50rpx; padding: 0 20rpx; line-height: 50rpx; }
-.kline-sheet.is-large-chart .quote-head, .kline-sheet.is-large-chart .history-head { margin: 8rpx 0; padding: 10rpx 16rpx; }
-.kline-sheet.is-large-chart .button-row { margin: 8rpx 0; }
+.kline-sheet.is-large-chart { position: fixed; z-index: 80; top: 50%; left: 50%; width: 100vh; height: 100vw; max-height: none; box-sizing: border-box; padding: 14rpx 20rpx; border-radius: 0; transform: translate(-50%, -50%) rotate(90deg); transform-origin: center center; overflow: hidden; background: #0f1722; color: #dce5ef; }
+.kline-sheet.is-large-chart .detail-health-card, .kline-sheet.is-large-chart .point-detail, .kline-sheet.is-large-chart .disclaimer, .kline-sheet.is-large-chart .legend { display: none; }
+.kline-sheet.is-large-chart .sheet-head { min-height: 50rpx; color: #eef3f8; }
+.kline-sheet.is-large-chart .sheet-symbol, .kline-sheet.is-large-chart .muted, .kline-sheet.is-large-chart .quote-meta { color: #8d99a8; }
+.kline-sheet.is-large-chart .text-button { color: #dce5ef; line-height: 48rpx; }
+.kline-sheet.is-large-chart .view-chips { padding-bottom: 4rpx; margin-bottom: 6rpx; border-bottom-color: rgba(255,255,255,.08); }
+.kline-sheet.is-large-chart .chips { gap: 8rpx; margin-bottom: 6rpx; }
+.kline-sheet.is-large-chart .chip { min-height: 44rpx; padding: 0 18rpx; line-height: 44rpx; background: rgba(255,255,255,.08); color: #c8d2dd; }
+.kline-sheet.is-large-chart .chip.active { background: #b42330; color: #fff; }
+.kline-sheet.is-large-chart .quote-head, .kline-sheet.is-large-chart .history-head { margin: 6rpx 0; padding: 8rpx 14rpx; border-color: rgba(255,255,255,.08); border-radius: 16rpx; background: rgba(255,255,255,.06); box-shadow: none; }
+.kline-sheet.is-large-chart .quote-price { font-size: 34rpx; }
+.kline-sheet.is-large-chart .button-row { margin: 6rpx 0; }
+.kline-sheet.is-large-chart .chart-switch button { min-height: 48rpx; line-height: 48rpx; font-size: 21rpx; }
 .sheet-title-main { min-width: 0; display: flex; flex-direction: column; }
 .sheet-title-main > text:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sheet-symbol { margin-top: 4rpx; color: #8a929b; font-size: 20rpx; }
@@ -623,8 +638,9 @@ defineExpose({ open, close, restoreLast });
 .chart-frame { position: relative; overflow: hidden; border: 1rpx solid #e0e5ea; border-radius: 22rpx; background: #fff; box-shadow: 0 12rpx 28rpx rgba(21,35,52,.06); }
 .chart-canvas { width: 100%; min-height: 720rpx; margin: 10rpx 0 4rpx; background: #fff; border-radius: 22rpx; }
 .chart-expand-fab { position: absolute; right: 18rpx; bottom: 24rpx; min-width: 84rpx; height: 54rpx; padding: 0 16rpx; border-radius: 30rpx; background: rgba(255,255,255,.92); color: #69727b; font-size: 22rpx; line-height: 54rpx; box-shadow: 0 8rpx 24rpx rgba(31,45,61,.14); }
-.is-large-chart .chart-canvas { min-height: 0; margin: 8rpx 0 4rpx; }
-.is-large-chart .chart-expand-fab { right: 18rpx; bottom: 12rpx; }
+.is-large-chart .chart-frame { margin-top: 4rpx; border-color: rgba(255,255,255,.08); border-radius: 18rpx; background: #fff; box-shadow: none; }
+.is-large-chart .chart-canvas { min-height: 0; margin: 0; border-radius: 18rpx; }
+.is-large-chart .chart-expand-fab { right: 16rpx; bottom: 14rpx; background: rgba(15,23,34,.72); color: #fff; box-shadow: 0 8rpx 24rpx rgba(0,0,0,.22); }
 .point-detail { margin: 14rpx 0; padding: 18rpx 20rpx; border: 1rpx solid #e0e4e8; border-radius: 20rpx; background: linear-gradient(135deg,#fff7f0,#f8fbff); }
 .point-detail-head { padding-bottom: 10rpx; border-bottom: 1rpx solid #e4e7ea; display: flex; justify-content: space-between; color: #2d3339; font-size: 21rpx; font-weight: 700; }
 .point-detail-head text:last-child { color: #8a929b; font-weight: 400; }
@@ -635,6 +651,9 @@ defineExpose({ open, close, restoreLast });
 .legend { display: flex; justify-content: center; flex-wrap: wrap; gap: 18rpx; margin-bottom: 12rpx; font-size: 19rpx; }
 .legend-price { color: #b42330; } .legend-average, .ma20 { color: #d48806; } .ma5 { color: #7b61ff; } .ma10 { color: #1677ff; } .ma60 { color: #8c8c8c; }
 </style>
+
+
+
 
 
 

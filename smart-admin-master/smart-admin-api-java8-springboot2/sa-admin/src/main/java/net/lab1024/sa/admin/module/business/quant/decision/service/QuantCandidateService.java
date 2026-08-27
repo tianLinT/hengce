@@ -13,6 +13,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFa
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPositionEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidatePoolVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorScoreVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantCandidateIndustryStatsVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantCandidateVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
@@ -187,10 +188,12 @@ public class QuantCandidateService {
         }
 
         sortCandidates(qualified);
+        assignIndustryRanks(qualified);
         int qualifiedCount = qualified.size();
         int industryCap = industryDiversifyCap(limit, securityType);
         List<QuantCandidateVO> resultList = pickIndustryDiversifiedCandidates(qualified, limit, industryCap);
         int selectedIndustryCount = countSelectedIndustries(resultList);
+        List<QuantCandidateIndustryStatsVO> industryStats = buildIndustryStats(qualified, resultList);
         for (int i = 0; i < resultList.size(); i++) resultList.get(i).setRank(i + 1);
 
         int totalUniverseCount = grouped.size() + dataQualityExcludedCount;
@@ -233,6 +236,10 @@ public class QuantCandidateService {
                 + (fullMarketComparable ? "，可进行市场横向比较" : "，当前仅作样本内比较")
                 + (intradayMode ? "；盘中仅复评当前持仓与日线候选，不做全市场分钟级选股" : ""));
         result.setDataNote(buildDataNote(mode, completedDate, intraday));
+        result.setIndustryDiversified(industryCap > 0);
+        result.setIndustryDiversifyCap(industryCap);
+        result.setSelectedIndustryCount(selectedIndustryCount);
+        result.setIndustryStats(industryStats);
         result.setDiagnostics(buildDiagnostics(grouped.size(), scannedCount, qualifiedCount, insufficientHistoryCount,
                 staleQuoteCount, excludedNameCount, lowLiquidityCount, insufficientMetricCount, belowScoreCount,
                 highestScore, completedDate, minScore, minAverageAmount));
@@ -509,6 +516,73 @@ public class QuantCandidateService {
     private int countSelectedIndustries(List<QuantCandidateVO> candidates) {
         if (candidates == null || candidates.isEmpty()) return 0;
         return (int) candidates.stream().map(this::industryKey).distinct().count();
+    }
+
+    private void assignIndustryRanks(List<QuantCandidateVO> candidates) {
+        if (candidates == null || candidates.isEmpty()) return;
+        Map<String, List<QuantCandidateVO>> grouped = new LinkedHashMap<>();
+        for (QuantCandidateVO candidate : candidates) {
+            grouped.computeIfAbsent(industryKey(candidate), key -> new ArrayList<>()).add(candidate);
+        }
+        for (List<QuantCandidateVO> items : grouped.values()) {
+            int count = items.size();
+            for (int i = 0; i < items.size(); i++) {
+                QuantCandidateVO candidate = items.get(i);
+                candidate.setIndustryRank(i + 1);
+                candidate.setIndustryCandidateCount(count);
+            }
+        }
+    }
+
+    private List<QuantCandidateIndustryStatsVO> buildIndustryStats(List<QuantCandidateVO> qualified,
+                                                                    List<QuantCandidateVO> selected) {
+        if (qualified == null || qualified.isEmpty()) return new ArrayList<>();
+        Map<String, List<QuantCandidateVO>> qualifiedMap = new LinkedHashMap<>();
+        for (QuantCandidateVO candidate : qualified) {
+            qualifiedMap.computeIfAbsent(industryKey(candidate), key -> new ArrayList<>()).add(candidate);
+        }
+        Map<String, List<QuantCandidateVO>> selectedMap = new LinkedHashMap<>();
+        if (selected != null) {
+            for (QuantCandidateVO candidate : selected) {
+                selectedMap.computeIfAbsent(industryKey(candidate), key -> new ArrayList<>()).add(candidate);
+            }
+        }
+        int totalQualified = qualified.size();
+        List<QuantCandidateIndustryStatsVO> result = new ArrayList<>();
+        for (Map.Entry<String, List<QuantCandidateVO>> entry : qualifiedMap.entrySet()) {
+            List<QuantCandidateVO> items = entry.getValue();
+            if (items.isEmpty()) continue;
+            QuantCandidateIndustryStatsVO stats = new QuantCandidateIndustryStatsVO();
+            QuantCandidateVO top = items.get(0);
+            int scoreSum = 0;
+            int highestScore = 0;
+            for (QuantCandidateVO item : items) {
+                int score = item.getTotalScore() == null ? 0 : item.getTotalScore();
+                scoreSum += score;
+                highestScore = Math.max(highestScore, score);
+            }
+            List<QuantCandidateVO> selectedItems = selectedMap.getOrDefault(entry.getKey(), Collections.emptyList());
+            List<String> selectedNames = selectedItems.stream()
+                    .limit(4)
+                    .map(item -> item.getSecurityName() + "(" + item.getSymbol() + ")")
+                    .collect(Collectors.toList());
+            stats.setIndustryName(entry.getKey());
+            stats.setQualifiedCount(items.size());
+            stats.setSelectedCount(selectedItems.size());
+            stats.setHighestScore(highestScore);
+            stats.setAverageScore(BigDecimal.valueOf(scoreSum)
+                    .divide(BigDecimal.valueOf(items.size()), 2, RoundingMode.HALF_UP));
+            stats.setConcentrationPct(BigDecimal.valueOf(items.size()).multiply(ONE_HUNDRED)
+                    .divide(BigDecimal.valueOf(totalQualified), 2, RoundingMode.HALF_UP));
+            stats.setTopSecurityName(top.getSecurityName());
+            stats.setTopSymbol(top.getSymbol());
+            stats.setSelectedSecurityNames(selectedNames);
+            result.add(stats);
+        }
+        result.sort(Comparator.comparing(QuantCandidateIndustryStatsVO::getSelectedCount, Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(QuantCandidateIndustryStatsVO::getQualifiedCount, Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(QuantCandidateIndustryStatsVO::getAverageScore, Comparator.nullsLast(Comparator.reverseOrder())));
+        return result;
     }
 
     private String industryKey(QuantCandidateVO candidate) {
@@ -796,5 +870,6 @@ public class QuantCandidateService {
         }
     }
 }
+
 
 

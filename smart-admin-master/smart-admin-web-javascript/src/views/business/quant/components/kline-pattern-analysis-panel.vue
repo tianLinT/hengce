@@ -199,6 +199,8 @@
 
 <style scoped lang="less">
   .pattern-analysis-panel {
+    position: relative;
+    z-index: 4;
     display: grid;
     grid-template-columns: minmax(360px, 1.9fr) 116px minmax(300px, 1.35fr) minmax(255px, 1fr) auto;
     align-items: center;
@@ -206,6 +208,7 @@
     border-bottom: 1px solid #343a43;
     color: #d8dde6;
     background: #1d2127;
+    box-shadow: 0 8px 18px rgba(0, 0, 0, .18);
   }
   .pattern-analysis-panel > div { min-width: 0; padding: 10px 14px; border-right: 1px solid #30363f; }
   .pattern-analysis-panel > div:last-child { border-right: 0; }
@@ -259,4 +262,3 @@
     .scenario-switches { display: none; }
   }
 </style>
-

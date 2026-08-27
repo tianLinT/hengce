@@ -1,16 +1,24 @@
 package net.lab1024.sa.admin.module.business.quant.decision.service;
 
+import com.alibaba.fastjson.JSON;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantFactorLayerValidationRunDao;
+import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantRollingBacktestRunDao;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantStrategyVersionDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorLayerValidationRunEntity;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRollingBacktestRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantStrategyVersionEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.StrategyVersionSaveForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayerValidationResultVO;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import net.lab1024.sa.base.common.util.SmartBeanUtil;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import javax.annotation.Resource;
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 @Service
@@ -23,6 +31,8 @@ public class QuantStrategyVersionService {
 
     @Resource private QuantStrategyVersionDao quantStrategyVersionDao;
     @Resource private QuantFactorConfigService quantFactorConfigService;
+    @Resource private QuantRollingBacktestRunDao rollingBacktestRunDao;
+    @Resource private QuantFactorLayerValidationRunDao factorLayerValidationRunDao;
 
     public List<QuantStrategyVersionEntity> list() {
         List<QuantStrategyVersionEntity> versions = quantStrategyVersionDao.selectList(new LambdaQueryWrapper<QuantStrategyVersionEntity>()
@@ -95,7 +105,91 @@ public class QuantStrategyVersionService {
         version.setValidationNote(reason);
     }
 
+    private void decorateEvidence(QuantStrategyVersionEntity version) {
+        if (version == null || version.getVersionId() == null) return;
+        List<String> summaries = new ArrayList<>();
+        List<String> riskTags = new ArrayList<>();
+        QuantRollingBacktestRunEntity rolling = latestRollingRun(version.getVersionId());
+        QuantFactorLayerValidationRunEntity layer = latestLayerRun(version.getVersionId());
+        if (rolling == null) {
+            riskTags.add("缺少滚动验证");
+            summaries.add("暂无滚动样本外验证");
+        } else {
+            version.setLatestRollingRunId(rolling.getRunId());
+            int qualified = rolling.getQualifiedWindowCount() == null ? 0 : rolling.getQualifiedWindowCount();
+            int total = rolling.getWindowCount() == null ? 0 : rolling.getWindowCount();
+            summaries.add("滚动验证" + qualified + "/" + total + "窗口通过，超额" + pct(rolling.getAverageExcessReturnPct()) + "，回撤" + pct(rolling.getAverageMaxDrawdownPct()));
+            if (!"READY_FOR_PAPER".equals(rolling.getConclusion())) riskTags.add("滚动验证未通过");
+            if (Boolean.TRUE.equals(rolling.getSensitivityRisk())) riskTags.add("滚动参数敏感");
+            if (rolling.getAverageExcessReturnPct() != null && rolling.getAverageExcessReturnPct().compareTo(BigDecimal.ZERO) <= 0) riskTags.add("超额收益不足");
+        }
+        if (layer == null) {
+            riskTags.add("缺少分层验证");
+            summaries.add("暂无因子分层验证");
+        } else {
+            version.setLatestFactorLayerRunId(layer.getRunId());
+            summaries.add("分层验证高低差" + pct(layer.getTotalSpreadPct()) + "，样本" + (layer.getTotalObservationCount() == null ? 0 : layer.getTotalObservationCount()) + "条");
+            if (layer.getTotalObservationCount() == null || layer.getTotalObservationCount() < 100) riskTags.add("分层样本不足");
+            if (layer.getTotalSpreadPct() == null || layer.getTotalSpreadPct().compareTo(BigDecimal.ZERO) <= 0) riskTags.add("高分未跑赢");
+            FactorLayerValidationResultVO detail = parseLayerResult(layer.getResultJson());
+            if (detail != null) {
+                if (Boolean.TRUE.equals(detail.getParameterSensitivityRisk())) riskTags.add("分层参数敏感");
+                if (detail.getGroupStabilities() != null && detail.getGroupStabilities().stream()
+                        .anyMatch(item -> item.getObservationCount() != null && item.getObservationCount() >= 100
+                                && item.getSpreadPct() != null && item.getSpreadPct().compareTo(BigDecimal.ZERO) <= 0)) {
+                    riskTags.add("环境/行业不稳");
+                }
+            }
+        }
+        version.setEvidenceSummary(String.join("；", summaries));
+        version.setEvidenceRiskTags(limitTags(riskTags));
+    }
+
+    private QuantRollingBacktestRunEntity latestRollingRun(Long versionId) {
+        try {
+            return rollingBacktestRunDao.selectOne(new LambdaQueryWrapper<QuantRollingBacktestRunEntity>()
+                    .eq(QuantRollingBacktestRunEntity::getStrategyVersionId, versionId)
+                    .orderByDesc(QuantRollingBacktestRunEntity::getRunId)
+                    .last("LIMIT 1"));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private QuantFactorLayerValidationRunEntity latestLayerRun(Long versionId) {
+        try {
+            return factorLayerValidationRunDao.selectOne(new LambdaQueryWrapper<QuantFactorLayerValidationRunEntity>()
+                    .eq(QuantFactorLayerValidationRunEntity::getStrategyVersionId, versionId)
+                    .orderByDesc(QuantFactorLayerValidationRunEntity::getRunId)
+                    .last("LIMIT 1"));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private FactorLayerValidationResultVO parseLayerResult(String json) {
+        if (json == null || json.trim().isEmpty()) return null;
+        try { return JSON.parseObject(json, FactorLayerValidationResultVO.class); }
+        catch (Exception ignored) { return null; }
+    }
+
+    private List<String> limitTags(List<String> tags) {
+        List<String> result = new ArrayList<>();
+        if (tags == null) return result;
+        for (String tag : tags) {
+            if (tag == null || tag.trim().isEmpty() || result.contains(tag)) continue;
+            result.add(tag);
+            if (result.size() >= 5) break;
+        }
+        return result;
+    }
+
+    private String pct(BigDecimal value) {
+        return value == null ? "--" : value.setScale(2, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() + "%";
+    }
+
     private void decorateActivationStatus(QuantStrategyVersionEntity version) {
+        decorateEvidence(version);
         if (Boolean.TRUE.equals(version.getActiveFlag())) {
             version.setActivationAllowed(true);
             version.setActivationBlockReason(null);
@@ -126,3 +220,7 @@ public class QuantStrategyVersionService {
         return ResponseDTO.ok();
     }
 }
+
+
+
+

@@ -42,9 +42,10 @@
     <section v-if="pool.generatedTime && topIndustryStats.length" class="industry-ribbon">
       <div class="industry-ribbon-head"><strong>行业机会分布</strong><span>{{ industryDiversified ? '分散展示，避免单一行业霸屏' : '原始评分排序，观察行业集中度' }}</span></div>
       <div class="industry-pill-grid">
-        <div v-for="item in topIndustryStats" :key="item[0]" class="industry-pill">
-          <div><span>{{ item[0] }}</span><strong>{{ item[1] }}只</strong></div>
-          <i :style="{ width: industryShare(item[1]) + '%' }"></i>
+        <div v-for="item in topIndustryStats" :key="industryNameOf(item)" class="industry-pill">
+          <div><span>{{ industryNameOf(item) }}</span><strong>{{ industryCount(item) }}只</strong></div>
+          <small>入选{{ item.selectedCount || 0 }} · 均分{{ metricNumber(item.averageScore) }}</small>
+          <i :style="{ width: industryShare(item) + '%' }"></i>
         </div>
       </div>
     </section>
@@ -53,7 +54,7 @@
       <template #bodyCell="{ column, record }">
         <template v-if="column.dataIndex === 'rank'"><span class="rank-badge">{{ record.rank }}</span></template>
         <template v-else-if="column.dataIndex === 'security'">
-          <div class="security-cell"><strong>{{ record.securityName }}</strong><span>{{ record.symbol }}</span><small>{{ record.industryName || '行业待补充' }}</small></div>
+          <div class="security-cell"><strong>{{ record.securityName }}</strong><span>{{ record.symbol }}</span><small>{{ industryRankText(record) }}</small></div>
         </template>
         <template v-else-if="column.dataIndex === 'candidateLevel'"><a-tag :color="levelColor(record.candidateLevel)">{{ record.candidateLevel }}</a-tag><a-tag v-if="record.intraday" color="blue">盘中临时</a-tag></template>
         <template v-else-if="column.dataIndex === 'totalScore'"><div class="score-cell"><strong class="score-value">{{ record.totalScore }}</strong><small v-if="record.intraday">收盘{{ record.closeScore }} · {{ signedScore(record.scoreChange) }}</small></div></template>
@@ -115,18 +116,21 @@
   ];
   const diagnosticMessage = computed(() => (pool.diagnostics || []).join('；'));
   const industryStats = computed(() => {
+    if ((pool.industryStats || []).length) return pool.industryStats;
     const map = new Map();
     (pool.candidates || []).forEach((item) => {
       const industry = item.industryName || '行业待补充';
       map.set(industry, (map.get(industry) || 0) + 1);
     });
-    return [...map.entries()].sort((left, right) => right[1] - left[1]);
+    return [...map.entries()].sort((left, right) => right[1] - left[1])
+      .map(([industryName, count]) => ({ industryName, qualifiedCount: count, selectedCount: count }));
   });
   const topIndustryStats = computed(() => industryStats.value.slice(0, 6));
   const industryDistributionMessage = computed(() => {
     if (!industryStats.value.length) return '';
-    const top = industryStats.value.slice(0, 5).map(([name, count]) => `${name}${count}只`).join('、');
-    return `${industryDiversified.value ? '已按行业分散展示' : '当前为原始评分排序'}；行业分布：${top}`;
+    const top = industryStats.value.slice(0, 5).map((item) => `${industryNameOf(item)}${industryCount(item)}只`).join('、');
+    const capText = pool.industryDiversified ? `；同一行业优先上限${pool.industryDiversifyCap || '--'}只` : '';
+    return `${industryDiversified.value ? '已按行业分散展示' : '当前按最终评分列表展示'}；行业分布：${top}${capText}`;
   });
   const displayCandidates = computed(() => {
     const rows = pool.candidates || [];
@@ -158,9 +162,17 @@
     catch (error) { smartSentry.captureError(error); }
     finally { loading.value = false; }
   }
-  function industryShare(count) {
+  function industryNameOf(item) { return item?.industryName || item?.[0] || '行业待补充'; }
+  function industryCount(item) { return Number(item?.qualifiedCount ?? item?.count ?? item?.[1] ?? 0); }
+  function industryShare(item) {
+    if (item?.concentrationPct != null) return Math.max(6, Math.round(Number(item.concentrationPct || 0)));
     const total = (pool.candidates || []).length;
-    return total ? Math.max(6, Math.round(Number(count || 0) / total * 100)) : 0;
+    return total ? Math.max(6, Math.round(industryCount(item) / total * 100)) : 0;
+  }
+  function metricNumber(value) { return value == null ? '--' : Number(value).toFixed(1); }
+  function industryRankText(record) {
+    const industry = record.industryName || '行业待补充';
+    return record.industryRank ? `${industry} · 行业内第${record.industryRank}/${record.industryCandidateCount || '--'}` : industry;
   }
 
   function exportExcel() {
@@ -273,5 +285,7 @@
     .industry-pill-grid { grid-template-columns: 1fr; }
   }
 </style>
+
+
 
 

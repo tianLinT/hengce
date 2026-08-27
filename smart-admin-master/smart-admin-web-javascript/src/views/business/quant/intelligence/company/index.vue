@@ -30,13 +30,13 @@
       <a-tab-pane v-for="item in views" :key="item.value" :tab="item.label" />
     </a-tabs>
 
-    <a-alert type="info" show-icon class="source-note" :message="`AKShare · ${activeViewLabel}${result.persisted ? ' · 已入库' : ''}`" :description="researchDescription" />
+    <a-alert type="info" show-icon class="source-note" :message="`公开资料 · ${activeViewLabel}${result.persisted ? ' · 已入库' : ''}`" :description="researchDescription" />
     <a-alert v-for="warning in result.warnings || []" :key="warning" type="warning" show-icon class="source-note" :message="warning" />
 
     <a-spin :spinning="loading">
       <div v-if="sections.length" class="research-stack">
         <section v-for="section in sections" :key="section.key" class="research-section">
-          <header><div><h2>{{ section.title }}</h2><p>共 {{ section.total || 0 }} 条</p></div><a-tag>AKShare</a-tag></header>
+          <header><div><h2>{{ section.title }}</h2><p>共 {{ section.total || 0 }} 条</p></div><a-tag>公开资料</a-tag></header>
           <InsightDataTable :section="section" />
         </section>
       </div>
@@ -170,3 +170,4 @@ onMounted(async () => {
 .risk-note { margin: 14px 2px 0; color: #826064; font-size: 12px; line-height: 1.7; }
 @media (max-width: 760px) { .company-hero, .company-toolbar { align-items: flex-start; flex-direction: column; }.company-toolbar { width: 100%; } }
 </style>
+

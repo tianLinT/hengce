@@ -64,8 +64,9 @@ public class QuantPortfolioBacktestService {
     @Resource private QuantDataQualityService dataQualityService;
     @Resource private QuantCorporateActionDao corporateActionDao;
     @Resource private QuantCorporateActionBacktestService corporateActionBacktestService;
+    @Resource private QuantDecisionEngine decisionEngine;
 
-    private final QuantPortfolioBacktestEngine engine = new QuantPortfolioBacktestEngine();
+    private QuantPortfolioBacktestEngine engine() { return new QuantPortfolioBacktestEngine(decisionEngine); }
 
     public ResponseDTO<PortfolioBacktestResultVO> run(PortfolioBacktestForm form) {
         if (form.getStartDate() != null && form.getEndDate() != null && form.getStartDate().isAfter(form.getEndDate())) {
@@ -103,7 +104,7 @@ public class QuantPortfolioBacktestService {
 
     PortfolioBacktestResultVO executePrepared(PreparedBacktest prepared, PortfolioBacktestForm form,
                                                QuantFactorConfigEntity config) {
-        PortfolioBacktestResultVO result = engine.run(prepared.data, config, form, prepared.benchmark, prepared.corporateActions);
+        PortfolioBacktestResultVO result = engine().run(prepared.data, config, form, prepared.benchmark, prepared.corporateActions);
         result.setPoolDescription(prepared.poolDescription); result.setSecurityCount(prepared.securityCount);
         result.setStrategyVersionName(prepared.strategyVersionName);
         result.setBenchmarkCode(form.getBenchmarkCode()); result.setBenchmarkName(benchmarkName(form.getBenchmarkCode()));
@@ -311,3 +312,5 @@ public class QuantPortfolioBacktestService {
         }
     }
 }
+
+

@@ -7,6 +7,7 @@
       </div>
       <div class="head-actions">
         <a-tooltip title="重新评估"><a-button :loading="loading" @click="loadOverview"><ReloadOutlined /></a-button></a-tooltip>
+        <a-button v-privilege="'quant:monitor:update'" :loading="healthChecking" @click="checkDataHealth"><DatabaseOutlined />数据巡检</a-button>
         <a-button v-privilege="'quant:monitor:update'" @click="openPolicy"><SettingOutlined />监控参数</a-button>
         <a-dropdown v-privilege="'quant:monitor:update'">
           <a-button><FileTextOutlined />生成报告<DownOutlined /></a-button>
@@ -81,6 +82,35 @@
         <span>运行中 / 已纳管</span>
         <small>{{ overview.industryConcentrationStatus }}</small>
       </a-card>
+    </section>
+    <section class="data-health-band">
+      <div class="section-head">
+        <h2>数据健康巡检</h2>
+        <span>股票 / ETF / 可转债 / 指数 · 当前分布与最近 7 天趋势</span>
+      </div>
+      <div class="data-health-types">
+        <div v-for="item in dataHealthTypes" :key="item.securityType" class="data-health-type-card" :class="healthTone(item.completeRatioPct)">
+          <span>{{ item.securityTypeLabel || item.securityType }}</span>
+          <strong>{{ formatPct(item.completeRatioPct) }}</strong>
+          <small>完整 {{ item.completeCount || 0 }}/{{ item.totalCount || 0 }} · 未检 {{ item.uncheckedCount || 0 }}</small>
+          <em>缺最新 {{ item.missingLatestCount || 0 }} · 异常 {{ item.anomalyCount || 0 }} · 中间缺口 {{ item.middleGapCount || 0 }}</em>
+          <p v-if="item.sampleProblemSymbols">样例：{{ item.sampleProblemSymbols }}</p>
+        </div>
+      </div>
+      <a-table size="small" row-key="rowKey" class="data-health-trend-table" :columns="dataHealthTrendColumns" :data-source="dataHealthTrendRows" :pagination="false" :scroll="{ x: 1080 }">
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.dataIndex === 'completeRatioPct'">
+            <a-tag :color="trendAvailabilityColor(record.completeRatioPct)">{{ formatPct(record.completeRatioPct) }}</a-tag>
+          </template>
+          <template v-else-if="column.dataIndex === 'completeTotal'">
+            {{ record.completeCount || 0 }} / {{ record.totalCount || 0 }}
+          </template>
+          <template v-else-if="column.dataIndex === 'dateRange'">
+            {{ record.latestQuoteDate || '--' }} / {{ record.expectedTradeDate || '--' }}
+          </template>
+        </template>
+        <template #emptyText><a-empty description="暂无7天巡检快照，点击右上角“数据巡检”生成今日快照" /></template>
+      </a-table>
     </section>
 
     <section class="ops-band">
@@ -290,7 +320,7 @@
 
   const emptyOverview = () => ({
     riskGate: { buyAllowed: true, gateStatus: 'OPEN', reasons: [] }, policy: {},
-    dataHealth: { staleTradingDays: 0, qualityTotalCount: 0, completeCount: 0, completeRatioPct: 0 },
+    dataHealth: { staleTradingDays: 0, qualityTotalCount: 0, completeCount: 0, completeRatioPct: 0, typeHealth: [], trend7Days: [] },
     taskHealth: { consecutiveFailures: 0 },
     accountHealth: { accountPresent: false, totalEquity: 0, dailyReturnPct: 0, maxDrawdownPct: 0, consecutiveLosses: 0, totalPositionPct: 0 },
     drift20: { windowTradingDays: 20, orderCount: 0, filledOrderCount: 0, fillRatePct: 0, completedSellCount: 0, sellWinRatePct: 0, returnPct: 0, maxDrawdownPct: 0 },
@@ -302,6 +332,7 @@
   const overview = reactive(emptyOverview());
   const loading = ref(false);
   const saving = ref(false);
+  const healthChecking = ref(false);
   const activeTab = ref('alerts');
   const policyVisible = ref(false);
   const stateVisible = ref(false);
@@ -321,6 +352,8 @@
   const recentSyncTasks = computed(() => (syncDashboard.value.recentTasks || []).map((item, index) => ({ ...item, rowKey: `${item.sourceTable || 'SYNC'}-${item.id || index}` })));
   const failedSyncTasks = computed(() => (syncDashboard.value.failedTasks || []).map((item, index) => ({ ...item, rowKey: `${item.sourceTable || 'FAIL'}-${item.id || index}` })));
   const sourceTrendRows = computed(() => (overview.dataSources || []).map((item) => item.recentTrend).filter(Boolean));
+  const dataHealthTypes = computed(() => overview.dataHealth?.typeHealth || []);
+  const dataHealthTrendRows = computed(() => (overview.dataHealth?.trend7Days || []).map((item, index) => ({ ...item, rowKey: `${item.snapshotDate || index}-${item.securityType || 'ALL'}` })));
   const dutyMainTitle = computed(() => overview.riskGate?.buyAllowed && openAlertCount.value === 0 ? '系统可值守' : '需要人工关注');
   const dutyMainDesc = computed(() => overview.riskGate?.buyAllowed ? '新增观察门禁开放，继续关注数据源、同步任务和 PushPlus 触达状态。' : '新增观察已暂停，优先处理门禁原因和数据源健康。');
   const dutyCards = computed(() => [
@@ -391,6 +424,13 @@
     { title: '缓存', dataIndex: 'cache', width: 170 }, { title: '耗时', dataIndex: 'latency', width: 220 },
     { title: '最近状态', dataIndex: 'latestStatus', width: 170 }, { title: '最近错误', dataIndex: 'lastError', ellipsis: true },
   ];
+  const dataHealthTrendColumns = [
+    { title: '日期', dataIndex: 'snapshotDate', width: 120 }, { title: '类型', dataIndex: 'securityTypeLabel', width: 110 },
+    { title: '完整率', dataIndex: 'completeRatioPct', width: 100, align: 'right' }, { title: '完整/总数', dataIndex: 'completeTotal', width: 120 },
+    { title: '缺最新', dataIndex: 'missingLatestCount', width: 90, align: 'right' }, { title: '异常', dataIndex: 'anomalyCount', width: 90, align: 'right' },
+    { title: '未检查', dataIndex: 'uncheckedCount', width: 90, align: 'right' }, { title: '最新/预期', dataIndex: 'dateRange', width: 190 },
+    { title: '问题样例', dataIndex: 'sampleProblemSymbols', ellipsis: true },
+  ];
   const driftColumns = [
     { title: '窗口', dataIndex: 'windowTradingDays', width: 90 }, { title: '期间', dataIndex: 'period', width: 220 },
     { title: '订单', dataIndex: 'orderCount', width: 80, align: 'right' }, { title: '已成交', dataIndex: 'filledOrderCount', width: 80, align: 'right' },
@@ -428,6 +468,11 @@
     finally { saving.value = false; }
   }
   async function generateReport({ key }) { applyOverview((await quantMonitorApi.generateReport({ reportType: key })).data); activeTab.value = 'reports'; message.success(key === 'WEEKLY' ? '周报快照已生成' : '月报快照已生成'); }
+  async function checkDataHealth() {
+    healthChecking.value = true;
+    try { const result = await quantMonitorApi.checkDataHealth(); message.success(result?.msg || result?.data || '数据健康巡检完成'); await loadOverview(); }
+    finally { healthChecking.value = false; }
+  }
 
   function statusTone(value) {
     return ({ UP: 'good', SUCCESS: 'good', DOWN: 'bad', CIRCUIT_OPEN: 'bad', FAILED: 'bad', DEGRADED: 'warn', HALF_OPEN: 'info', RUNNING: 'info', DISABLED: 'muted', UNKNOWN: 'muted' })[value] || 'muted';
@@ -460,6 +505,7 @@
   function opsStatusName(value) { return ({ UP: '正常', DOWN: '异常', CIRCUIT_OPEN: '熔断中', HALF_OPEN: '恢复探测', DEGRADED: '需关注', DISABLED: '未启用', UNKNOWN: '未知' })[value] || value || '未知'; }
   function opsStatusColor(value) { return ({ UP: 'success', DOWN: 'error', CIRCUIT_OPEN: 'error', HALF_OPEN: 'processing', DEGRADED: 'warning', DISABLED: 'default', UNKNOWN: 'default' })[value] || 'default'; }
   function trendAvailabilityColor(value) { const number = Number(value || 0); if (number >= 99) return 'success'; if (number >= 95) return 'warning'; return 'error'; }
+  function healthTone(value) { const number = Number(value || 0); if (number >= 95) return 'health-ok'; if (number >= 80) return 'health-warn'; return 'health-bad'; }
   function syncStatusName(value) { return ({ RUNNING: '执行中', SUCCESS: '成功', PARTIAL_SUCCESS: '部分成功', FAILED: '失败', UNKNOWN: '未知' })[value] || value || '暂无记录'; }
   function syncStatusColor(value) { return ({ RUNNING: 'processing', SUCCESS: 'success', PARTIAL_SUCCESS: 'warning', FAILED: 'error', UNKNOWN: 'default' })[value] || 'default'; }
   function syncSourceName(value) { return ({ SYNC_RECORD: '通用同步', KLINE_TASK: '日K同步' })[value] || value || '--'; }
@@ -513,7 +559,17 @@
   .source-disabled { border-top-color: #8c8c8c; }
   .source-circuit { border-top-color: #fa541c; }
   .source-half-open { border-top-color: #1677ff; }
-  .ops-band { margin-bottom: 14px; padding: 14px 16px 16px; border: 1px solid #e4e7eb; background: #fff; }
+  .data-health-band { margin-bottom: 14px; padding: 14px 16px 16px; border: 1px solid #e4e7eb; background: #fff; }
+  .data-health-types { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .data-health-type-card { min-height: 136px; padding: 14px 16px; border: 1px solid #edf0f5; border-top: 4px solid #b8c0ca; border-radius: 12px; background: #f8fafc; display: flex; flex-direction: column; gap: 5px; }
+  .data-health-type-card span { color: #707780; }
+  .data-health-type-card strong { font-size: 24px; line-height: 1.2; }
+  .data-health-type-card small, .data-health-type-card em, .data-health-type-card p { color: #707780; font-size: 12px; line-height: 1.45; font-style: normal; }
+  .data-health-type-card p { margin: 2px 0 0; overflow-wrap: anywhere; }
+  .data-health-type-card.health-ok { border-top-color: #168f63; background: #f6ffed; }
+  .data-health-type-card.health-warn { border-top-color: #faad14; background: #fffbe6; }
+  .data-health-type-card.health-bad { border-top-color: #cf1322; background: #fff2f0; }
+  .data-health-trend-table { margin-top: 8px; }  .ops-band { margin-bottom: 14px; padding: 14px 16px 16px; border: 1px solid #e4e7eb; background: #fff; }
   .ops-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
   .ops-summary > div { min-height: 92px; padding: 14px 16px; border: 1px solid #edf0f5; background: #f8fafc; display: flex; flex-direction: column; gap: 4px; }
   .ops-summary span, .ops-summary small { color: #707780; }
@@ -549,8 +605,8 @@
   .drawer-footer { position: absolute; right: 0; bottom: 0; width: 100%; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid #e9e9e9; background: #fff; }
   .modal-alert-title { padding: 10px 12px; border-left: 3px solid #d46b08; background: #fff7e6; overflow-wrap: anywhere; }
   @media (max-width: 1500px) { .duty-console { grid-template-columns: 1fr; } .duty-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-  @media (max-width: 1300px) { .health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .ops-service-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sync-dashboard-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  @media (max-width: 1100px) { .health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ops-summary { grid-template-columns: 1fr; } }
+  @media (max-width: 1300px) { .health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .data-health-types { grid-template-columns: repeat(3, minmax(0, 1fr)); } .ops-service-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sync-dashboard-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 1100px) { .health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .data-health-types { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ops-summary { grid-template-columns: 1fr; } }
   @media (max-width: 720px) {
     .duty-card-grid { grid-template-columns: 1fr; }
     .monitor-page { padding: 12px; }
@@ -558,8 +614,13 @@
     .head-actions { width: 100%; }
     .gate-band { align-items: flex-start; padding: 16px; }
     .health-grid { grid-template-columns: 1fr; }
+    .data-health-types { grid-template-columns: 1fr; }
     .ops-service-grid { grid-template-columns: 1fr; }
     .sync-dashboard-summary { grid-template-columns: 1fr; }
     .monitor-tabs { padding: 0 10px 10px; }
   }
 </style>
+
+
+
+

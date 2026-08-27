@@ -15,7 +15,7 @@
         <span :class="valueClass(column.dataIndex, record[column.dataIndex])">{{ displayValue(column.dataIndex, record[column.dataIndex]) }}</span>
       </template>
     </template>
-    <template #emptyText><a-empty description="当前数据源没有返回记录" /></template>
+    <template #emptyText><a-empty description="当前筛选没有返回记录" /></template>
   </a-table>
 </template>
 
@@ -64,3 +64,4 @@ function displayValue(name, value) {
   return String(value);
 }
 </script>
+

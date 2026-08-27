@@ -11,7 +11,7 @@ import java.time.LocalDate;
  */
 @Data
 public class FactorLayerValidationForm {
-    /** 标的类型：ALL / STOCK / ETF。 */
+    /** 标的类型：ALL / STOCK / ETF / CONVERTIBLE_BOND。 */
     private String securityType = "STOCK";
     /** 策略版本ID；为空时使用当前启用配置。 */
     private Long strategyVersionId;

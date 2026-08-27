@@ -29,7 +29,7 @@
 
     <view class="source-strip">
       <view class="source-dot"></view>
-      <text>AKShare · {{ result.tradeDate || tradeDate }} · {{ result.dataNote || '公开市场数据' }}</text>
+      <text>公开市场数据 · {{ result.tradeDate || tradeDate }} · {{ result.dataNote || '公开市场数据' }}</text>
     </view>
     <view v-if="(result.warnings || []).length" class="warning-box">{{ result.warnings.join('；') }}</view>
 
@@ -189,3 +189,4 @@ onLoad((query) => {
 .warning-box { border: 1rpx solid #ecd095; background: #fff8e9; color: #8c5d13; }
 .empty-panel { border: 1rpx dashed #d8dde2; border-radius: 16rpx; background: #fff; }
 </style>
+

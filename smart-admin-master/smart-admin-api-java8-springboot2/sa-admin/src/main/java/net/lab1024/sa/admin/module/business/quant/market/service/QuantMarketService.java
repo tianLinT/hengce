@@ -102,7 +102,12 @@ public class QuantMarketService {
                 .eq(StringUtils.isNotBlank(form.getMarket()), QuantSecurityEntity::getMarket, form.getMarket())
                 .eq(StringUtils.isNotBlank(form.getIndustryName()), QuantSecurityEntity::getIndustryName, form.getIndustryName())
                 .eq(StringUtils.isNotBlank(form.getStyleTag()), QuantSecurityEntity::getStyleTag, form.getStyleTag())
-                .orderByAsc(QuantSecurityEntity::getSymbol);
+                .last("ORDER BY CASE " +
+                        "WHEN security_type = 'STOCK' AND (style_tag = 'MAIN_BOARD' OR code REGEXP '^(000|001|002|003|600|601|603|605)[0-9]{3}$') THEN 0 " +
+                        "WHEN security_type = 'STOCK' THEN 1 " +
+                        "WHEN security_type = 'ETF' THEN 2 " +
+                        "WHEN security_type = 'CONVERTIBLE_BOND' THEN 3 " +
+                        "WHEN security_type = 'INDEX' THEN 4 ELSE 5 END, symbol ASC");
         if ("UNCHECKED".equals(form.getQualityStatus())) {
             wrapper.apply("NOT EXISTS (SELECT 1 FROM t_quant_data_quality q WHERE q.security_id = t_quant_security.security_id AND q.adjust_type = 'forward')");
         } else if (StringUtils.isNotBlank(form.getQualityStatus())) {
@@ -254,7 +259,31 @@ public class QuantMarketService {
                 message.append("（").append(result.getQualityProblemReason()).append("）");
             }
         }
+        if (StringUtils.isNotBlank(result.getQualityStatus())) {
+            message.append("；质量巡检：").append(qualityStatusLabel(result.getQualityStatus()));
+            if (!QuantDataQualityStatus.COMPLETE.equals(result.getQualityStatus())
+                    && StringUtils.isNotBlank(result.getQualityProblemReason())
+                    && !staleByQuality) {
+                message.append("（").append(result.getQualityProblemReason()).append("）");
+            }
+        } else if (StringUtils.isNotBlank(result.getQualityProblemReason())) {
+            message.append("；质量巡检未完成（").append(result.getQualityProblemReason()).append("）");
+        }
         return message.toString();
+    }
+
+    private static String qualityStatusLabel(String status) {
+        if (QuantDataQualityStatus.COMPLETE.equals(status)) return "完整";
+        if (QuantDataQualityStatus.INSUFFICIENT_HISTORY.equals(status)) return "历史不足";
+        if (QuantDataQualityStatus.MISSING_LATEST.equals(status)) return "缺少最新数据";
+        if (QuantDataQualityStatus.MIDDLE_GAP.equals(status)) return "中间缺口";
+        if (QuantDataQualityStatus.PRICE_ANOMALY.equals(status)) return "价格异常";
+        if (QuantDataQualityStatus.VOLUME_ANOMALY.equals(status)) return "成交量异常";
+        if (QuantDataQualityStatus.DUPLICATE_KLINE.equals(status)) return "重复K线";
+        if (QuantDataQualityStatus.ADJUST_ANOMALY.equals(status)) return "复权异常";
+        if (QuantDataQualityStatus.NO_TRADING_CALENDAR.equals(status)) return "交易日历缺失";
+        if (QuantDataQualityStatus.SYNC_FAILED.equals(status)) return "同步失败";
+        return status;
     }
 
     public KlineSyncResultDTO syncDailyKlinesForTask(KlineQueryForm form) {
@@ -287,6 +316,7 @@ public class QuantMarketService {
         for (int attempt = 1; attempt <= QuantKlineSyncConstants.DATABASE_MAX_ATTEMPTS; attempt++) {
             try {
                 KlineSyncResultDTO result = klinePersistenceService.persist(security, form, klines);
+                attachQualitySafely(security, form, result);
                 result.setDataSource(remoteResult.getDataSource());
                 evictKlineCache(security.getSecurityId(), form.getAdjustType());
                 return result;
@@ -303,6 +333,37 @@ public class QuantMarketService {
         throw lastException;
     }
 
+    private void attachQualitySafely(QuantSecurityEntity security, KlineQueryForm form, KlineSyncResultDTO result) {
+        if (!ADJUST_FORWARD.equals(normalizeAdjustType(form.getAdjustType()))) {
+            return;
+        }
+        try {
+            QuantDataQualityEntity quality = dataQualityService.checkSecurityLocal(security.getSecurityId());
+            if (quality != null) {
+                result.setQualityStatus(quality.getQualityStatus());
+                result.setQualityProblemReason(quality.getProblemReason());
+            }
+            updateFullKlineSyncMarkSafely(security, form, result, quality);
+        } catch (RuntimeException ex) {
+            result.setQualityProblemReason("日K已写入，质量巡检未完成：" + StringUtils.left(StringUtils.defaultString(ex.getMessage(), "未知错误"), 200));
+            log.warn("{}日K已写入，但数据质量巡检失败，不影响本次同步结果: {}", security.getSymbol(), ex.getMessage());
+        }
+    }
+
+    private void updateFullKlineSyncMarkSafely(QuantSecurityEntity security, KlineQueryForm form,
+                                               KlineSyncResultDTO result, QuantDataQualityEntity quality) {
+        if (form.getCount() == null || form.getCount() < QuantKlineSyncConstants.FULL_HISTORY_COUNT) {
+            return;
+        }
+        try {
+            security.setFullKlineSyncedFlag(quality != null && QuantDataQualityStatus.COMPLETE.equals(quality.getQualityStatus()));
+            security.setFullKlineSyncTime(LocalDateTime.now());
+            security.setFullKlineSyncCount(quality == null ? result.getWriteCount() : quality.getActualCount());
+            securityDao.updateById(security);
+        } catch (RuntimeException ex) {
+            log.warn("{}完整日K同步标记更新失败，不影响K线写入和质量结果: {}", security.getSymbol(), ex.getMessage());
+        }
+    }
     private void prepareCalendarSafely(QuantSecurityEntity security) {
         try {
             dataQualityService.prepareCalendarForKlineSync();
@@ -657,3 +718,4 @@ public class QuantMarketService {
         return redisService.generateRedisKey(QUOTE_CACHE_PREFIX, symbol);
     }
 }
+

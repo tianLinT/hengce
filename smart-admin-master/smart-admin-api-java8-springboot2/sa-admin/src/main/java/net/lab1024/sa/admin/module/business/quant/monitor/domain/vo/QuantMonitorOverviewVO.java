@@ -40,6 +40,43 @@ public class QuantMonitorOverviewVO {
         private Integer qualityTotalCount = 0;
         private Integer completeCount = 0;
         private BigDecimal completeRatioPct = BigDecimal.ZERO;
+        private List<DataHealthType> typeHealth = new ArrayList<>();
+        private List<DataHealthTrend> trend7Days = new ArrayList<>();
+    }
+
+    @Data
+    public static class DataHealthType {
+        private String securityType;
+        private String securityTypeLabel;
+        private Integer totalCount = 0;
+        private Integer checkedCount = 0;
+        private Integer completeCount = 0;
+        private Integer missingLatestCount = 0;
+        private Integer middleGapCount = 0;
+        private Integer insufficientHistoryCount = 0;
+        private Integer anomalyCount = 0;
+        private Integer uncheckedCount = 0;
+        private BigDecimal completeRatioPct = BigDecimal.ZERO;
+        private LocalDate latestQuoteDate;
+        private LocalDate expectedTradeDate;
+        private String sampleProblemSymbols;
+    }
+
+    @Data
+    public static class DataHealthTrend {
+        private LocalDate snapshotDate;
+        private String securityType;
+        private String securityTypeLabel;
+        private Integer totalCount = 0;
+        private Integer completeCount = 0;
+        private BigDecimal completeRatioPct = BigDecimal.ZERO;
+        private Integer missingLatestCount = 0;
+        private Integer anomalyCount = 0;
+        private Integer uncheckedCount = 0;
+        private LocalDate latestQuoteDate;
+        private LocalDate expectedTradeDate;
+        private String sampleProblemSymbols;
+        private LocalDateTime checkTime;
     }
 
     @Data
@@ -160,3 +197,6 @@ public class QuantMonitorOverviewVO {
         private Long durationMillis;
     }
 }
+
+
+

@@ -7,6 +7,8 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 量化策略版本实体，将一组因子权重和交易参数保存为可追溯版本。
@@ -45,6 +47,18 @@ public class QuantStrategyVersionEntity {
     /** 不允许启用时给前端展示的明确原因，仅用于接口展示。 */
     @TableField(exist = false)
     private String activationBlockReason;
+    /** 后端汇总的启用证据摘要，仅用于接口展示。 */
+    @TableField(exist = false)
+    private String evidenceSummary;
+    /** 后端汇总的风险标签，仅用于接口展示。 */
+    @TableField(exist = false)
+    private List<String> evidenceRiskTags = new ArrayList<>();
+    /** 最近滚动验证运行ID，仅用于接口展示。 */
+    @TableField(exist = false)
+    private Long latestRollingRunId;
+    /** 最近因子分层验证运行ID，仅用于接口展示。 */
+    @TableField(exist = false)
+    private Long latestFactorLayerRunId;
     /**
      * 趋势因子权重。
      */
@@ -110,3 +124,7 @@ public class QuantStrategyVersionEntity {
      */
     private LocalDateTime updateTime;
 }
+
+
+
+

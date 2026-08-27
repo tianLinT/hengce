@@ -20,6 +20,20 @@
       </article>
     </section>
 
+    <section class="today-playbook">
+      <div class="playbook-main">
+        <span>今日操作顺序</span>
+        <h2>{{ deskFocus.title }}</h2>
+        <p>{{ deskFocus.description }}</p>
+      </div>
+      <div class="playbook-actions">
+        <button v-for="item in todayActions" :key="item.label" type="button" :class="item.tone" @click="go(item.path)">
+          <span>{{ item.label }}</span>
+          <strong>{{ item.value }}</strong>
+          <small>{{ item.detail }}</small>
+        </button>
+      </div>
+    </section>
     <section class="cockpit-grid">
       <article v-for="item in cockpitCards" :key="item.title" class="cockpit-card" :class="item.tone">
         <div class="cockpit-icon"><component :is="item.icon" /></div>
@@ -194,6 +208,31 @@
     if (ratio >= 70) return '需关注';
     return '异常';
   });
+  const deskFocus = computed(() => {
+    if (dataHealthLevel.value === 'status-bad') return { title: '先暂停策略判断，优先修复数据', description: '数据完整度偏低时，候选池、回测和买入建议都可能失真，先进入运行监控处理同步/行情问题。' };
+    if (monitor.riskGate?.buyAllowed === false) return { title: '新增买入闸门关闭，先处理阻断原因', description: monitor.riskGate?.reasons?.[0]?.message || '当前不适合继续新增买入，建议先查看风险闸门和持仓风险。' };
+    if (openAlerts.value.length) return { title: '先处理开放告警，再做新标的筛选', description: `当前还有 ${openAlerts.value.length} 条未解决提醒，优先确认止损、减仓、数据异常或系统告警。` };
+    if (tradePhase.value.name.includes('盘中')) return { title: '盘中以持仓风控和关键标的观察为主', description: '先看持仓风险和分时确认，再决定是否进入候选池做新增观察。' };
+    if (tradePhase.value.name.includes('收盘')) return { title: '收盘后同步日 K，再做复盘和参数验证', description: '适合先确认最新交易日数据，再跑候选池、因子验证和形态复盘。' };
+    return { title: '数据、持仓、候选按顺序检查', description: '先确认数据健康，再看持仓风险，最后进入候选池和研究页面做新机会筛选。' };
+  });
+  const todayActions = computed(() => [
+    {
+      label: '1 数据检查', value: dataHealthText.value,
+      detail: `完整度 ${formatPct(monitor.dataHealth?.completeRatioPct)} · 最新 ${monitor.dataHealth?.latestQuoteDate || '--'}`,
+      tone: dataHealthLevel.value === 'status-ok' ? 'ok' : dataHealthLevel.value === 'status-bad' ? 'bad' : 'warn', path: '/quant/monitor',
+    },
+    {
+      label: '2 持仓风险', value: openAlerts.value.length ? `${openAlerts.value.length} 条待处理` : '暂无未解告警',
+      detail: monitor.riskGate?.reasons?.[0]?.message || `仓位 ${formatPct(portfolio.totalPositionPct)} · 盈亏 ${signedPct(portfolio.totalProfitPct)}`,
+      tone: openAlerts.value.length || monitor.riskGate?.buyAllowed === false ? 'bad' : 'ok', path: '/quant/decision',
+    },
+    {
+      label: '3 候选研究', value: `${watchlistItemCount.value} 个观察`,
+      detail: `策略 ${activeVersion.value?.versionName || '当前配置'} · 市场 ${marketMoodText.value}`,
+      tone: marketBreadth.value.avg > 0 ? 'rise' : marketBreadth.value.avg < 0 ? 'fall' : 'neutral', path: '/quant/decision',
+    },
+  ]);
   const statusRail = computed(() => [
     { label: '交易时段', value: tradePhase.value.name, hint: tradePhase.value.hint, tone: tradePhase.value.tone },
     { label: '行情状态', value: indexQuotes.value.length ? '已接入' : '待刷新', hint: formatTime(marketQuoteTime.value), tone: indexQuotes.value.length ? 'ok' : 'warn' },
@@ -328,7 +367,23 @@
   .trade-status-rail .bad::before { background: #c41f30; }
   .trade-status-rail .info::before { background: #1677ff; }
   .trade-status-rail .neutral::before, .trade-status-rail .unknown::before { background: #98a2b3; }
-  .cockpit-grid { margin-top: 12px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .today-playbook { margin-top: 12px; padding: 16px; border: 1px solid #e3e8ee; border-radius: 14px; background: linear-gradient(135deg, #202939, #344054); color: #fff; display: grid; grid-template-columns: minmax(260px, .85fr) minmax(0, 1.6fr); gap: 16px; box-shadow: 0 14px 30px rgba(18, 25, 38, .12); }
+  .playbook-main { min-width: 0; padding: 2px 4px; display: flex; flex-direction: column; justify-content: center; }
+  .playbook-main span { color: rgba(255,255,255,.66); font-size: 12px; letter-spacing: .8px; }
+  .playbook-main h2 { margin: 6px 0 5px; color: #fff; font-size: 21px; line-height: 1.34; }
+  .playbook-main p { margin: 0; color: rgba(255,255,255,.72); line-height: 1.62; }
+  .playbook-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .playbook-actions button { min-width: 0; min-height: 92px; padding: 13px 14px; border: 1px solid rgba(255,255,255,.13); border-radius: 12px; background: rgba(255,255,255,.08); color: #fff; cursor: pointer; text-align: left; display: flex; flex-direction: column; align-items: flex-start; transition: transform .16s ease, background .16s ease, border-color .16s ease; }
+  .playbook-actions button:hover { transform: translateY(-1px); background: rgba(255,255,255,.13); border-color: rgba(255,255,255,.24); }
+  .playbook-actions span, .playbook-actions strong, .playbook-actions small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .playbook-actions span { color: rgba(255,255,255,.64); font-size: 12px; }
+  .playbook-actions strong { margin-top: 6px; font-size: 19px; line-height: 1.2; }
+  .playbook-actions small { margin-top: 7px; color: rgba(255,255,255,.68); }
+  .playbook-actions .ok { box-shadow: inset 0 0 0 1px rgba(22, 132, 91, .22); }
+  .playbook-actions .warn { box-shadow: inset 0 0 0 1px rgba(212, 136, 6, .24); }
+  .playbook-actions .bad { box-shadow: inset 0 0 0 1px rgba(255, 77, 79, .28); }
+  .playbook-actions .rise { box-shadow: inset 0 0 0 1px rgba(196, 31, 48, .22); }
+  .playbook-actions .fall { box-shadow: inset 0 0 0 1px rgba(22, 132, 91, .22); }  .cockpit-grid { margin-top: 12px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
   .cockpit-card { position: relative; min-height: 132px; padding: 18px; border: 1px solid #e3e8ee; border-radius: 12px; background: linear-gradient(180deg, #fff, #fbfcfe); box-shadow: 0 10px 24px rgba(18, 25, 38, .045); display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 14px; overflow: hidden; }
   .cockpit-card::after { content: ''; position: absolute; inset: auto 0 0; height: 3px; background: #98a2b3; opacity: .78; }
   .cockpit-icon { width: 46px; height: 46px; border-radius: 12px; display: grid; place-items: center; font-size: 22px; background: #f2f4f7; color: #667085; }
@@ -413,7 +468,9 @@
   .system-card.status-bad span i { box-shadow: 0 0 0 4px rgba(196, 31, 48, .12); }
   .system-card.status-unknown::before, .system-card.status-unknown span i { background: #98a2b3; }
   .is-up { color: #c41f30 !important; } .is-down { color: #16845b !important; } .is-flat { color: #59616b !important; }
-  @media (max-width: 1280px) { .metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .cockpit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  @media (max-width: 980px) { .main-grid { grid-template-columns: 1fr; } .trade-status-rail { grid-template-columns: repeat(2, minmax(0, 1fr)); } .quick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .quick-grid button:nth-child(3n) { border-right: 1px solid #edf0f3; } .quick-grid button:nth-child(2n) { border-right: 0; } .system-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 1280px) { .metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .today-playbook { grid-template-columns: 1fr; } .cockpit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 980px) { .main-grid { grid-template-columns: 1fr; } .trade-status-rail { grid-template-columns: repeat(2, minmax(0, 1fr)); } .playbook-actions { grid-template-columns: 1fr; } .quick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .quick-grid button:nth-child(3n) { border-right: 1px solid #edf0f3; } .quick-grid button:nth-child(2n) { border-right: 0; } .system-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 700px) { .quant-home { padding: 12px; } .workspace-header { align-items: flex-start; flex-direction: column; } .header-actions { width: 100%; justify-content: space-between; } .header-actions > div { min-width: 0; text-align: left; } .section-title { align-items: flex-start; flex-direction: column; } .trade-status-rail, .cockpit-grid { grid-template-columns: 1fr; } .index-strip { grid-template-columns: 1fr; } .strip-label { border-right: 0; border-bottom: 1px solid #edf0f3; } .metric-grid, .quick-grid, .system-grid { grid-template-columns: 1fr; } .quick-grid button { border-right: 0 !important; } }
 </style>
+
+

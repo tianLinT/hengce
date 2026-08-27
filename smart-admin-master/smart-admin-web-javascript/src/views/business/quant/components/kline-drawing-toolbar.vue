@@ -122,13 +122,15 @@
 
 <style scoped lang="less">
   .drawing-toolbar {
+    position: relative;
+    z-index: 5;
     display: flex;
     align-items: center;
     min-height: 42px;
     padding: 5px 12px;
     border-bottom: 1px solid #343a43;
     background: #20242a;
-    box-shadow: inset 0 -1px rgba(0, 0, 0, .18);
+    box-shadow: 0 8px 18px rgba(0, 0, 0, .16), inset 0 -1px rgba(0, 0, 0, .18);
   }
   .drawing-tool-group, .drawing-style-group { display: flex; align-items: center; gap: 3px; }
   .drawing-tool-button {

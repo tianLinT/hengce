@@ -70,7 +70,7 @@
         <strong>{{ filteredEvents.length }}<small v-if="newsFilter || newsMedia !== 'ALL'"> / {{ analysis.events.length }}</small></strong>
       </div>
       <div class="summary-source">
-        <span>{{ analysis.marketSource || '--' }}</span>
+        <span>公开行情</span>
         <span>更新于 {{ analysis.dataTime || '--' }}</span>
       </div>
     </section>
@@ -114,7 +114,7 @@
             <template v-else-if="column.dataIndex === 'action'">
               <div class="sector-actions">
                 <a-button type="link" size="small" title="加载该板块关联股票" @click="showSectorSecurities(record)">关联股票</a-button>
-                <a-button type="link" size="small" :href="sectorQuoteUrl(record)" target="_blank" title="打开东方财富板块行情">
+                <a-button type="link" size="small" :href="sectorQuoteUrl(record)" target="_blank" title="打开板块行情">
                   第三方 <ExportOutlined />
                 </a-button>
               </div>
@@ -127,7 +127,7 @@
       <section class="analysis-section event-section">
         <div class="section-header">
           <div><NotificationOutlined /><h2>{{ newsTitle }}</h2></div>
-          <span>{{ analysis.newsSource || '--' }}</span>
+          <span>公开资讯</span>
         </div>
         <div class="event-filter">
           <a-input v-model:value="newsFilter" allow-clear placeholder="筛选标题、摘要或媒体">
@@ -142,8 +142,8 @@
               <strong v-else class="event-title">{{ item.title }}</strong>
               <p v-if="item.summary">{{ item.summary }}</p>
               <div class="event-meta">
-                <a v-if="item.sourceUrl" :href="item.sourceUrl" target="_blank" rel="noopener noreferrer" title="查看来源">{{ item.mediaName || '公开资讯' }} <ExportOutlined /></a>
-                <span v-else>{{ item.mediaName || '公开资讯' }}</span>
+                <a v-if="item.sourceUrl" :href="item.sourceUrl" target="_blank" rel="noopener noreferrer" title="查看来源">公开资讯 <ExportOutlined /></a>
+                <span v-else>公开资讯</span>
                 <time>{{ item.publishTime }}</time>
               </div>
             </article>
@@ -199,7 +199,7 @@
       </div>
     </section>
 
-    <div class="risk-note">行情与资讯来自第三方公开数据源，仅用于研究参考；历史筛选不代表当日可成交价格，任何真实交易均需人工确认。</div>
+    <div class="risk-note">行情与资讯来自公开市场数据，仅用于研究参考；历史筛选不代表当日可成交价格，任何真实交易均需人工确认。</div>
   </div>
 </template>
 
@@ -278,8 +278,9 @@
     return analysis.relatedSectors.filter((item) => `${item.sectorName || ''} ${item.sectorType || ''}`.toLowerCase().includes(filter));
   });
   const newsMediaOptions = computed(() => [
-    { label: '全部媒体', value: 'ALL' },
-    ...Array.from(new Set(analysis.events.map((item) => item.mediaName || '公开资讯'))).map((value) => ({ label: value, value })),
+    { label: '全部资讯', value: 'ALL' },
+    ...Array.from(new Set(analysis.events.map((item) => item.mediaName || '公开资讯')))
+      .map((value, index) => ({ label: `资讯来源${index + 1}`, value })),
   ]);
   const filteredEvents = computed(() => {
     const filter = newsFilter.value.trim().toLowerCase();
@@ -503,3 +504,8 @@
     .section-filter .ant-input-affix-wrapper, .event-filter .ant-select { width: 100% !important; max-width: none; }
   }
 </style>
+
+
+
+
+

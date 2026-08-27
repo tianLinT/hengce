@@ -59,6 +59,7 @@ public class QuantMonitorService {
     @Resource private QuantDataSourceRepresentativeProbeService representativeProbeService;
     @Resource private QuantOpsHealthService opsHealthService;
     @Resource private QuantSyncDashboardService syncDashboardService;
+    @Resource private QuantDataHealthSnapshotService dataHealthSnapshotService;
 
     public ResponseDTO<QuantMonitorOverviewVO> overview() {
         Long employeeId = currentEmployeeId();
@@ -165,6 +166,8 @@ public class QuantMonitorService {
         overview.getDataHealth().setQualityTotalCount(snapshot.getQualityTotalCount());
         overview.getDataHealth().setCompleteCount(snapshot.getCompleteCount());
         overview.getDataHealth().setCompleteRatioPct(snapshot.getCompleteRatioPct());
+        overview.getDataHealth().setTypeHealth(dataHealthSnapshotService.currentTypeHealth());
+        overview.getDataHealth().setTrend7Days(dataHealthSnapshotService.recentTrends(7));
         overview.getTaskHealth().setLatestTaskStatus(snapshot.getLatestTaskStatus());
         overview.getTaskHealth().setLatestTaskMessage(snapshot.getLatestTaskMessage());
         overview.getTaskHealth().setLatestTaskTime(snapshot.getLatestTaskTime());
@@ -282,3 +285,4 @@ public class QuantMonitorService {
         return employeeId;
     }
 }
+

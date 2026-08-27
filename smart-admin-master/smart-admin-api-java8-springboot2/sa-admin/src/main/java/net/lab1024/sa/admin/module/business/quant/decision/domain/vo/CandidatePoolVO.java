@@ -36,6 +36,14 @@ public class CandidatePoolVO {
     private Boolean fundFlowAvailable;
     private String scanScope;
     private String dataNote;
+    /** 是否启用行业分散展示。 */
+    private Boolean industryDiversified;
+    /** 同一行业优先入选软上限；0 表示不限制。 */
+    private Integer industryDiversifyCap;
+    /** 本次最终展示覆盖的行业数量。 */
+    private Integer selectedIndustryCount;
+    /** 达标候选的行业分布摘要。 */
+    private List<QuantCandidateIndustryStatsVO> industryStats = new ArrayList<>();
     /** 候选池本次扫描是否允许被解释为新增买入候选。 */
     private Boolean buyAllowed;
     /** 统一门禁关闭或账户风控阻断原因。 */
@@ -43,3 +51,4 @@ public class CandidatePoolVO {
     private List<String> diagnostics = new ArrayList<>();
     private List<QuantCandidateVO> candidates = new ArrayList<>();
 }
+

@@ -9,15 +9,15 @@ const API_ERROR_TOAST_STATE = new Map();
 const TICKFLOW_RATE_LIMIT_REG = /TickFlow.*(免费额度|调用上限|每分钟|限流)/i;
 const DATA_SOURCE_ERROR_REG = /^【数据源：([^】]+)】(.+)$/;
 const DATA_SOURCE_ERROR_TEXT = {
-  限流: '数据源限流，稍后刷新',
-  超时: '数据源响应超时，稍后重试',
-  空数据: '数据源返回空数据，可能暂无覆盖',
-  字段变更: '上游字段疑似变化，请检查服务',
+  限流: '行情服务繁忙，稍后刷新',
+  超时: '行情服务响应超时，稍后重试',
+  空数据: '暂无可用行情数据，可能暂未覆盖',
+  字段变更: '行情服务返回变化，请稍后重试',
   无覆盖: '当前标的或周期暂未覆盖',
-  服务不可用: '数据源服务不可用，请检查服务',
-  配置未启用: '数据源配置未启用或缺配置',
-  熔断中: '数据源熔断保护中，等待恢复',
-  未知异常: '数据源异常',
+  服务不可用: '行情服务暂时不可用，请稍后重试',
+  配置未启用: '服务配置暂不可用，请联系管理员',
+  熔断中: '行情服务保护中，等待恢复',
+  未知异常: '行情服务异常',
 };
 const DATA_SOURCE_COOLDOWN = {
   限流: 60_000,
@@ -49,11 +49,11 @@ function showApiErrorToast(rawMessage, fallback = '请求失败') {
   if (now - lastTime < cooldown) return;
   API_ERROR_TOAST_STATE.set(key, now);
   if (dataSourceError) {
-    message.warning(`${DATA_SOURCE_ERROR_TEXT[dataSourceError.category] || DATA_SOURCE_ERROR_TEXT.未知异常}：${dataSourceError.detail}`);
+    message.warning(DATA_SOURCE_ERROR_TEXT[dataSourceError.category] || DATA_SOURCE_ERROR_TEXT.未知异常);
     return;
   }
   message[isRateLimit ? 'warning' : 'error'](
-    isRateLimit ? 'TickFlow 免费额度达到每分钟上限，已暂停重复提醒 60 秒；稍后刷新即可。' : text
+    isRateLimit ? '行情服务请求较频繁，已暂停重复提醒 60 秒；稍后刷新即可。' : text
   );
 }
 const client = axios.create({
@@ -98,3 +98,5 @@ export const download = (url, filename) => client.get(url, { responseType: 'blob
   link.click();
   URL.revokeObjectURL(link.href);
 });
+
+
