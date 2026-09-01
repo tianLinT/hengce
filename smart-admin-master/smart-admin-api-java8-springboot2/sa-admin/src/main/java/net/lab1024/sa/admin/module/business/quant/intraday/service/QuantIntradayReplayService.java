@@ -36,7 +36,6 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -433,56 +432,7 @@ public class QuantIntradayReplayService {
     }
 
     private List<String> intradayBenchmarkCandidates(QuantSecurityEntity security) {
-        String code = security == null || security.getCode() == null ? "" : security.getCode().trim();
-        String type = security == null || security.getSecurityType() == null ? "" : security.getSecurityType();
-        String styleTag = security == null || security.getStyleTag() == null ? "" : security.getStyleTag().trim();
-        String industryText = ((security == null || security.getIndustryName() == null ? "" : security.getIndustryName())
-                + " " + (security == null || security.getConceptNames() == null ? "" : security.getConceptNames())).trim();
-        LinkedHashSet<String> candidates = new LinkedHashSet<>();
-        if ("ETF".equalsIgnoreCase(type)) {
-            addBroadBenchmarkCandidates(candidates);
-            return new ArrayList<>(candidates);
-        }
-        addIndustryBenchmarkCandidates(candidates, industryText);
-        addStyleBenchmarkCandidates(candidates, code, styleTag);
-        addBroadBenchmarkCandidates(candidates);
-        return new ArrayList<>(candidates);
-    }
-
-    private void addIndustryBenchmarkCandidates(LinkedHashSet<String> candidates, String text) {
-        if (containsAny(text, "银行")) addCandidates(candidates, "512800.SH", "515020.SH", "510300.SH");
-        if (containsAny(text, "证券", "券商", "非银金融")) addCandidates(candidates, "512880.SH", "512000.SH", "510300.SH");
-        if (containsAny(text, "半导体", "芯片", "集成电路")) addCandidates(candidates, "512480.SH", "159995.SZ", "588000.SH");
-        if (containsAny(text, "医药", "医疗", "生物", "创新药")) addCandidates(candidates, "512010.SH", "159929.SZ", "510300.SH");
-        if (containsAny(text, "军工", "国防")) addCandidates(candidates, "512660.SH", "510300.SH");
-        if (containsAny(text, "新能源", "电池", "光伏", "锂电")) addCandidates(candidates, "516160.SH", "515790.SH", "159857.SZ", "510300.SH");
-        if (containsAny(text, "白酒", "食品", "饮料", "消费")) addCandidates(candidates, "512690.SH", "515170.SH", "510300.SH");
-        if (containsAny(text, "房地产", "地产")) addCandidates(candidates, "512200.SH", "510300.SH");
-        if (containsAny(text, "有色", "煤炭", "钢铁", "资源")) addCandidates(candidates, "512400.SH", "515220.SH", "515210.SH", "510300.SH");
-        if (containsAny(text, "传媒", "游戏", "影视")) addCandidates(candidates, "512980.SH", "516010.SH", "510500.SH");
-        if (containsAny(text, "计算机", "软件", "人工智能", "数字", "信创")) addCandidates(candidates, "512720.SH", "159819.SZ", "515070.SH", "510500.SH");
-    }
-
-    private void addStyleBenchmarkCandidates(LinkedHashSet<String> candidates, String code, String styleTag) {
-        if ("STAR".equalsIgnoreCase(styleTag) || code.startsWith("688")) addCandidates(candidates, "588000.SH", "510300.SH", "510500.SH");
-        if ("CHINEXT".equalsIgnoreCase(styleTag) || code.startsWith("300") || code.startsWith("301")) addCandidates(candidates, "159915.SZ", "159919.SZ", "510300.SH");
-        if ("BSE".equalsIgnoreCase(styleTag)) addCandidates(candidates, "510500.SH", "510300.SH");
-        if (code.startsWith("002") || code.startsWith("003") || code.startsWith("00")) addCandidates(candidates, "159919.SZ", "510500.SH", "510300.SH");
-    }
-
-    private void addBroadBenchmarkCandidates(LinkedHashSet<String> candidates) {
-        addCandidates(candidates, "510300.SH", "510500.SH", "159919.SZ");
-    }
-
-    private void addCandidates(LinkedHashSet<String> candidates, String... symbols) {
-        if (symbols == null) return;
-        for (String symbol : symbols) if (symbol != null && !symbol.trim().isEmpty()) candidates.add(symbol);
-    }
-
-    private boolean containsAny(String text, String... keywords) {
-        if (text == null || text.trim().isEmpty() || keywords == null) return false;
-        for (String keyword : keywords) if (keyword != null && !keyword.isEmpty() && text.contains(keyword)) return true;
-        return false;
+        return QuantBenchmarkCandidateResolver.resolve(security);
     }
     private LocalDateTime end(MinuteKlineVO bar) { return bar.getBarEnd() == null ? bar.getTime() : bar.getBarEnd(); }
     private LocalDateTime start(MinuteKlineVO bar, QuantIntradayStrategyConfigEntity config) {

@@ -12,6 +12,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.form.Candidate
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPositionEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidatePoolVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayerValidationResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorScoreVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantCandidateIndustryStatsVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantCandidateVO;
@@ -77,11 +78,24 @@ public class QuantCandidateService {
     @Resource
     private QuantStrategyVersionService quantStrategyVersionService;
     @Resource
+    private QuantFactorConfigService factorConfigService;
+    @Resource
+    private QuantCandidateEvidenceService candidateEvidenceService;
+    @Resource
+    private QuantCandidateRankSnapshotService candidateRankSnapshotService;
+    @Resource
+    private QuantMlInferenceService mlInferenceService;
+    @Resource
     private QuantRiskGateService riskGateService;
     @Resource
     private QuantDataQualityService quantDataQualityService;
     @Resource
     private QuantMarketService quantMarketService;
+    @Resource
+    private QuantCandidateCrossSectionService candidateCrossSectionService = new QuantCandidateCrossSectionService();
+    @Resource
+    private QuantCandidateRankingStabilityEngine candidateRankingStabilityEngine =
+            new QuantCandidateRankingStabilityEngine();
     private Clock clock = Clock.system(ZoneId.of("Asia/Shanghai"));
 
     public ResponseDTO<CandidatePoolVO> scan(CandidateQueryForm form) {
@@ -98,11 +112,10 @@ public class QuantCandidateService {
         int limit = query.getLimit() == null ? 20 : query.getLimit();
         BigDecimal minAverageAmount = query.getMinAverageAmount() == null ? BigDecimal.ZERO : query.getMinAverageAmount();
         LocalDateTime generatedAt = LocalDateTime.now(clock);
+        Long activeVersionId = fixedConfig == null ? activeStrategyVersionId() : null;
 
         QuantRiskGateResult gateResult = null;
         if (fixedConfig == null && riskGateService != null) {
-            Long activeVersionId = quantStrategyVersionService == null ? null : quantStrategyVersionService.list().stream()
-                    .filter(item -> Boolean.TRUE.equals(item.getActiveFlag())).map(item -> item.getVersionId()).findFirst().orElse(null);
             QuantRiskGateService.EvaluationSnapshot gateSnapshot = riskGateService.evaluateCurrent("FACTOR_VERSION", activeVersionId);
             gateResult = gateSnapshot.getResult();
         }
@@ -187,7 +200,42 @@ public class QuantCandidateService {
             highestScore = highestCloseScore;
         }
 
-        sortCandidates(qualified);
+        int totalUniverseCount = grouped.size() + dataQualityExcludedCount;
+        BigDecimal coveragePct = totalUniverseCount == 0 ? BigDecimal.ZERO
+                : BigDecimal.valueOf(grouped.size()).multiply(ONE_HUNDRED)
+                .divide(BigDecimal.valueOf(totalUniverseCount), 2, RoundingMode.HALF_UP);
+        boolean fullMarketComparable = coveragePct.compareTo(FULL_MARKET_COVERAGE_PCT) >= 0;
+        candidateCrossSectionService.rank(qualified, fullMarketComparable);
+        QuantCandidateRankingStabilityEngine.Result stabilityResult =
+                new QuantCandidateRankingStabilityEngine.Result(Collections.emptyList(), Collections.emptyList(), false);
+        boolean rankingHistoryAvailable = true;
+        String strategyKey = activeVersionId == null ? "CURRENT" : "VERSION:" + activeVersionId;
+        if (fixedConfig == null) {
+            QuantFactorConfigEntity rankingConfig = factorConfigService == null ? null : factorConfigService.getConfig();
+            FactorLayerValidationResultVO validation = candidateEvidenceService == null
+                    ? null : candidateEvidenceService.latest(activeVersionId, securityType);
+            QuantCandidateRankSnapshotService.HistoryResult history = candidateRankSnapshotService == null
+                    ? new QuantCandidateRankSnapshotService.HistoryResult(Collections.emptyMap(), false)
+                    : candidateRankSnapshotService.load(requestOwnerId(), strategyKey, securityType, completedDate,
+                    qualified.stream().map(QuantCandidateVO::getSecurityId).filter(item -> item != null)
+                            .collect(Collectors.toList()));
+            rankingHistoryAvailable = history.isStorageAvailable();
+            stabilityResult = candidateRankingStabilityEngine.rank(
+                    qualified, rankingConfig, validation, history.getHistories(), fullMarketComparable);
+        } else {
+            for (QuantCandidateVO candidate : qualified) {
+                candidate.setRawRecommendationScore(candidate.getRecommendationScore());
+                candidate.setStabilityAdjustedScore(candidate.getRecommendationScore());
+            }
+        }
+        QuantMlInferenceService.Result mlResult = QuantMlInferenceService.Result.noModel("固定参数模拟不加载挑战者模型");
+        if (fixedConfig == null && mlInferenceService != null) {
+            Map<Long, List<QuantDailyQuoteEntity>> mlQuoteMap = evaluated.stream()
+                    .filter(item -> item.info != null && item.info.getSecurityId() != null)
+                    .collect(Collectors.toMap(item -> item.info.getSecurityId(), item -> item.quotes,
+                            (left, right) -> left, LinkedHashMap::new));
+            mlResult = mlInferenceService.enrich(qualified, mlQuoteMap);
+        }
         assignIndustryRanks(qualified);
         int qualifiedCount = qualified.size();
         int industryCap = industryDiversifyCap(limit, securityType);
@@ -195,12 +243,13 @@ public class QuantCandidateService {
         int selectedIndustryCount = countSelectedIndustries(resultList);
         List<QuantCandidateIndustryStatsVO> industryStats = buildIndustryStats(qualified, resultList);
         for (int i = 0; i < resultList.size(); i++) resultList.get(i).setRank(i + 1);
+        if (fixedConfig == null && candidateRankSnapshotService != null && "CLOSE".equals(mode)
+                && fullMarketComparable) {
+            rankingHistoryAvailable = candidateRankSnapshotService.save(
+                    requestOwnerId(), strategyKey, activeVersionId, securityType,
+                    completedDate, qualified, resultList) && rankingHistoryAvailable;
+        }
 
-        int totalUniverseCount = grouped.size() + dataQualityExcludedCount;
-        BigDecimal coveragePct = totalUniverseCount == 0 ? BigDecimal.ZERO
-                : BigDecimal.valueOf(grouped.size()).multiply(ONE_HUNDRED)
-                .divide(BigDecimal.valueOf(totalUniverseCount), 2, RoundingMode.HALF_UP);
-        boolean fullMarketComparable = coveragePct.compareTo(FULL_MARKET_COVERAGE_PCT) >= 0;
         if (!fullMarketComparable) {
             for (QuantCandidateVO candidate : resultList) {
                 candidate.getRisks().add(0, "当前仅覆盖" + coveragePct + "%标的，排名只在本地样本内有效");
@@ -240,6 +289,17 @@ public class QuantCandidateService {
         result.setIndustryDiversifyCap(industryCap);
         result.setSelectedIndustryCount(selectedIndustryCount);
         result.setIndustryStats(industryStats);
+        result.setRankingMethodVersion(QuantCandidateRankingStabilityEngine.METHOD_VERSION);
+        result.setRankingHistoryAvailable(rankingHistoryAvailable);
+        result.setStrategyVersionId(activeVersionId);
+        result.setHorizonEvidences(stabilityResult.getHorizonEvidences());
+        result.setGroupStabilities(stabilityResult.getGroupStabilities());
+        result.setChallengerModelAvailable(mlResult.isModelAvailable());
+        result.setChallengerModelStorageAvailable(mlResult.isStorageAvailable());
+        result.setChallengerModelVersion(mlResult.getModelVersion());
+        result.setChallengerModelStatus(mlResult.getStatus());
+        result.setChallengerPredictedCount(mlResult.getPredictedCount());
+        result.setChallengerModelNote(mlResult.getNote());
         result.setDiagnostics(buildDiagnostics(grouped.size(), scannedCount, qualifiedCount, insufficientHistoryCount,
                 staleQuoteCount, excludedNameCount, lowLiquidityCount, insufficientMetricCount, belowScoreCount,
                 highestScore, completedDate, minScore, minAverageAmount));
@@ -250,8 +310,23 @@ public class QuantCandidateService {
             result.getDiagnostics().add(0, dataQualityExcludedCount + "只标的因数据未检查或质量不合格被跳过，可到标的中心查看原因并重试");
         }
         if (industryCap > 0 && qualifiedCount > 0) {
-            result.getDiagnostics().add(0, "已启用行业分散推荐：优先按评分排序，同一行业默认最多" + industryCap
+            result.getDiagnostics().add(0, "已启用横截面与行业分散推荐：优先按行业内分位和行业中性推荐分排序，同一行业默认最多" + industryCap
                     + "只；本次入选覆盖" + selectedIndustryCount + "个行业，避免单一行业霸榜");
+        }
+        if (fixedConfig == null && !stabilityResult.isMultiHorizonAvailable()) {
+            result.getDiagnostics().add(0, "当前启用策略缺少至少两个有效的5/10/20日横截面验证周期，候选分未做多周期调整");
+        }
+        if (fixedConfig == null && !rankingHistoryAvailable) {
+            result.getDiagnostics().add(0, "候选排名历史不可用，连续性和换手判断已降级；请执行20260829候选排名快照增量SQL");
+        }
+        if (fixedConfig == null && stabilityResult.isMultiHorizonAvailable()) {
+            result.getDiagnostics().add(0, "候选已按5/10/20日证据、连续观察、排名跳变和换手惩罚生成稳定推荐分");
+        }
+        if (fixedConfig == null && mlResult.isModelAvailable()) {
+            result.getDiagnostics().add(0, "挑战者模型" + mlResult.getModelVersion() + "已旁路预测"
+                    + mlResult.getPredictedCount() + "只A股，仅用于前向观察，不影响正式排序");
+        } else if (fixedConfig == null && !mlResult.isStorageAvailable()) {
+            result.getDiagnostics().add(0, mlResult.getNote());
         }
         if (intraday != null) {
             result.getDiagnostics().add(0, "盘中模式仅复评当前持仓" + intraday.positionCount + "只和日线候选" + intraday.closeCandidateCount + "只，避免全市场分钟级请求");
@@ -266,6 +341,27 @@ public class QuantCandidateService {
         applyPoolBuyGate(result, resultList, gateResult);
         result.setCandidates(resultList);
         return ResponseDTO.ok(result);
+    }
+
+    private Long activeStrategyVersionId() {
+        if (quantStrategyVersionService == null) return null;
+        try {
+            return quantStrategyVersionService.list().stream()
+                    .filter(item -> Boolean.TRUE.equals(item.getActiveFlag()))
+                    .map(item -> item.getVersionId()).findFirst().orElse(null);
+        } catch (Exception e) {
+            log.warn("load active strategy version for candidate ranking failed", e);
+            return null;
+        }
+    }
+
+    private Long requestOwnerId() {
+        try {
+            Long ownerId = AdminRequestUtil.getRequestUserId();
+            return ownerId == null ? 0L : ownerId;
+        } catch (Exception ignored) {
+            return 0L;
+        }
     }
     /**
      * 将全市场候选日K拆成小批次读取，避免单条SQL返回约四十万行导致连接或驱动缓冲区中断。
@@ -464,13 +560,6 @@ public class QuantCandidateService {
         boolean afternoon = !time.isBefore(LocalTime.of(13, 0)) && !time.isAfter(LocalTime.of(15, 0));
         return morning || afternoon;
     }
-
-    private void sortCandidates(List<QuantCandidateVO> candidates) {
-        candidates.sort(Comparator.comparing(QuantCandidateVO::getTotalScore).reversed()
-                .thenComparing(QuantCandidateVO::getSectorMainNetInflow, Comparator.nullsLast(Comparator.reverseOrder()))
-                .thenComparing(QuantCandidateVO::getAverageAmount20, Comparator.nullsLast(Comparator.reverseOrder())));
-    }
-
 
     /**
      * 候选池默认做行业分散：先保留高分排序，再对同一行业设置软上限。

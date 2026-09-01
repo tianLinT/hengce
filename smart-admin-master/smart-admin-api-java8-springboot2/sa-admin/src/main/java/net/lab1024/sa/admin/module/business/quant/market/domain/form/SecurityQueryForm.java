@@ -19,4 +19,6 @@ public class SecurityQueryForm extends PageParam {
     private String styleTag;
     @Schema(description = "COMPLETE/INSUFFICIENT_HISTORY/MISSING_LATEST/MIDDLE_GAP/PRICE_ANOMALY/SYNC_FAILED/UNCHECKED")
     private String qualityStatus;
+    @Schema(description = "是否包含停牌、退市等当前不可交易标的；默认false")
+    private Boolean includeInactive;
 }

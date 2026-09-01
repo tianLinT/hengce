@@ -4,6 +4,7 @@ import lombok.Data;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -23,6 +24,13 @@ public class QuantFactorRecommendationVO {
     private QuantFactorConfigEntity proposedConfig;
     private QuantFactorRecommendationBacktestVO backtest;
     private QuantFactorRecommendationBacktestVO outOfSampleBacktest;
+    private List<FactorWeightEvidenceVO> factorEvidences = new ArrayList<>();
+    private LocalDate dataCutoffDate;
+    private LocalDate trainingStartDate;
+    private LocalDate trainingEndDate;
+    private String methodVersion;
+    private String codeVersion;
+    private Boolean observationOnly = true;
     private List<String> reasons = new ArrayList<>();
     private List<String> riskTags = new ArrayList<>();
     private List<String> nextSteps = new ArrayList<>();

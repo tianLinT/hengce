@@ -198,6 +198,7 @@ public class QuantMonitorService {
         akshareMarketDataClient.probeHealth(false);
         representativeProbeService.probe(false);
         overview.setDataSources(dataSourceHealthService.list());
+        overview.setDataSourceDiagnostics(dataSourceHealthService.diagnostics());
         overview.setOpsHealth(opsHealthService.build(overview.getDataSources()));
         overview.setSyncDashboard(syncDashboardService.build());
         return overview;
@@ -214,6 +215,7 @@ public class QuantMonitorService {
         snapshot.put("drift60", overview.getDrift60());
         snapshot.put("industryConcentrationStatus", overview.getIndustryConcentrationStatus());
         snapshot.put("dataSources", overview.getDataSources());
+        snapshot.put("dataSourceDiagnostics", overview.getDataSourceDiagnostics());
         snapshot.put("opsHealth", overview.getOpsHealth());
         snapshot.put("syncDashboard", overview.getSyncDashboard());
         snapshot.put("strategies", overview.getStrategies());
@@ -285,4 +287,3 @@ public class QuantMonitorService {
         return employeeId;
     }
 }
-

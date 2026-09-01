@@ -90,5 +90,57 @@ class IndexDataServiceTest(unittest.TestCase):
         self.assertIn("上一次成功缓存", result["warnings"][0])
 
 
+    def test_snapshot_uses_shared_contract_and_aggregates_period(self):
+        service = IndexDataService()
+        trend = {
+            "source": "TEST",
+            "prevClose": 9.8,
+            "dataTime": "2026-07-30 09:35:01",
+            "stale": False,
+            "warnings": [],
+            "points": [
+                {
+                    "time": "2026-07-30 09:30:00",
+                    "openPrice": 10,
+                    "highPrice": 10.2,
+                    "lowPrice": 9.9,
+                    "closePrice": 10.1,
+                    "volume": 100,
+                    "amount": 1000,
+                },
+                {
+                    "time": "2026-07-30 09:31:00",
+                    "openPrice": 10.1,
+                    "highPrice": 10.4,
+                    "lowPrice": 10,
+                    "closePrice": 10.3,
+                    "volume": 200,
+                    "amount": 2100,
+                },
+                {
+                    "time": "2026-07-30 13:01:00",
+                    "openPrice": 10.3,
+                    "highPrice": 10.7,
+                    "lowPrice": 10.2,
+                    "closePrice": 10.6,
+                    "volume": 300,
+                    "amount": 3200,
+                },
+            ],
+        }
+        with patch.object(service, "trend", return_value=trend):
+            result = service.snapshot("000300.SH", "5")
+
+        self.assertEqual("INDEX", result["securityType"])
+        self.assertEqual("5", result["period"])
+        self.assertEqual(2, len(result["minuteBars"]))
+        self.assertEqual(10, result["minuteBars"][0]["openPrice"])
+        self.assertEqual(10.4, result["minuteBars"][0]["highPrice"])
+        self.assertEqual(300, result["minuteBars"][0]["volume"])
+        self.assertEqual(10.6, result["quote"]["lastPrice"])
+
+    def test_snapshot_rejects_unsupported_period(self):
+        with self.assertRaisesRegex(Exception, "period仅支持"):
+            IndexDataService().snapshot("000300.SH", "2")
 if __name__ == "__main__":
     unittest.main()

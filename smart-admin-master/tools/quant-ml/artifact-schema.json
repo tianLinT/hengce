@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hengce Quant ML Artifact V1",
+  "type": "object",
+  "required": ["schema_version", "payload_sha256", "payload"],
+  "properties": {
+    "schema_version": {
+      "const": "hengce.quant.ml-artifact.v1"
+    },
+    "payload_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "payload": {
+      "type": "string",
+      "description": "Canonical compact JSON. SHA-256 is calculated from the exact UTF-8 bytes of this string."
+    }
+  },
+  "additionalProperties": false
+}

@@ -9,6 +9,8 @@ This service provides one-security-at-a-time quotes, minute bars, the current in
     pip install -r requirements.txt
     start.bat
 
+安装新依赖或拉取更新后，需要先重新执行 `pip install -r requirements.txt`。日常重启可直接运行 `restart-akshare.bat`。
+
 After startup:
 
 - Health: http://127.0.0.1:18081/health
@@ -25,3 +27,4 @@ After startup:
 - News combines related-security news, Eastmoney financial flashes, and CLS flashes exposed by AKShare.
 - News is filtered by trade date and topic keywords, deduplicated by headline, and cached for 60 seconds.
 - Public news and market data are research inputs only and are not trading instructions.
+- 当前行业依次使用 BaoStock、东方财富和新浪降级；历史行业快照只允许 BaoStock，避免当前行业倒灌历史。

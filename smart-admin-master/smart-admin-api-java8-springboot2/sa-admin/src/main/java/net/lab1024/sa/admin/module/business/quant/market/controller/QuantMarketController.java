@@ -24,6 +24,8 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityCoverageVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituBatchRefreshStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituStockDataVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantIndustryBackfillStatusVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantSecurityEnrichmentStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantKlineDrawingService;
@@ -32,6 +34,9 @@ import net.lab1024.sa.admin.module.business.quant.market.service.QuantPatternBac
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantRealtimeMarketService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityMasterDataService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecuritySyncService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityEnrichmentService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantIndustrySyncService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantIndustryHistoryBackfillService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituBatchRefreshService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituDataService;
@@ -45,10 +50,12 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.format.annotation.DateTimeFormat;
 
 import javax.annotation.Resource;
 import javax.validation.Valid;
 import java.util.List;
+import java.time.LocalDate;
 
 @RestController
 @RequestMapping("/quant/security")
@@ -77,6 +84,12 @@ public class QuantMarketController {
     private QuantSecurityMasterDataService quantSecurityMasterDataService;
     @Resource
     private QuantSecuritySyncService quantSecuritySyncService;
+    @Resource
+    private QuantIndustrySyncService quantIndustrySyncService;
+    @Resource
+    private QuantIndustryHistoryBackfillService quantIndustryHistoryBackfillService;
+    @Resource
+    private QuantSecurityEnrichmentService quantSecurityEnrichmentService;
 
     @PostMapping("/query")
     @Operation(summary = "分页查询标的", description = "按代码、名称、证券类型和市场查询本地A股、ETF、可转债及指数主数据。")
@@ -96,7 +109,7 @@ public class QuantMarketController {
     @Operation(summary = "增量同步A股、ETF、可转债与指数标的", description = "AKShare优先、TickFlow降级拉取A股/ETF/可转债/指数资料；只写入新增或变更标的，并保留任务与失败明细。")
     @SaCheckPermission("quant:security:sync")
     public ResponseDTO<String> sync() {
-        return quantSecuritySyncService.syncIncremental();
+        return quantSecuritySyncService.startIncrementalAsync();
     }
 
     @GetMapping("/sync/tasks")
@@ -119,6 +132,90 @@ public class QuantMarketController {
     public ResponseDTO<String> refreshMasterData() {
         return ResponseDTO.okMsg(quantSecurityMasterDataService.refreshIndustryStyleFromExistingData());
     }
+
+    @PostMapping("/masterData/industry/sync")
+    @Operation(summary = "启动股票行业快照同步", description = "后台执行BaoStock优先、东方财富与新浪降级的当前行业同步；新浪只补充缺失行业，不覆盖已有有效分类。质量门槛达标后才更新当前行业并记录有效期历史。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> syncIndustry() {
+        if (!quantIndustrySyncService.startCurrentSyncAsync()) {
+            return ResponseDTO.userErrorParam("当前行业同步任务正在执行，请勿重复启动");
+        }
+        return ResponseDTO.okMsg("当前行业同步任务已在后台启动");
+    }
+
+    @GetMapping("/masterData/industry/sync/status")
+    @Operation(summary = "查询当前行业同步状态")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantIndustrySyncService.CurrentSyncStatus> industrySyncStatus() {
+        return ResponseDTO.ok(quantIndustrySyncService.getCurrentSyncStatus());
+    }
+
+    @PostMapping("/masterData/enrichment/start")
+    @Operation(summary = "启动官方标的资料补全", description = "后台分批读取巨潮资讯公司概况和统一行业历史，补齐上市日期、当前行业和行业有效期。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> startSecurityEnrichment() {
+        if (!quantSecurityEnrichmentService.startIncompleteAsync()) {
+            return ResponseDTO.userErrorParam("官方资料补全任务正在执行，请勿重复启动");
+        }
+        return ResponseDTO.okMsg(quantSecurityEnrichmentService.getStatus().getMessage());
+    }
+
+    @PostMapping("/masterData/enrichment/pause")
+    @Operation(summary = "暂停官方标的资料补全")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> pauseSecurityEnrichment() {
+        if (!quantSecurityEnrichmentService.pause()) {
+            return ResponseDTO.userErrorParam("当前没有可暂停的官方资料补全任务");
+        }
+        return ResponseDTO.okMsg("暂停请求已提交，将在当前标的完成后暂停");
+    }
+
+    @PostMapping("/masterData/enrichment/resume")
+    @Operation(summary = "继续官方标的资料补全")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> resumeSecurityEnrichment() {
+        if (!quantSecurityEnrichmentService.resumeAsync()) {
+            return ResponseDTO.userErrorParam("当前没有可继续的官方资料补全任务");
+        }
+        return ResponseDTO.okMsg("官方资料补全任务已继续");
+    }
+
+    @PostMapping("/masterData/enrichment/retry")
+    @Operation(summary = "重试官方资料补全失败标的")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> retrySecurityEnrichment() {
+        if (!quantSecurityEnrichmentService.retryFailedAsync()) {
+            return ResponseDTO.userErrorParam("当前没有可重试的失败标的");
+        }
+        return ResponseDTO.okMsg("失败标的重试任务已启动");
+    }
+
+    @GetMapping("/masterData/enrichment/status")
+    @Operation(summary = "查询官方标的资料补全状态")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantSecurityEnrichmentStatusVO> securityEnrichmentStatus() {
+        return ResponseDTO.ok(quantSecurityEnrichmentService.getStatus());
+    }
+
+    @PostMapping("/masterData/industry/history/backfill/start")
+    @Operation(summary = "启动历史行业回填", description = "按月末观察日串行回填BaoStock历史行业；东方财富和新浪当前快照禁止参与历史回填。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> startIndustryHistoryBackfill(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
+            @RequestParam(defaultValue = "3") int stepMonths) {
+        if (!quantIndustryHistoryBackfillService.startAsync(startDate, endDate, stepMonths)) {
+            return ResponseDTO.userErrorParam("历史行业回填任务正在执行，请勿重复启动");
+        }
+        return ResponseDTO.okMsg("历史行业回填任务已启动，可通过状态接口查看进度");
+    }
+
+    @GetMapping("/masterData/industry/history/backfill/status")
+    @Operation(summary = "查询历史行业回填状态")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantIndustryBackfillStatusVO> industryHistoryBackfillStatus() {
+        return ResponseDTO.ok(quantIndustryHistoryBackfillService.getStatus());
+    }
     @PostMapping("/syncKlines")
     @Operation(summary = "同步指定标的日K", description = "AKShare优先、TickFlow降级拉取指定标的日K，并按复权方式和交易日幂等保存。")
     @SaCheckPermission("quant:security:sync")
@@ -127,7 +224,7 @@ public class QuantMarketController {
     }
 
     @GetMapping("/syncKlines/batch/start")
-    @Operation(summary = "启动全部标的日K同步", description = "AKShare优先、TickFlow降级同步全部上市A股和ETF最近5根前复权日K。")
+    @Operation(summary = "启动全部标的日K同步", description = "AKShare优先、TickFlow降级同步全部上市A股、ETF和主要指数最近5根日K。")
     @SaCheckPermission("quant:security:sync")
     public ResponseDTO<String> startBatchKlineSync() {
         if (!quantDailyKlineSyncJob.startAsync(QuantKlineSyncConstants.INCREMENTAL_COUNT)) {
@@ -137,7 +234,7 @@ public class QuantMarketController {
     }
 
     @GetMapping("/syncKlines/batch/start/full")
-    @Operation(summary = "启动全部标的完整日K同步", description = "AKShare优先、TickFlow降级同步全部上市A股和ETF最近1500根前复权日K，用于多年度历史回测。")
+    @Operation(summary = "启动全部标的完整日K同步", description = "AKShare优先、TickFlow降级同步全部上市A股、ETF和主要指数最近1500根日K，用于多年度历史回测。")
     @SaCheckPermission("quant:security:sync")
     public ResponseDTO<String> startFullBatchKlineSync() {
         if (!quantDailyKlineSyncJob.startAsync(QuantKlineSyncConstants.FULL_HISTORY_COUNT)) {

@@ -11,8 +11,13 @@ STATE_FILE="${AKSHARE_WATCHDOG_STATE_FILE:-$LOG_DIR/akshare-watchdog.state}"
 FAIL_THRESHOLD="${AKSHARE_WATCHDOG_FAIL_THRESHOLD:-2}"
 RESTART_ENABLED="${AKSHARE_WATCHDOG_RESTART_ENABLED:-true}"
 PUSH_ENABLED="${AKSHARE_WATCHDOG_PUSH_ENABLED:-true}"
+RECOVERY_PROBE_ENABLED="${AKSHARE_WATCHDOG_RECOVERY_PROBE_ENABLED:-true}"
+RECOVERY_ATTEMPTS="${AKSHARE_WATCHDOG_RECOVERY_ATTEMPTS:-3}"
+RECOVERY_DELAY_SECONDS="${AKSHARE_WATCHDOG_RECOVERY_DELAY_SECONDS:-5}"
+RECOVERY_REQUEST_TIMEOUT="${AKSHARE_WATCHDOG_RECOVERY_REQUEST_TIMEOUT:-12}"
 ALERT_LINES=()
 SEVERITY="WARN"
+RECOVERY_REASON=""
 
 log() {
   local message="$1"
@@ -124,7 +129,7 @@ container_line() {
 }
 
 check_akshare() {
-  local line inspect_status exec_err
+  local line exec_err
   if ! docker compose ps akshare >/tmp/hengce-akshare-watchdog-ps.txt 2>/tmp/hengce-akshare-watchdog-ps.err; then
     echo "docker compose ps akshare 执行失败：$(cat /tmp/hengce-akshare-watchdog-ps.err)"
     return 1
@@ -142,8 +147,9 @@ check_akshare() {
     echo "AKShare 容器 healthcheck 不健康：$line"
     return 1
   fi
-  if echo "$line" | grep -Eiq 'healthy|running|up'; then
-    return 0
+  if ! echo "$line" | grep -Eiq 'healthy|running|up'; then
+    echo "AKShare 容器状态未就绪：$line"
+    return 1
   fi
 
   exec_err="/tmp/hengce-akshare-watchdog-exec.err"
@@ -151,6 +157,51 @@ check_akshare() {
     return 0
   fi
   echo "AKShare /health 探测失败：$(cat "$exec_err" | tail -n 2 | tr '\n' ' ')"
+  return 1
+}
+
+probe_items_endpoint() {
+  local label="$1"
+  local url="$2"
+  local output_file="/tmp/hengce-akshare-watchdog-probe.out"
+  local error_file="/tmp/hengce-akshare-watchdog-probe.err"
+  if docker compose exec -T akshare python -c \
+    "import json,sys,urllib.request; response=urllib.request.urlopen(sys.argv[1], timeout=int(sys.argv[2])); data=json.load(response); items=data.get('items') or []; assert data.get('provider') == 'AKShare', 'provider invalid'; assert items, 'items empty'; print(len(items))" \
+    "$url" "$RECOVERY_REQUEST_TIMEOUT" >"$output_file" 2>"$error_file"; then
+    echo "$label 返回 $(tr -d '\r\n' < "$output_file") 条"
+    return 0
+  fi
+  echo "$label 失败：$(tail -n 2 "$error_file" | tr '\n' ' ')"
+  return 1
+}
+
+verify_recovery() {
+  if [ "$RECOVERY_PROBE_ENABLED" = "false" ]; then
+    RECOVERY_REASON="已关闭业务恢复探针，仅确认 /health"
+    check_akshare
+    return $?
+  fi
+
+  local attempt reason stock_result etf_result index_result
+  for attempt in $(seq 1 "$RECOVERY_ATTEMPTS"); do
+    if ! reason="$(check_akshare)"; then
+      RECOVERY_REASON="$reason"
+    elif ! stock_result="$(probe_items_endpoint '股票日K探针' 'http://127.0.0.1:18081/api/security/000001.SZ/daily?securityType=STOCK&count=1&adjustType=forward')"; then
+      RECOVERY_REASON="$stock_result"
+    elif ! etf_result="$(probe_items_endpoint 'ETF日K探针' 'http://127.0.0.1:18081/api/security/510300.SH/daily?securityType=ETF&count=1&adjustType=forward')"; then
+      RECOVERY_REASON="$etf_result"
+    elif ! index_result="$(probe_items_endpoint '指数行情探针' 'http://127.0.0.1:18081/api/index/quotes')"; then
+      RECOVERY_REASON="$index_result"
+    else
+      RECOVERY_REASON="$stock_result；$etf_result；$index_result"
+      log "✅ AKShare 重启后业务恢复确认通过：$RECOVERY_REASON"
+      return 0
+    fi
+    log "⏳ AKShare 重启后恢复确认 ${attempt}/${RECOVERY_ATTEMPTS} 未通过：$RECOVERY_REASON"
+    if [ "$attempt" -lt "$RECOVERY_ATTEMPTS" ]; then
+      sleep "$RECOVERY_DELAY_SECONDS"
+    fi
+  done
   return 1
 }
 
@@ -190,11 +241,18 @@ main() {
   fi
 
   if restart_akshare; then
-    save_state 0
-    ALERT_LINES+=("CRITICAL: AKShare 连续失败 ${new_count} 次，已自动执行 docker compose restart akshare。失败原因：$reason")
+    if verify_recovery; then
+      save_state 0
+      ALERT_LINES+=("RECOVERED: AKShare 连续失败 ${new_count} 次后已自动重启，股票/ETF/指数业务探针恢复正常。原失败原因：$reason")
+      SEVERITY='CRITICAL'
+      notify_admin
+      exit 0
+    fi
+    save_state "$new_count"
+    ALERT_LINES+=("CRITICAL: AKShare 已自动执行重启，但股票/ETF/指数业务探针仍未恢复。恢复检查：$RECOVERY_REASON。原失败原因：$reason")
     SEVERITY='CRITICAL'
     notify_admin
-    exit 0
+    exit 2
   fi
 
   ALERT_LINES+=("CRITICAL: AKShare 连续失败 ${new_count} 次，自动重启失败。失败原因：$reason")

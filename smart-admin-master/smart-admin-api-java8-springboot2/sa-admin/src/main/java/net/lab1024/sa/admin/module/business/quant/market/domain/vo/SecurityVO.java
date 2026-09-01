@@ -27,6 +27,9 @@ public class SecurityVO {
     private BigDecimal conversionPrice;
     private LocalDate maturityDate;
     private String redemptionStatus;
+    private LocalDateTime redemptionStatusUpdateTime;
+    private String redemptionDataStatus;
+    private String redemptionStatusLabel;
     private String masterDataStatus;
     private String masterDataStatusLabel;
     private String masterDataMessage;

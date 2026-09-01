@@ -29,6 +29,49 @@ public class QuantCandidateVO {
     private BigDecimal return20Pct;
     private BigDecimal averageAmount20;
     private Integer totalScore;
+    /** 旧绝对总分，保留用于新旧口径对照。 */
+    private Integer absoluteScore;
+    /** 行业中性化后的正式推荐分，0-100。 */
+    private BigDecimal recommendationScore;
+    /** P0-B 横截面原始推荐分，稳定性调整前保留用于审计。 */
+    private BigDecimal rawRecommendationScore;
+    /** 5/10/20 日历史证据加权后的候选分。 */
+    private BigDecimal multiHorizonScore;
+    /** 加入连续性和换手惩罚后的最终稳定分。 */
+    private BigDecimal stabilityAdjustedScore;
+    private BigDecimal recommendationConfidence;
+    /** HIGH/MEDIUM/LOW。 */
+    private String confidenceLevel;
+    /** STABLE/OBSERVING/RANK_JUMP/HORIZON_DIVERGED/NEGATIVE_EVIDENCE/EVIDENCE_MISSING。 */
+    private String stabilityStatus;
+    /** 包含当前交易日在内的连续历史观察日数。 */
+    private Integer observationDays;
+    private Integer previousRank;
+    /** 正数表示较上一有效交易日上升。 */
+    private Integer rankChange;
+    private BigDecimal turnoverPenalty;
+    /** 挑战者模型预测的未来20日行业相对收益百分比，不参与正式排序。 */
+    private BigDecimal challengerPredictionPct;
+    /** 基于样本外分箱校准的方向置信度百分比。 */
+    private BigDecimal challengerConfidence;
+    private String challengerDirection;
+    private String challengerModelVersion;
+    /** 固定为OBSERVING，禁止被前端解释为已启用策略。 */
+    private String challengerStatus;
+    private String challengerNote;
+    /** 全量达标候选中的稳定排名，区别于行业分散后的页面展示排名。 */
+    private Integer stabilityRank;
+    private List<QuantCandidateHorizonScoreVO> horizonScores = new ArrayList<>();
+    private List<String> invalidationReasons = new ArrayList<>();
+    /** 旧绝对总分在当前同类候选横截面的百分位。 */
+    private BigDecimal marketPercentile;
+    /** 旧绝对总分在同行业候选中的百分位。 */
+    private BigDecimal industryPercentile;
+    /** 去极值、标准化并扣除行业均值后的市场百分位。 */
+    private BigDecimal industryNeutralPercentile;
+    /** AVAILABLE / LOCAL_SAMPLE / SMALL_SAMPLE / INDUSTRY_MISSING / TYPE_FALLBACK。 */
+    private String crossSectionStatus;
+    private String rankingNote;
     private Integer closeScore;
     private Integer scoreChange;
     private Boolean intraday;

@@ -186,6 +186,50 @@
         </template>
         <template #emptyText><a-empty description="暂无落库趋势数据，请先执行增量 SQL 并等待数据源请求产生" /></template>
       </a-table>
+
+      <div class="diagnostic-head">
+        <div>
+          <h3>数据源 7/30 天趋势诊断</h3>
+          <span>长期可用率用于识别偶发故障与持续性问题，统计生成于 {{ formatTime(dataSourceDiagnostics.generatedTime) }}</span>
+        </div>
+        <a-segmented v-model:value="diagnosticWindow" :options="diagnosticWindowOptions" />
+      </div>
+      <div v-if="diagnosticTrendRows.length" class="diagnostic-summary-grid">
+        <div v-for="item in diagnosticTrendRows" :key="`${diagnosticWindow}-${item.sourceCode}`" class="diagnostic-summary-item">
+          <span>{{ item.sourceName || item.sourceCode }}</span>
+          <strong :class="healthTone(item.availabilityPct)">{{ formatPct(item.availabilityPct) }}</strong>
+          <small>请求 {{ item.requestCount || 0 }} · 失败 {{ item.failureCount || 0 }} · 超时 {{ item.timeoutCount || 0 }}</small>
+          <em>平均 {{ formatLatency(item.avgLatencyMillis) }} · 最大 {{ formatLatency(item.maxLatencyMillis) }} · 降级 {{ item.fallbackCount || 0 }}</em>
+        </div>
+      </div>
+      <a-empty v-else class="diagnostic-empty" description="当前窗口暂无数据源趋势记录" />
+
+      <div class="diagnostic-top-grid">
+        <div class="diagnostic-panel">
+          <div class="diagnostic-panel-head"><h3>失败原因 Top</h3><span>最近 30 天 · 按稳定类别合并</span></div>
+          <a-table size="small" row-key="category" :columns="failureReasonColumns" :data-source="failureReasonRows" :pagination="false" :scroll="{ x: 720 }">
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.dataIndex === 'categoryLabel'"><a-tag :color="failureCategoryColor(record.category)">{{ record.categoryLabel || record.category }}</a-tag></template>
+              <template v-else-if="column.dataIndex === 'failureCount'">{{ record.failureCount || 0 }} 次</template>
+              <template v-else-if="column.dataIndex === 'latestTime'">{{ formatTime(record.latestTime) }}</template>
+            </template>
+            <template #emptyText><a-empty description="最近 30 天暂无失败记录" /></template>
+          </a-table>
+        </div>
+        <div class="diagnostic-panel">
+          <div class="diagnostic-panel-head"><h3>最慢操作 Top</h3><span>最近 30 天 · 按平均耗时排序</span></div>
+          <a-table size="small" row-key="rowKey" :columns="slowOperationColumns" :data-source="slowOperationRows" :pagination="false" :scroll="{ x: 760 }">
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.dataIndex === 'sourceName'"><strong>{{ record.sourceName || record.sourceCode }}</strong><small>{{ record.sourceCode }}</small></template>
+              <template v-else-if="column.dataIndex === 'operation'">{{ operationName(record.operation) }}</template>
+              <template v-else-if="column.dataIndex === 'latency'">平均 {{ formatLatency(record.avgLatencyMillis) }}<small>最大 {{ formatLatency(record.maxLatencyMillis) }}</small></template>
+              <template v-else-if="column.dataIndex === 'request'">{{ record.requestCount || 0 }} 次<small>失败 {{ record.failureCount || 0 }} · 超时 {{ record.timeoutCount || 0 }}</small></template>
+              <template v-else-if="column.dataIndex === 'latestTime'">{{ formatTime(record.latestTime) }}</template>
+            </template>
+            <template #emptyText><a-empty description="最近 30 天暂无操作耗时记录" /></template>
+          </a-table>
+        </div>
+      </div>
     </section>
     <section class="sync-dashboard-band">
       <div class="section-head">
@@ -336,6 +380,7 @@
     drift20: { windowTradingDays: 20, orderCount: 0, filledOrderCount: 0, fillRatePct: 0, completedSellCount: 0, sellWinRatePct: 0, returnPct: 0, maxDrawdownPct: 0 },
     drift60: { windowTradingDays: 60, orderCount: 0, filledOrderCount: 0, fillRatePct: 0, completedSellCount: 0, sellWinRatePct: 0, returnPct: 0, maxDrawdownPct: 0 },
     strategies: [], alerts: [], reports: [], audits: [], dataSources: [], industryConcentrationStatus: '',
+    dataSourceDiagnostics: { generatedTime: '', trend7Days: [], trend30Days: [], failureReasonTop: [], slowOperationTop: [] },
     opsHealth: { checkedTime: '', overallStatus: 'UNKNOWN', services: [], runtime: {}, latestSync: {}, suggestions: [] },
     syncDashboard: { totalCount: 0, runningCount: 0, successCount: 0, failedCount: 0, partialCount: 0, totalRequestCount: 0, totalSuccessCount: 0, totalFailCount: 0, recentTasks: [], failedTasks: [] },
   });
@@ -343,6 +388,8 @@
   const loading = ref(false);
   const saving = ref(false);
   const healthChecking = ref(false);
+  const diagnosticWindow = ref('7d');
+  const diagnosticWindowOptions = [{ label: '最近 7 天', value: '7d' }, { label: '最近 30 天', value: '30d' }];
   const activeTab = ref('alerts');
   const policyVisible = ref(false);
   const stateVisible = ref(false);
@@ -375,6 +422,12 @@
   const syncTaskPagination = { pageSize: 10, showSizeChanger: true, pageSizeOptions: ['10', '20', '50'], showTotal: (total) => `共 ${total} 条` };
   const failedSyncTaskPagination = { pageSize: 6, showSizeChanger: true, pageSizeOptions: ['6', '10', '20'], showTotal: (total) => `共 ${total} 条` };
   const sourceTrendRows = computed(() => (overview.dataSources || []).map((item) => item.recentTrend).filter(Boolean));
+  const dataSourceDiagnostics = computed(() => overview.dataSourceDiagnostics || {});
+  const diagnosticTrendRows = computed(() => diagnosticWindow.value === '30d'
+    ? (dataSourceDiagnostics.value.trend30Days || []) : (dataSourceDiagnostics.value.trend7Days || []));
+  const failureReasonRows = computed(() => dataSourceDiagnostics.value.failureReasonTop || []);
+  const slowOperationRows = computed(() => (dataSourceDiagnostics.value.slowOperationTop || [])
+    .map((item, index) => ({ ...item, rowKey: `${item.sourceCode || 'SOURCE'}-${item.operation || index}` })));
   const dataHealthTypes = computed(() => overview.dataHealth?.typeHealth || []);
   const dataHealthTrendRows = computed(() => (overview.dataHealth?.trend7Days || []).map((item, index) => ({ ...item, rowKey: `${item.snapshotDate || index}-${item.securityType || 'ALL'}` })));
   const dutyMainTitle = computed(() => overview.riskGate?.buyAllowed && openAlertCount.value === 0 ? '系统可值守' : '需要人工关注');
@@ -446,6 +499,16 @@
     { title: '请求数', dataIndex: 'requestCount', width: 100, align: 'right' }, { title: '失败/超时/降级', dataIndex: 'failure', width: 220 },
     { title: '缓存', dataIndex: 'cache', width: 170 }, { title: '耗时', dataIndex: 'latency', width: 220 },
     { title: '最近状态', dataIndex: 'latestStatus', width: 170 }, { title: '最近错误', dataIndex: 'lastError', ellipsis: true },
+  ];
+  const failureReasonColumns = [
+    { title: '类别', dataIndex: 'categoryLabel', width: 105 }, { title: '次数', dataIndex: 'failureCount', width: 80, align: 'right' },
+    { title: '数据源', dataIndex: 'sourceCodes', width: 135 }, { title: '最近发生', dataIndex: 'latestTime', width: 165 },
+    { title: '原因样例', dataIndex: 'reasonSample', ellipsis: true },
+  ];
+  const slowOperationColumns = [
+    { title: '数据源', dataIndex: 'sourceName', width: 135 }, { title: '操作', dataIndex: 'operation', width: 145 },
+    { title: '耗时', dataIndex: 'latency', width: 165 }, { title: '请求/失败', dataIndex: 'request', width: 150 },
+    { title: '最近请求', dataIndex: 'latestTime', width: 165 },
   ];
   const dataHealthTrendColumns = [
     { title: '日期', dataIndex: 'snapshotDate', width: 120 }, { title: '类型', dataIndex: 'securityTypeLabel', width: 110 },
@@ -529,6 +592,8 @@
   function sourceStatusName(value) { return ({ UP: '正常', DOWN: '异常', CIRCUIT_OPEN: '熔断中', HALF_OPEN: '恢复探测', DISABLED: '未启用', UNKNOWN: '未知' })[value] || value || '未知'; }
   function sourceStatusClass(value) { return ({ UP: 'source-up', DOWN: 'source-down', CIRCUIT_OPEN: 'source-circuit', HALF_OPEN: 'source-half-open', DISABLED: 'source-disabled' })[value] || 'source-unknown'; }
   function formatLatency(value) { return value == null ? '--ms' : `${Number(value).toFixed(0)}ms`; }
+  function operationName(value) { return ({ HEALTH: '健康探测', SNAPSHOT: '实时快照', KLINE: 'K线同步', INSIGHT: '看盘研究', SECURITY_LIST: '标的主数据', INDEX: '指数数据', CONFIG: '配置检查', UNKNOWN: '未分类操作' })[value] || value || '未分类操作'; }
+  function failureCategoryColor(value) { return ({ RATE_LIMIT: 'orange', TIMEOUT: 'gold', EMPTY_DATA: 'blue', SCHEMA_CHANGED: 'purple', NO_COVERAGE: 'default', UNAVAILABLE: 'red', DISABLED: 'default', CIRCUIT_OPEN: 'volcano', UNKNOWN: 'default' })[value] || 'default'; }
   function opsStatusName(value) { return ({ UP: '正常', DOWN: '异常', CIRCUIT_OPEN: '熔断中', HALF_OPEN: '恢复探测', DEGRADED: '需关注', DISABLED: '未启用', UNKNOWN: '未知' })[value] || value || '未知'; }
   function opsStatusColor(value) { return ({ UP: 'success', DOWN: 'error', CIRCUIT_OPEN: 'error', HALF_OPEN: 'processing', DEGRADED: 'warning', DISABLED: 'default', UNKNOWN: 'default' })[value] || 'default'; }
   function trendAvailabilityColor(value) { const number = Number(value || 0); if (number >= 99) return 'success'; if (number >= 95) return 'warning'; return 'error'; }
@@ -619,6 +684,21 @@
   .source-trend-head h3 { margin: 0; font-size: 15px; }
   .source-trend-head span { color: #707780; font-size: 12px; }
   .source-trend-table :deep(td small) { display: block; margin-top: 3px; color: #707780; }
+  .diagnostic-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 18px 0 10px; padding-top: 16px; border-top: 1px solid #edf0f3; }
+  .diagnostic-head h3, .diagnostic-panel-head h3 { margin: 0; font-size: 15px; }
+  .diagnostic-head span, .diagnostic-panel-head span { color: #707780; font-size: 12px; }
+  .diagnostic-summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .diagnostic-summary-item { min-width: 0; min-height: 112px; padding: 13px 14px; border: 1px solid #e7ebef; border-left: 4px solid #8b95a3; border-radius: 6px; background: #fafbfc; display: flex; flex-direction: column; gap: 5px; }
+  .diagnostic-summary-item > span, .diagnostic-summary-item small, .diagnostic-summary-item em { overflow: hidden; color: #707780; font-size: 12px; font-style: normal; text-overflow: ellipsis; white-space: nowrap; }
+  .diagnostic-summary-item strong { font-size: 22px; line-height: 1.2; }
+  .diagnostic-summary-item strong.health-ok { color: #168f63; }
+  .diagnostic-summary-item strong.health-warn { color: #ad6800; }
+  .diagnostic-summary-item strong.health-bad { color: #cf1322; }
+  .diagnostic-empty { padding: 18px 0 6px; }
+  .diagnostic-top-grid { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 12px; margin-top: 12px; }
+  .diagnostic-panel { min-width: 0; padding: 12px; border: 1px solid #e7ebef; border-radius: 6px; background: #fafbfc; }
+  .diagnostic-panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+  .diagnostic-panel :deep(td small) { display: block; margin-top: 2px; color: #707780; }
   .sync-dashboard-band { margin-bottom: 14px; padding: 14px 16px 16px; border: 1px solid #e4e7eb; background: #fff; }
   .sync-dashboard-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
   .sync-dashboard-summary > div { min-height: 92px; padding: 14px 16px; border: 1px solid #edf0f5; background: #f8fafc; display: flex; flex-direction: column; gap: 4px; }
@@ -634,8 +714,8 @@
   .drawer-footer { position: absolute; right: 0; bottom: 0; width: 100%; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid #e9e9e9; background: #fff; }
   .modal-alert-title { padding: 10px 12px; border-left: 3px solid #d46b08; background: #fff7e6; overflow-wrap: anywhere; }
   @media (max-width: 1500px) { .duty-console { grid-template-columns: 1fr; } .duty-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-  @media (max-width: 1300px) { .health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .data-health-types { grid-template-columns: repeat(3, minmax(0, 1fr)); } .ops-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ops-service-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sync-dashboard-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  @media (max-width: 1100px) { .health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .data-health-types { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ops-summary { grid-template-columns: 1fr; } }
+  @media (max-width: 1300px) { .health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .diagnostic-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .data-health-types { grid-template-columns: repeat(3, minmax(0, 1fr)); } .ops-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ops-service-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sync-dashboard-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 1100px) { .health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .diagnostic-top-grid { grid-template-columns: 1fr; } .data-health-types { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ops-summary { grid-template-columns: 1fr; } }
   @media (max-width: 720px) {
     .duty-card-grid { grid-template-columns: 1fr; }
     .monitor-page { padding: 12px; }
@@ -644,12 +724,10 @@
     .gate-band { align-items: flex-start; padding: 16px; }
     .health-grid { grid-template-columns: 1fr; }
     .data-health-types { grid-template-columns: 1fr; }
+    .diagnostic-head { align-items: flex-start; flex-direction: column; }
+    .diagnostic-summary-grid { grid-template-columns: 1fr; }
     .ops-service-grid { grid-template-columns: 1fr; }
     .sync-dashboard-summary { grid-template-columns: 1fr; }
     .monitor-tabs { padding: 0 10px 10px; }
   }
 </style>
-
-
-
-

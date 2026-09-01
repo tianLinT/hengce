@@ -1,6 +1,7 @@
 package net.lab1024.sa.admin.module.business.quant.market.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantForwardBenchmarkDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
@@ -66,4 +67,36 @@ public interface QuantDailyQuoteDao extends BaseMapper<QuantDailyQuoteEntity> {
                                                                  @Param("startDate") LocalDate startDate,
                                                                  @Param("endDate") LocalDate endDate,
                                                                  @Param("adjustType") String adjustType);
+
+    @Select({"<script>",
+            "SELECT COUNT(*) AS sample_count,",
+            "AVG((end_q.close_price / start_q.close_price - 1) * 100) AS return_pct",
+            "FROM t_quant_daily_quote start_q",
+            "JOIN t_quant_security s ON s.security_id = start_q.security_id AND s.security_type = 'STOCK'",
+            "JOIN t_quant_daily_quote end_q ON end_q.daily_quote_id = (",
+            " SELECT q2.daily_quote_id FROM t_quant_daily_quote q2",
+            " WHERE q2.security_id = start_q.security_id AND q2.adjust_type = 'forward'",
+            " AND q2.trade_date BETWEEN #{startDate} AND #{endDate}",
+            " ORDER BY q2.trade_date DESC, q2.daily_quote_id DESC LIMIT 1)",
+            "WHERE start_q.adjust_type = 'forward' AND start_q.trade_date = #{startDate}",
+            "AND start_q.close_price IS NOT NULL AND start_q.close_price &gt; 0",
+            "AND end_q.close_price IS NOT NULL",
+            "<if test='industryName != null and industryName != &quot;&quot;'>",
+            "AND EXISTS (SELECT 1 FROM t_quant_security_industry_history h",
+            " WHERE h.security_id = start_q.security_id AND h.reliable_flag = 1",
+            " AND h.industry_name = #{industryName} AND h.effective_start_date &lt;= #{startDate}",
+            " AND (h.effective_end_date IS NULL OR h.effective_end_date &gt;= #{startDate}))",
+            "</if>",
+            "</script>"})
+    QuantForwardBenchmarkDTO selectForwardBenchmark(@Param("startDate") LocalDate startDate,
+                                                      @Param("endDate") LocalDate endDate,
+                                                      @Param("industryName") String industryName);
+
+    @Select("SELECT COUNT(DISTINCT q.security_id) FROM t_quant_daily_quote q " +
+            "JOIN t_quant_security s ON s.security_id = q.security_id " +
+            "WHERE q.adjust_type = 'forward' AND q.trade_date = #{tradeDate} " +
+            "AND s.deleted_flag = 0 AND s.listed_flag = 1 " +
+            "AND (#{securityType} = 'ALL' OR s.security_type = #{securityType})")
+    int countQuotesOnDate(@Param("tradeDate") LocalDate tradeDate,
+                          @Param("securityType") String securityType);
 }

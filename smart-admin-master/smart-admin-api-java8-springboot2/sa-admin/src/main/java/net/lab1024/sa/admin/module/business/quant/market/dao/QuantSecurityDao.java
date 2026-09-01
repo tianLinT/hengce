@@ -9,6 +9,7 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.util.List;
+import java.time.LocalDate;
 
 /** 证券标的主数据持久化接口。 */
 @Mapper
@@ -46,11 +47,38 @@ public interface QuantSecurityDao extends BaseMapper<QuantSecurityEntity> {
             "ORDER BY s.security_type, s.market, s.symbol")
     List<QuantSecurityEntity> selectBacktestUniverse(@Param("securityType") String securityType);
 
+    /**
+     * 历史验证不能只取今天仍上市且质量为 COMPLETE 的标的，否则会产生明显幸存者偏差。
+     * 这里按验证区间内真实存在的日K恢复候选全集，具体上市/ST/停牌状态由业务层按日期判断。
+     */
+    @Select("SELECT s.* FROM t_quant_security s WHERE " +
+            "(#{securityType} = 'ALL' OR s.security_type = #{securityType}) AND " +
+            "(s.listing_date IS NULL OR s.listing_date <= #{endDate}) AND EXISTS (" +
+            "SELECT 1 FROM t_quant_daily_quote q WHERE q.security_id = s.security_id " +
+            "AND q.adjust_type = #{adjustType} AND q.trade_date BETWEEN #{startDate} AND #{endDate}) " +
+            "ORDER BY s.security_type, s.market, s.symbol")
+    List<QuantSecurityEntity> selectHistoricalValidationUniverse(@Param("securityType") String securityType,
+                                                                  @Param("startDate") LocalDate startDate,
+                                                                  @Param("endDate") LocalDate endDate,
+                                                                  @Param("adjustType") String adjustType);
+
     /** 查询行业范围统计所需的全部在市标的。 */
     @Select("SELECT s.* FROM t_quant_security s WHERE s.deleted_flag = 0 AND s.listed_flag = 1 " +
             "AND (#{securityType} = 'ALL' OR s.security_type = #{securityType}) " +
             "ORDER BY s.security_type, s.market, s.symbol")
     List<QuantSecurityEntity> selectListedSecurities(@Param("securityType") String securityType);
+
+    @Select("SELECT COUNT(*) FROM t_quant_security WHERE deleted_flag = 0 AND listed_flag = 1 " +
+            "AND (#{securityType} = 'ALL' OR security_type = #{securityType})")
+    int countListedSecurities(@Param("securityType") String securityType);
+
+    /** 历史行业快照只与当时已上市且附近确有日K的股票比较，避免拿今天股票池压低历史覆盖率。 */
+    @Select("SELECT s.* FROM t_quant_security s WHERE s.security_type = 'STOCK' " +
+            "AND (s.listing_date IS NULL OR s.listing_date <= #{snapshotDate}) AND EXISTS (" +
+            "SELECT 1 FROM t_quant_daily_quote q WHERE q.security_id = s.security_id " +
+            "AND q.adjust_type = 'forward' AND q.trade_date BETWEEN DATE_SUB(#{snapshotDate}, INTERVAL 60 DAY) " +
+            "AND DATE_ADD(#{snapshotDate}, INTERVAL 60 DAY)) ORDER BY s.security_id")
+    List<QuantSecurityEntity> selectHistoricalIndustryUniverse(@Param("snapshotDate") LocalDate snapshotDate);
 
     /** 从本地主数据读取可用于回测筛选的行业，作为外部板块服务不可用时的降级选项。 */
     @Select("SELECT DISTINCT s.industry_name FROM t_quant_security s " +
@@ -82,6 +110,16 @@ public interface QuantSecurityDao extends BaseMapper<QuantSecurityEntity> {
             "WHERE (s.industry_name IS NULL OR s.industry_name = '' OR IFNULL(s.industry_source, '') IN ('FINANCIAL','RULE','AKSHARE','EASTMONEY')) " +
             "AND IFNULL(s.industry_source, '') <> 'MANUAL'")
     int updateIndustryFromFinancialMetric();
+
+    /** 使用通过全市场覆盖率校验的免费行业快照更新当前行业；人工和知兔维护优先。 */
+    @Update("UPDATE t_quant_security SET industry_code = #{industryCode}, industry_name = #{industryName}, " +
+            "industry_source = #{source}, industry_update_time = NOW(), update_time = NOW() " +
+            "WHERE security_id = #{securityId} AND (industry_name IS NULL OR industry_name = '' " +
+            "OR IFNULL(industry_source, '') NOT IN ('MANUAL','ZHITU'))")
+    int updateIndustryFromSnapshot(@Param("securityId") Long securityId,
+                                   @Param("industryCode") String industryCode,
+                                   @Param("industryName") String industryName,
+                                   @Param("source") String source);
 
     /** 按代码段和证券类型补齐风格标签，主要用于风格分位、风格基准和页面展示。 */
     @Update("UPDATE t_quant_security SET style_tag = CASE " +

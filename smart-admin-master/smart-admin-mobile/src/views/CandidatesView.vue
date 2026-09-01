@@ -31,6 +31,24 @@
       <div v-if="pool.diagnostics?.length" class="diagnostics">
         <span v-for="item in pool.diagnostics.slice(0,3)" :key="item">{{ item }}</span>
       </div>
+      <div v-if="(pool.horizonEvidences || []).length" class="horizon-evidence">
+        <div class="evidence-head">
+          <strong>多周期验证</strong>
+          <span>Top-10 已扣交易成本</span>
+        </div>
+        <div class="evidence-grid">
+          <div v-for="item in pool.horizonEvidences" :key="item.holdingDays">
+            <span>{{ item.holdingDays }}日</span>
+            <strong :class="valueClass(item.topKNetReturnPct)">{{ signedPercent(item.topKNetReturnPct) }}</strong>
+            <small>RankIC {{ metricFour(item.rankIcMean) }} · 换手 {{ percent(item.topKTurnoverPct) }}</small>
+          </div>
+        </div>
+        <div v-if="(pool.groupStabilities || []).length" class="group-evidence">
+          <a-tag v-for="item in pool.groupStabilities.slice(0, 6)" :key="item.dimensionType + '-' + item.groupName" :color="groupColor(item.stabilityStatus)">
+            {{ item.groupName }} {{ signedPercent(item.netSpreadPct) }}
+          </a-tag>
+        </div>
+      </div>
     </PageSection>
 
     <div v-if="candidates.length" class="candidate-list">
@@ -42,11 +60,32 @@
             <span>{{ item.symbol }} · {{ industryRankText(item) }}</span>
           </div>
           <div class="score-card">
-            <strong>{{ item.totalScore }}</strong>
-            <span>{{ item.intraday ? '盘中临时' : '收盘评分' }}</span>
+            <strong>{{ metricNumber(item.recommendationScore) }}</strong>
+            <span>稳定推荐分</span>
+            <small>横截面 {{ metricNumber(item.rawRecommendationScore) }} · 多周期 {{ metricNumber(item.multiHorizonScore) }}</small>
+            <small>旧总分 {{ item.absoluteScore ?? item.totalScore ?? '--' }}</small>
             <small v-if="item.intraday">收盘 {{ item.closeScore }} · {{ scoreChange(item.scoreChange) }}</small>
           </div>
         </header>
+        <div class="ranking-strip">
+          <span>市场 <strong>{{ formatPercentile(item.marketPercentile) }}</strong></span>
+          <span>行业 <strong>{{ formatPercentile(item.industryPercentile) }}</strong></span>
+          <span>中性 <strong>{{ formatPercentile(item.industryNeutralPercentile) }}</strong></span>
+          <a-tag :color="crossSectionStatusColor(item.crossSectionStatus)">{{ crossSectionStatusText(item.crossSectionStatus) }}</a-tag>
+        </div>
+        <div v-if="item.rankingNote" class="ranking-note">{{ item.rankingNote }}</div>
+        <div class="stability-strip">
+          <a-tag :color="confidenceColor(item.confidenceLevel)">{{ stabilityText(item.stabilityStatus) }}</a-tag>
+          <span>置信度 <strong>{{ confidence(item.recommendationConfidence) }}</strong></span>
+          <span>观察 <strong>{{ item.observationDays || 0 }}日</strong></span>
+          <span>排名 <strong>{{ rankChangeText(item.rankChange) }}</strong></span>
+        </div>
+        <div v-if="(item.horizonScores || []).length" class="candidate-horizons">
+          <span v-for="horizon in item.horizonScores" :key="horizon.holdingDays">{{ horizon.holdingDays }}日 <strong>{{ metricNumber(horizon.score) }}</strong></span>
+        </div>
+        <div v-if="(item.invalidationReasons || []).length" class="invalidation-note">
+          {{ item.invalidationReasons.slice(0, 2).join('；') }}
+        </div>
         <div class="candidate-metrics">
           <div><span>{{ item.intraday ? '实时现价' : '收盘价' }}</span><strong>{{ price(item.intraday ? item.currentPrice : item.closePrice) }}</strong></div>
           <div><span>止损线</span><strong class="down">{{ price(item.stopLoss) }}</strong></div>
@@ -100,7 +139,9 @@ const summary = computed(() => [
   { label: '实际扫描', value: String(pool.scannedCount || 0) },
   { label: '实时可用', value: pool.mode === 'INTRADAY' ? (pool.realtimeAvailableCount || 0) + '/' + (pool.realtimeRequestedCount || 0) : '未请求' },
   { label: '入选数量', value: String(pool.qualifiedCount || 0) },
-  { label: '最高评分', value: String(pool.highestScore ?? '--') },
+  { label: '最高推荐分', value: metricNumber(candidates.value[0]?.recommendationScore) },
+  { label: '稳定排序', value: pool.rankingHistoryAvailable ? '历史可用' : '降级', note: rankingMethodText(pool.rankingMethodVersion) },
+  { label: '最高旧总分', value: String(pool.highestScore ?? '--') },
 ]);
 
 function industryNameOf(item) { return item?.industryName || item?.[0] || '行业待补充'; }
@@ -111,6 +152,17 @@ function industryShare(item) {
   return total ? Math.max(8, Math.round(industryCount(item) / total * 100)) : 0;
 }
 function metricNumber(value) { return value == null ? '--' : Number(value).toFixed(1); }
+function metricFour(value) { return value == null ? '--' : Number(value).toFixed(4); }
+function percent(value) { return value == null ? '--' : `${Number(value).toFixed(1)}%`; }
+function signedPercent(value) {
+  if (value == null) return '--';
+  const number = Number(value);
+  return `${number > 0 ? '+' : ''}${number.toFixed(2)}%`;
+}
+function valueClass(value) { return Number(value) > 0 ? 'up' : Number(value) < 0 ? 'down' : ''; }
+function formatPercentile(value) { return value == null ? '--' : `P${Number(value).toFixed(1)}`; }
+function crossSectionStatusText(status) { return ({ AVAILABLE: '全市场有效', LOCAL_SAMPLE: '本地样本', SMALL_SAMPLE: '小样本回退', INDUSTRY_MISSING: '行业缺失', TYPE_FALLBACK: '同类不足' })[status] || '待计算'; }
+function crossSectionStatusColor(status) { return status === 'AVAILABLE' ? 'green' : status === 'LOCAL_SAMPLE' ? 'blue' : status === 'SMALL_SAMPLE' ? 'orange' : 'default'; }
 function industryRankText(item) {
   const industry = item.industryName || '行业待补充';
   return item.industryRank ? `${industry} · 行业第${item.industryRank}/${item.industryCandidateCount || '--'}` : industry;
@@ -118,6 +170,17 @@ function industryRankText(item) {
 function scoreChange(value) {
   const n = Number(value || 0);
   return (n > 0 ? '+' : '') + n + '分';
+}
+function rankingMethodText(value) { return value === 'MULTI_HORIZON_STABILITY_V1' ? '多周期稳定 V1' : value || '旧排序'; }
+function stabilityText(value) { return ({ STABLE: '相对稳定', OBSERVING: '观察中', RANK_JUMP: '排名跳变', HORIZON_DIVERGED: '周期分歧', NEGATIVE_EVIDENCE: '证据偏弱', EVIDENCE_MISSING: '证据不足' })[value] || '待观察'; }
+function confidenceColor(value) { return ({ HIGH: 'green', MEDIUM: 'blue', LOW: 'orange' })[value] || 'default'; }
+function groupColor(value) { return ({ POSITIVE: 'green', WEAK: 'orange', INSUFFICIENT: 'default' })[value] || 'default'; }
+function confidence(value) { return value == null ? '--' : `${Number(value).toFixed(1)}%`; }
+function rankChangeText(value) {
+  if (value == null) return '新入选';
+  const number = Number(value);
+  if (number === 0) return '持平';
+  return number > 0 ? `上升${number}` : `下降${Math.abs(number)}`;
 }
 async function scan() {
   loading.value = true;
@@ -151,6 +214,18 @@ function analyze(item) {
 .industry-row strong { color: #cf1322; text-align: right; }
 .diagnostics { padding: 10px 0 0; display: flex; flex-direction: column; gap: 5px; }
 .diagnostics span { color: #9a6510; font-size: 11px; line-height: 1.5; }
+.horizon-evidence { margin-top: 12px; padding-top: 12px; border-top: 1px solid #edf0f2; }
+.evidence-head { display: flex; align-items: baseline; justify-content: space-between; }
+.evidence-head strong { color: #202631; font-size: 14px; }
+.evidence-head span { color: #89919a; font-size: 10px; }
+.evidence-grid { margin-top: 9px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.evidence-grid > div { min-width: 0; padding: 9px; border-radius: 10px; background: #f6f8fb; display: flex; flex-direction: column; }
+.evidence-grid span { color: #7d8794; font-size: 10px; }
+.evidence-grid strong { margin-top: 3px; color: #293241; font-size: 15px; }
+.evidence-grid small { margin-top: 3px; overflow: hidden; color: #8d96a2; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.group-evidence { margin-top: 8px; display: flex; gap: 5px; overflow-x: auto; scrollbar-width: none; }
+.group-evidence::-webkit-scrollbar { display: none; }
+.group-evidence .ant-tag { flex: 0 0 auto; margin: 0; border-radius: 999px; }
 .candidate-list { display: flex; flex-direction: column; gap: 12px; }
 .candidate-card { overflow: hidden; border: 1px solid #e5eaf0; border-radius: 16px; background: linear-gradient(180deg, #fff, #fbfcfe); box-shadow: 0 10px 22px rgba(21, 35, 52, 0.06); }
 .candidate-card header { padding: 14px; display: grid; grid-template-columns: 32px minmax(0, 1fr) 70px; align-items: center; gap: 10px; }
@@ -161,6 +236,19 @@ function analyze(item) {
 .score-card { text-align: right; display: flex; flex-direction: column; }
 .score-card strong { color: #cf1322; font-size: 24px; line-height: 1; }
 .score-card span, .score-card small { margin-top: 3px; color: #89919a; font-size: 10px; white-space: nowrap; }
+.ranking-strip { margin: 0 14px 10px; padding: 9px 10px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: center; gap: 6px; border-radius: 12px; background: #f6f8fb; }
+.ranking-strip > span { display: flex; flex-direction: column; color: #8b949f; font-size: 10px; }
+.ranking-strip > span strong { margin-top: 2px; color: #354052; font-size: 12px; }
+.ranking-strip .ant-tag { margin: 0; white-space: nowrap; }
+.ranking-note { margin: -2px 14px 10px; color: #8a6330; font-size: 10px; line-height: 1.45; }
+.stability-strip { margin: 0 14px 9px; display: flex; align-items: center; gap: 8px; color: #89919a; font-size: 10px; }
+.stability-strip .ant-tag { margin: 0 auto 0 0; }
+.stability-strip span { white-space: nowrap; }
+.stability-strip strong { color: #354052; font-weight: 600; }
+.candidate-horizons { margin: 0 14px 9px; padding: 7px 9px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; border-radius: 10px; background: #fff7f7; color: #8b7375; font-size: 10px; }
+.candidate-horizons span { text-align: center; white-space: nowrap; }
+.candidate-horizons strong { color: #a61d24; }
+.invalidation-note { margin: -2px 14px 10px; padding-left: 8px; border-left: 2px solid #faad14; color: #8a6330; font-size: 10px; line-height: 1.5; }
 .candidate-metrics { margin: 0 14px 12px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .candidate-metrics div { padding: 9px 10px; border-radius: 12px; background: #f6f8fb; display: flex; flex-direction: column; }
 .candidate-metrics span { color: #8b949f; font-size: 10px; }

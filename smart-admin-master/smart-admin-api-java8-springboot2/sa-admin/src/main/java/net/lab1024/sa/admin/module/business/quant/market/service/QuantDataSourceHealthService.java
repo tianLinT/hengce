@@ -2,6 +2,7 @@ package net.lab1024.sa.admin.module.business.quant.market.service;
 
 import net.lab1024.sa.admin.module.business.quant.market.config.QuantDataSourceCircuitBreakerConfig;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDataSourceHealthRecordDao;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantDataSourceDiagnosticVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantDataSourceHealthTrendVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantDataSourceHealthVO;
 import net.lab1024.sa.admin.module.business.quant.market.exception.QuantDataSourceErrorClassifier;
@@ -19,8 +20,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** 统一记录外部量化数据源的最近健康状态，并提供轻量级熔断保护。 */
@@ -207,7 +211,7 @@ public class QuantDataSourceHealthService {
     }
 
     public List<QuantDataSourceHealthTrendVO> trends(int hours) {
-        int safeHours = Math.max(1, Math.min(hours, 168));
+        int safeHours = Math.max(1, Math.min(hours, 24 * 90));
         if (healthRecordDao == null) {
             return Collections.emptyList();
         }
@@ -216,6 +220,71 @@ public class QuantDataSourceHealthService {
         } catch (DataAccessException exception) {
             return Collections.emptyList();
         }
+    }
+
+    public QuantDataSourceDiagnosticVO diagnostics() {
+        QuantDataSourceDiagnosticVO result = new QuantDataSourceDiagnosticVO();
+        result.setGeneratedTime(LocalDateTime.now());
+        result.setTrend7Days(trends(24 * 7));
+        result.setTrend30Days(trends(24 * 30));
+        if (healthRecordDao == null) {
+            return result;
+        }
+        LocalDateTime fromTime = LocalDateTime.now().minusDays(30);
+        try {
+            List<QuantDataSourceDiagnosticVO.FailureReason> rows = healthRecordDao.failureReasons(fromTime, 100);
+            result.setFailureReasonTop(aggregateFailureReasons(rows, 5));
+            result.setSlowOperationTop(healthRecordDao.slowOperations(fromTime, 5));
+        } catch (DataAccessException exception) {
+            // 兼容尚未执行健康趋势增量 SQL 的环境，监控总览仍可返回其他内容。
+        }
+        return result;
+    }
+
+    private List<QuantDataSourceDiagnosticVO.FailureReason> aggregateFailureReasons(
+            List<QuantDataSourceDiagnosticVO.FailureReason> rows, int limit) {
+        Map<QuantDataSourceErrorClassifier.Category, QuantDataSourceDiagnosticVO.FailureReason> grouped = new LinkedHashMap<>();
+        for (QuantDataSourceDiagnosticVO.FailureReason row : rows) {
+            QuantDataSourceErrorClassifier.Category category = QuantDataSourceErrorClassifier.classify(row.getReasonSample());
+            QuantDataSourceDiagnosticVO.FailureReason target = grouped.get(category);
+            if (target == null) {
+                target = new QuantDataSourceDiagnosticVO.FailureReason();
+                target.setCategory(category.name());
+                target.setCategoryLabel(category.getLabel());
+                target.setReasonSample(StringUtils.abbreviate(row.getReasonSample(), 180));
+                grouped.put(category, target);
+            }
+            target.setFailureCount(value(target.getFailureCount()) + value(row.getFailureCount()));
+            target.setSourceCodes(mergeSourceCodes(target.getSourceCodes(), row.getSourceCodes()));
+            if (row.getLatestTime() != null && (target.getLatestTime() == null || row.getLatestTime().isAfter(target.getLatestTime()))) {
+                target.setLatestTime(row.getLatestTime());
+            }
+        }
+        List<QuantDataSourceDiagnosticVO.FailureReason> result = new ArrayList<>(grouped.values());
+        result.sort((left, right) -> Long.compare(value(right.getFailureCount()), value(left.getFailureCount())));
+        return result.size() <= limit ? result : new ArrayList<>(result.subList(0, limit));
+    }
+
+    private String mergeSourceCodes(String first, String second) {
+        Set<String> values = new LinkedHashSet<>();
+        addSourceCodes(values, first);
+        addSourceCodes(values, second);
+        return StringUtils.join(values, ",");
+    }
+
+    private void addSourceCodes(Set<String> values, String sourceCodes) {
+        if (StringUtils.isBlank(sourceCodes)) {
+            return;
+        }
+        for (String sourceCode : sourceCodes.split(",")) {
+            if (StringUtils.isNotBlank(sourceCode)) {
+                values.add(sourceCode.trim());
+            }
+        }
+    }
+
+    private long value(Long value) {
+        return value == null ? 0L : value;
     }
 
     public int cleanupHistory(int keepDays) {

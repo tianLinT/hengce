@@ -12,6 +12,9 @@ import java.util.List;
  */
 @Data
 public class FactorLayerValidationResultVO {
+    /** CROSS_SECTION_V2 为按交易日横截面口径；空值代表历史绝对收益口径。 */
+    private String methodVersion;
+    private String methodName;
     private String securityType;
     private Long strategyVersionId;
     private String strategyVersionName;
@@ -19,11 +22,35 @@ public class FactorLayerValidationResultVO {
     private LocalDate endDate;
     private String adjustType;
     private Integer sampleSecurityCount;
+    /** 验证区间内实际存在日K的历史候选标的数，不限定今天仍上市。 */
+    private Integer historicalUniverseCandidateCount;
+    /** 通过上市期、新股、ST/退市和停牌过滤的评分日观察数。 */
+    private Integer historicalEligibleObservationCount;
+    /** 有可靠状态有效期记录覆盖的观察比例。 */
+    private BigDecimal historicalStatusCoveragePct;
+    /** AVAILABLE/PARTIAL/INFERRED，INFERRED 表示历史状态主要依赖上市日期和行情存在性推断。 */
+    private String historicalUniverseStatus;
+    private Integer inferredStatusObservationCount;
+    private Integer newStockExcludedCount;
+    private Integer stOrDelistingExcludedCount;
+    private Integer notListedExcludedCount;
+    private Integer suspendedExcludedCount;
+    private String survivorBiasNote;
     private Integer holdingDays;
     private Integer layerCount;
     private Integer totalObservationCount;
+    private String benchmarkCode;
+    private String benchmarkStatus;
+    private String benchmarkNote;
+    /** 所有周期共用最大预测周期完整标签，尾部不足的评分日不会进入验证。 */
+    private Integer labelEmbargoTradingDays;
+    private String leakageControlNote;
+    private BigDecimal roundTripCostRate;
+    private String costAssumptionNote;
     private String conclusion;
     private String note;
+    /** 多持有周期验证结果，默认包含 5、10、20 个交易日。 */
+    private List<HorizonValidationVO> horizonResults = new ArrayList<>();
     private List<FactorLayerItemVO> factors = new ArrayList<>();
     private List<FactorCorrelationVO> correlations = new ArrayList<>();
     /** 按行业、风格、流动性代理分组观察综合评分分层是否稳定。 */
@@ -32,17 +59,83 @@ public class FactorLayerValidationResultVO {
     private List<ParameterSensitivityVO> parameterSensitivities = new ArrayList<>();
     /** 只要周边关键场景方向反转或样本不足，即提示存在参数敏感性风险。 */
     private Boolean parameterSensitivityRisk = false;
+    /** 严格按训练、标签隔离和样本外窗口滚动的验证结果。 */
+    private WalkForwardValidationVO walkForwardValidation;
 
     @Data
     public static class FactorLayerItemVO {
         private String factorCode;
         private String factorName;
         private Integer observationCount;
+        private Integer validDateCount;
         private BigDecimal topLayerReturnPct;
         private BigDecimal bottomLayerReturnPct;
         private BigDecimal spreadPct;
+        /** 单组往返成本百分比。 */
+        private BigDecimal transactionCostPct;
+        /** 高分组相对收益扣除单组往返成本。 */
+        private BigDecimal topLayerNetReturnPct;
+        /** 低分组收益加上另一组成本，用于与高分组净收益形成可相减口径。 */
+        private BigDecimal bottomLayerCostAdjustedReturnPct;
+        /** 毛高低差扣除高、低两组往返成本。 */
+        private BigDecimal netSpreadPct;
+        /** 每日横截面因子秩与未来相对收益秩的相关系数均值。 */
+        private BigDecimal rankIcMean;
+        private BigDecimal rankIcStd;
+        /** 未年化 ICIR = RankIC均值 / RankIC标准差。 */
+        private BigDecimal icir;
+        private BigDecimal positiveIcRatePct;
+        /** 相邻分层收益方向正确的比例。 */
+        private BigDecimal monotonicityPct;
+        private Integer topKCount;
+        private Integer topKValidDateCount;
+        private BigDecimal topKGrossReturnPct;
+        private BigDecimal topKNetReturnPct;
+        private BigDecimal topKTurnoverPct;
+        private BigDecimal topKTransactionCostPct;
+        private String returnMetricName;
         private String conclusion;
+        /** 每个有效交易日的横截面 RankIC，按日期升序。 */
+        private List<DailyRankIcVO> dailyRankIcs = new ArrayList<>();
+        /** 最近 60/120/252 个有效交易日的滚动汇总。 */
+        private List<RankIcWindowVO> rankIcWindows = new ArrayList<>();
         private List<LayerBucketVO> layers = new ArrayList<>();
+    }
+
+    @Data
+    public static class DailyRankIcVO {
+        private LocalDate tradeDate;
+        private Integer sampleCount;
+        private BigDecimal rankIc;
+    }
+
+    @Data
+    public static class RankIcWindowVO {
+        private Integer windowDays;
+        private Integer validDateCount;
+        private BigDecimal rankIcMean;
+        private BigDecimal rankIcStd;
+        private BigDecimal icir;
+        private BigDecimal positiveIcRatePct;
+    }
+
+    @Data
+    public static class HorizonValidationVO {
+        private Integer holdingDays;
+        private Integer observationCount;
+        private Integer validDateCount;
+        private String returnMetricName;
+        private String benchmarkCode;
+        private String benchmarkStatus;
+        private BigDecimal benchmarkCoveragePct;
+        private Integer topKCount;
+        private Integer topKValidDateCount;
+        private BigDecimal topKGrossReturnPct;
+        private BigDecimal topKNetReturnPct;
+        private BigDecimal topKTurnoverPct;
+        private BigDecimal topKTransactionCostPct;
+        private String conclusion;
+        private List<FactorLayerItemVO> factors = new ArrayList<>();
     }
 
 
@@ -71,7 +164,63 @@ public class FactorLayerValidationResultVO {
         private BigDecimal deltaFromBasePct;
         private Boolean stableFlag;
         private String conclusion;
-    }    @Data
+    }
+
+    @Data
+    public static class WalkForwardValidationVO {
+        private String methodVersion;
+        private Integer trainingTradingDays;
+        private Integer labelEmbargoTradingDays;
+        private Integer validationTradingDays;
+        private Integer stepTradingDays;
+        private Integer parameterCandidateCount;
+        private Integer windowCount;
+        private Integer completedWindowCount;
+        private Integer qualifiedWindowCount;
+        private Integer failedWindowCount;
+        private Integer parameterChangeCount;
+        private BigDecimal parameterChangeRatePct;
+        private BigDecimal averageNetTopKReturnPct;
+        private BigDecimal averageRankIc;
+        private BigDecimal averageTurnoverPct;
+        private BigDecimal averageMaxDrawdownPct;
+        private BigDecimal averageIndustryConcentrationPct;
+        /** READY_FOR_FORWARD / UNSTABLE / NEED_MORE_DATA / DISABLED。 */
+        private String conclusion;
+        private String conclusionLabel;
+        private String note;
+        private List<WalkForwardWindowVO> windows = new ArrayList<>();
+    }
+
+    @Data
+    public static class WalkForwardWindowVO {
+        private Integer sequenceNo;
+        private LocalDate trainingStartDate;
+        private LocalDate trainingEndDate;
+        private LocalDate embargoStartDate;
+        private LocalDate embargoEndDate;
+        private LocalDate validationStartDate;
+        private LocalDate validationEndDate;
+        private Integer trainingValidDateCount;
+        private Integer validationValidDateCount;
+        private String selectedParameterCode;
+        private String selectedParameterName;
+        private String selectedWeightSignature;
+        private BigDecimal trainingObjectiveScore;
+        private BigDecimal trainingNetTopKReturnPct;
+        private BigDecimal validationNetTopKReturnPct;
+        private BigDecimal validationRankIc;
+        private BigDecimal validationTurnoverPct;
+        private BigDecimal validationMaxDrawdownPct;
+        private BigDecimal validationIndustryConcentrationPct;
+        private Boolean parameterChanged;
+        private Boolean qualified;
+        /** COMPLETED / FAILED / INSUFFICIENT_DATA。 */
+        private String status;
+        private List<String> failureReasons = new ArrayList<>();
+    }
+
+    @Data
     public static class FactorCorrelationVO {
         private String factorA;
         private String factorAName;
@@ -93,6 +242,11 @@ public class FactorLayerValidationResultVO {
         private String layerName;
         private Integer sampleCount;
         private BigDecimal avgScore;
+        /** 原始个股未来收益，仅用于对照。 */
         private BigDecimal avgForwardReturnPct;
+        /** 正式分层使用的相对收益。 */
+        private BigDecimal avgRelativeReturnPct;
+        private BigDecimal avgIndustryExcessReturnPct;
+        private BigDecimal avgBenchmarkExcessReturnPct;
     }
 }

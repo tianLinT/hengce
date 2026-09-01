@@ -224,8 +224,10 @@ public class QuantRealtimeMarketService {
             throw new BusinessException("标的不存在");
         }
         if (!"STOCK".equalsIgnoreCase(security.getSecurityType())
-                && !"ETF".equalsIgnoreCase(security.getSecurityType())) {
-            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.NO_COVERAGE, "AKShare本地服务", "SNAPSHOT", "AKShare盘中行情当前仅支持A股和ETF"));
+                && !"ETF".equalsIgnoreCase(security.getSecurityType())
+                && !"CONVERTIBLE_BOND".equalsIgnoreCase(security.getSecurityType())
+                && !"INDEX".equalsIgnoreCase(security.getSecurityType())) {
+            throw new BusinessException(QuantDataSourceErrorClassifier.format(QuantDataSourceErrorClassifier.Category.NO_COVERAGE, "AKShare本地服务", "SNAPSHOT", "AKShare盘中行情当前支持A股、ETF、可转债和主要指数"));
         }
         return security;
     }

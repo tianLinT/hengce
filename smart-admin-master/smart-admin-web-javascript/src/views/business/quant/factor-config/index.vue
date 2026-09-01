@@ -3,6 +3,7 @@
     <header class="page-header">
       <div class="page-title"><h1>策略配置</h1><p>统一配置量价、基本面、买卖阈值和风险控制规则</p></div>
       <a-space class="header-actions" wrap>
+        <a-button v-privilege="'quant:factor:update'" @click="openMlConsole"><ExperimentOutlined />挑战者模型</a-button>
         <a-button @click="restoreDefaults"><ReloadOutlined />恢复默认值</a-button>
         <a-button type="primary" @click="openVersionDialog"><SaveOutlined />保存为新版本</a-button>
       </a-space>
@@ -42,6 +43,13 @@
           <small>{{ item.tip }}</small>
         </div>
       </div>
+      <div v-if="recommendationResult.methodVersion" class="recommendation-method-strip">
+        <span><em>方法</em><b>{{ recommendationMethodLabel(recommendationResult.methodVersion) }}</b></span>
+        <span><em>数据截止</em><b>{{ recommendationResult.dataCutoffDate || '暂无有效验证' }}</b></span>
+        <span><em>训练区间</em><b>{{ recommendationTrainingRange(recommendationResult) }}</b></span>
+        <span><em>代码版本</em><b>{{ recommendationResult.codeVersion || '--' }}</b></span>
+        <a-tag color="gold">仅观察，不自动启用</a-tag>
+      </div>
       <a-skeleton v-if="recommendationLoading && !recommendations.length" active :paragraph="{ rows: 3 }" />
       <div v-else class="recommendation-grid">
         <article v-for="item in recommendations" :key="item.profileCode" class="recommendation-card" :class="'profile-' + String(item.profileCode || '').toLowerCase()">
@@ -69,6 +77,32 @@
               </div>
             </div>
           </div>
+
+          <details v-if="(item.factorEvidences || []).length" class="recommendation-evidence-details">
+            <summary>
+              <span>权重变化依据</span>
+              <small>{{ availableEvidenceCount(item.factorEvidences) }}/{{ item.factorEvidences.length }} 项证据可用</small>
+            </summary>
+            <div class="factor-evidence-list">
+              <div v-for="factor in item.factorEvidences" :key="factor.factorCode" class="factor-evidence-row">
+                <div class="factor-evidence-main">
+                  <strong>{{ factor.factorName }}</strong>
+                  <span>{{ factor.baseWeight }} <i>→</i> {{ factor.recommendedWeight }}</span>
+                  <b :class="weightChangeClass(factor.weightChange)">{{ signedWeightChange(factor.weightChange) }}</b>
+                </div>
+                <div class="factor-evidence-metrics">
+                  <span title="RankIC：因子排序与未来收益排序的相关性">RankIC <b>{{ metricFour(factor.rankIcMean) }}</b></span>
+                  <span title="ICIR：RankIC均值除以波动，越高表示越稳定">ICIR <b>{{ metricFour(factor.icir) }}</b></span>
+                  <span title="纳入计算的最大有效交易日数">有效日 <b>{{ factor.validDateCount || 0 }}</b></span>
+                  <span title="证据向基础权重收缩的有效强度">收缩 <b>{{ metricNumber(factor.shrinkageRatioPct) }}%</b></span>
+                </div>
+                <div class="factor-evidence-note">
+                  <a-tag :color="factorEvidenceColor(factor.evidenceStatus)">{{ factorEvidenceLabel(factor.evidenceStatus) }}</a-tag>
+                  <span>{{ factor.conclusion }}</span>
+                </div>
+              </div>
+            </div>
+          </details>
 
           <div v-if="recommendationBacktests(item).length" class="recommendation-section">
             <div class="recommendation-section-title">验证摘要</div>
@@ -224,6 +258,7 @@
           <template v-else-if="column.dataIndex === 'factorEvidence'">
             <div v-if="versionEvidence(record).length" class="version-evidence-list">
               <div v-for="item in versionEvidence(record)" :key="item.runId" class="version-evidence-item">
+                <a-tag :color="item.methodVersion === 'CROSS_SECTION_V2' ? 'blue' : 'orange'">{{ item.methodVersion === 'CROSS_SECTION_V2' ? 'V2' : '旧' }}</a-tag>
                 <a-tag :color="Number(item.totalSpreadPct || 0) > 0 ? 'green' : 'orange'">{{ signedPct(item.totalSpreadPct) }}</a-tag>
                 <span>{{ item.startDate }}~{{ item.endDate }} · {{ item.totalObservationCount || 0 }}条</span>
                 <a-tag v-for="risk in item.riskTags" :key="risk" :color="riskTagColor(risk)">{{ risk }}</a-tag>
@@ -249,7 +284,7 @@
     </section>
 
     <div class="section-heading layer-heading">
-      <div><h2>因子分层收益验证</h2><span>用历史T日评分验证高分组是否跑赢低分组</span></div>
+      <div><h2>横截面因子有效性验证</h2><span>每天独立排序，验证高分组能否持续取得相对收益</span></div>
     </div>
     <section class="layer-panel">
       <div class="layer-form">
@@ -258,37 +293,90 @@
           <a-select-option value="ETF">ETF</a-select-option>
           <a-select-option value="ALL">全部</a-select-option>
         </a-select>
+        <a-select v-model:value="layerForm.benchmarkCode" class="layer-control" placeholder="宽基基准">
+          <a-select-option value="000300.SH">沪深300</a-select-option>
+          <a-select-option value="000905.SH">中证500</a-select-option>
+        </a-select>
         <a-range-picker v-model:value="layerDateRange" class="layer-date" />
         <a-input-number v-model:value="layerForm.sampleLimit" class="layer-control" :min="20" :max="1000" addon-before="样本" />
-        <a-input-number v-model:value="layerForm.holdingDays" class="layer-control" :min="1" :max="60" addon-before="持有" addon-after="日" />
         <a-input-number v-model:value="layerForm.layerCount" class="layer-control" :min="3" :max="10" addon-before="分层" />
+        <a-input-number v-model:value="layerCostPct" class="layer-control" :min="0" :max="5" :step="0.05" :precision="2" addon-before="单组往返" addon-after="%" />
         <a-button type="primary" :loading="layerLoading" @click="runLayerValidation">开始验证</a-button>
       </div>
       <a-alert
         v-if="layerResult"
         class="layer-alert"
         show-icon
-        :type="layerResult.conclusion && layerResult.conclusion.includes('跑赢') ? 'success' : 'warning'"
+        :type="layerAlertType(layerResult)"
         :message="layerResult.conclusion"
         :description="layerResult.note"
       />
       <div v-if="layerResult" class="layer-meta">
+        <a-tag :color="layerResult.methodVersion === 'CROSS_SECTION_V2' ? 'blue' : 'orange'">{{ layerMethodLabel(layerResult) }}</a-tag>
         <span>策略：{{ layerResult.strategyVersionName || '当前启用配置' }}</span>
         <span>样本标的：{{ layerResult.sampleSecurityCount }}</span>
-        <span>观察样本：{{ layerResult.totalObservationCount }}</span>
-        <span>收益周期：T+{{ layerResult.holdingDays }}交易日</span>
+        <span>观察样本：{{ activeHorizonResult?.observationCount || layerResult.totalObservationCount }}</span>
+        <span>有效交易日：{{ activeHorizonResult?.validDateCount || 0 }}</span>
+        <span>基准：{{ benchmarkName(layerResult.benchmarkCode) }} · {{ benchmarkStatusLabel(activeHorizonResult?.benchmarkStatus || layerResult.benchmarkStatus) }}</span>
+        <span>尾部隔离：{{ layerResult.labelEmbargoTradingDays || '--' }}个交易日</span>
+        <span>成本：单组往返 {{ pctText(Number(layerResult.roundTripCostRate || 0) * 100) }}</span>
       </div>
-      <div v-if="layerResult" class="factor-layer-list">
-        <article v-for="item in layerResult.factors" :key="item.factorCode" class="factor-layer-card">
+      <section v-if="layerResult?.historicalUniverseStatus" class="universe-audit">
+        <header>
+          <div><strong>历史股票池与可交易性审计</strong><span>按历史日期恢复候选范围，不使用今天的上市状态反推过去</span></div>
+          <a-tag :color="historicalStatusColor(layerResult.historicalUniverseStatus)">{{ historicalStatusLabel(layerResult.historicalUniverseStatus) }}</a-tag>
+        </header>
+        <div class="universe-audit-grid">
+          <div><span>区间候选</span><strong>{{ layerResult.historicalUniverseCandidateCount ?? '--' }}</strong><small>存在真实日K的标的</small></div>
+          <div><span>可用观察</span><strong>{{ layerResult.historicalEligibleObservationCount ?? '--' }}</strong><small>通过状态与停牌过滤</small></div>
+          <div><span>可靠状态覆盖</span><strong>{{ pctText(layerResult.historicalStatusCoveragePct) }}</strong><small>其余按上市日与日K推断</small></div>
+          <div><span>推断观察</span><strong>{{ layerResult.inferredStatusObservationCount ?? 0 }}</strong><small>仍有历史状态不确定性</small></div>
+          <div><span>新股排除</span><strong>{{ layerResult.newStockExcludedCount ?? 0 }}</strong><small>上市未满60个自然日</small></div>
+          <div><span>ST/退市排除</span><strong>{{ layerResult.stOrDelistingExcludedCount ?? 0 }}</strong><small>以有效期状态为准</small></div>
+          <div><span>未上市排除</span><strong>{{ layerResult.notListedExcludedCount ?? 0 }}</strong><small>评分日不在上市期</small></div>
+          <div><span>停牌排除</span><strong>{{ layerResult.suspendedExcludedCount ?? 0 }}</strong><small>无有效成交价量</small></div>
+        </div>
+        <a-alert :type="layerResult.historicalUniverseStatus === 'AVAILABLE' ? 'success' : 'warning'" show-icon :message="layerResult.survivorBiasNote" />
+      </section>
+      <div v-if="layerResult?.horizonResults?.length" class="horizon-summary">
+        <button
+          v-for="horizon in layerResult.horizonResults"
+          :key="horizon.holdingDays"
+          type="button"
+          :class="['horizon-summary-item', { active: selectedHorizon === horizon.holdingDays }]"
+          @click="selectedHorizon = horizon.holdingDays"
+        >
+          <span>T+{{ horizon.holdingDays }} 日</span>
+          <strong :class="{ positive: Number(effectiveSpread(horizonTotal(horizon)) || 0) > 0, negative: Number(effectiveSpread(horizonTotal(horizon)) || 0) <= 0 }">{{ signedPct(effectiveSpread(horizonTotal(horizon))) }}</strong>
+          <small>RankIC {{ metricNumber(horizonTotal(horizon)?.rankIcMean) }} · ICIR {{ metricNumber(horizonTotal(horizon)?.icir) }}</small>
+        </button>
+      </div>
+      <div v-if="activeHorizonResult" class="horizon-context">
+        <strong>T+{{ activeHorizonResult.holdingDays }} 日横截面结果</strong>
+        <span>{{ activeHorizonResult.returnMetricName || '未来相对收益' }}；{{ benchmarkStatusText(activeHorizonResult) }}</span>
+      </div>
+      <div v-if="activeFactorItems.length" class="factor-layer-list">
+        <article v-for="item in activeFactorItems" :key="item.factorCode" class="factor-layer-card">
           <header>
-            <div><strong>{{ item.factorName }}</strong><small>{{ item.factorCode }} · {{ item.observationCount }}条</small></div>
-            <a-tag :color="Number(item.spreadPct || 0) > 0 ? 'green' : 'orange'">高低差 {{ item.spreadPct ?? '--' }}%</a-tag>
+            <div><strong>{{ item.factorName }}</strong><small>{{ item.factorCode }} · {{ item.validDateCount || 0 }}日 / {{ item.observationCount }}条</small></div>
+            <a-tag :color="Number(effectiveSpread(item) || 0) > 0 ? 'green' : 'orange'">净高低差 {{ signedPct(effectiveSpread(item)) }}</a-tag>
           </header>
           <p>{{ item.conclusion }}</p>
+          <div class="factor-ic-metrics">
+            <div><span>毛高低差</span><strong>{{ signedPct(item.spreadPct) }}</strong></div>
+            <div><span>RankIC</span><strong :class="{ positive: Number(item.rankIcMean || 0) > 0, negative: Number(item.rankIcMean || 0) < 0 }">{{ metricNumber(item.rankIcMean) }}</strong></div>
+            <div><span>ICIR</span><strong>{{ metricNumber(item.icir) }}</strong></div>
+            <div><span>正 IC 比例</span><strong>{{ pctText(item.positiveIcRatePct) }}</strong></div>
+            <div><span>分层单调性</span><strong>{{ pctText(item.monotonicityPct) }}</strong></div>
+          </div>
+          <div v-if="item.rankIcWindows?.length" class="rank-ic-windows">
+            <span v-for="window in item.rankIcWindows" :key="window.windowDays">近{{ window.windowDays }}日 <b>{{ metricNumber(window.rankIcMean) }}</b><small>({{ window.validDateCount }}日)</small></span>
+          </div>
           <div class="layer-buckets">
             <div v-for="bucket in item.layers" :key="bucket.layerNo" class="layer-bucket">
               <span>{{ bucket.layerName }}</span>
-              <strong>{{ bucket.avgForwardReturnPct ?? '--' }}%</strong>
+              <strong :class="{ positive: Number(bucket.avgRelativeReturnPct || 0) > 0, negative: Number(bucket.avgRelativeReturnPct || 0) < 0 }">{{ signedPct(bucket.avgRelativeReturnPct) }}</strong>
+              <small>原始 {{ signedPct(bucket.avgForwardReturnPct) }}</small>
               <small>均分 {{ bucket.avgScore ?? '--' }} · {{ bucket.sampleCount }}条</small>
             </div>
           </div>
@@ -328,7 +416,64 @@
             <small>{{ item.conclusion }}</small>
           </div>
         </div>
-      </div>      <div v-if="layerResult?.correlations?.length" class="correlation-block">
+      </div>
+      <section v-if="layerResult?.walkForwardValidation" class="walk-forward-block">
+        <header class="walk-forward-header">
+          <div>
+            <h3>严格 Walk-forward 样本外验证</h3>
+            <p>训练窗只使用样本外开始前已知标签；中间保留最大预测周期隔离带，训练选出的权重冻结后再评价样本外。</p>
+          </div>
+          <a-tag :color="walkForwardColor(layerResult.walkForwardValidation.conclusion)">{{ layerResult.walkForwardValidation.conclusionLabel || '待判断' }}</a-tag>
+        </header>
+        <div class="walk-forward-protocol">
+          <span>训练 <strong>{{ layerResult.walkForwardValidation.trainingTradingDays }}日</strong></span>
+          <span>标签隔离 <strong>{{ layerResult.walkForwardValidation.labelEmbargoTradingDays }}日</strong></span>
+          <span>样本外 <strong>{{ layerResult.walkForwardValidation.validationTradingDays }}日</strong></span>
+          <span>滚动 <strong>{{ layerResult.walkForwardValidation.stepTradingDays }}日</strong></span>
+          <span>参数候选 <strong>{{ layerResult.walkForwardValidation.parameterCandidateCount || 0 }}组</strong></span>
+        </div>
+        <div class="walk-forward-summary">
+          <div><span>达标窗口</span><strong>{{ layerResult.walkForwardValidation.qualifiedWindowCount || 0 }}/{{ layerResult.walkForwardValidation.completedWindowCount || 0 }}</strong><small>缺数窗口仍保留</small></div>
+          <div><span>平均净超额</span><strong :class="{ positive: Number(layerResult.walkForwardValidation.averageNetTopKReturnPct || 0) > 0, negative: Number(layerResult.walkForwardValidation.averageNetTopKReturnPct || 0) <= 0 }">{{ signedPct(layerResult.walkForwardValidation.averageNetTopKReturnPct) }}</strong><small>Top-10 扣往返成本</small></div>
+          <div><span>平均 RankIC</span><strong>{{ metricNumber(layerResult.walkForwardValidation.averageRankIc) }}</strong><small>只统计有效样本外窗</small></div>
+          <div><span>平均换手</span><strong>{{ pctText(layerResult.walkForwardValidation.averageTurnoverPct) }}</strong><small>相邻Top-10替换比例</small></div>
+          <div><span>平均回撤</span><strong class="negative">{{ signedPct(layerResult.walkForwardValidation.averageMaxDrawdownPct) }}</strong><small>Top-10信号序列</small></div>
+          <div><span>参数切换</span><strong>{{ layerResult.walkForwardValidation.parameterChangeCount || 0 }}次</strong><small>{{ pctText(layerResult.walkForwardValidation.parameterChangeRatePct) }}</small></div>
+        </div>
+        <a-alert class="walk-forward-alert" :type="layerResult.walkForwardValidation.conclusion === 'READY_FOR_FORWARD' ? 'success' : 'warning'" show-icon :message="layerResult.walkForwardValidation.note" />
+        <a-table
+          class="walk-forward-table"
+          size="small"
+          row-key="sequenceNo"
+          :columns="walkForwardColumns"
+          :data-source="layerResult.walkForwardValidation.windows || []"
+          :pagination="false"
+          :scroll="{ x: 1480 }"
+        >
+          <template #headerCell="{ column }">
+            <QuantTermLabel :label="column.title" :term="column.dataIndex || column.key" :help="column.help" />
+          </template>
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.dataIndex === 'sequenceNo'">#{{ record.sequenceNo }}</template>
+            <template v-else-if="column.dataIndex === 'windowRange'">
+              <div class="walk-range"><strong>训练 {{ record.trainingStartDate || '--' }} 至 {{ record.trainingEndDate || '--' }}</strong><span>隔离 {{ record.embargoStartDate || '--' }} 至 {{ record.embargoEndDate || '--' }}</span><span>样本外 {{ record.validationStartDate || '--' }} 至 {{ record.validationEndDate || '--' }}</span></div>
+            </template>
+            <template v-else-if="column.dataIndex === 'selectedParameterName'">
+              <div class="walk-parameter"><strong>{{ record.selectedParameterName || '--' }}</strong><span>{{ record.selectedWeightSignature || '--' }}</span><a-tag v-if="record.parameterChanged" color="orange">本窗已切换</a-tag></div>
+            </template>
+            <template v-else-if="column.dataIndex === 'trainingEvidence'">
+              <div class="walk-metrics"><span>有效 {{ record.trainingValidDateCount || 0 }}日</span><span>目标分 {{ metricNumber(record.trainingObjectiveScore) }}</span><span>净超额 {{ signedPct(record.trainingNetTopKReturnPct) }}</span></div>
+            </template>
+            <template v-else-if="column.dataIndex === 'validationEvidence'">
+              <div class="walk-metrics compact"><span>有效 {{ record.validationValidDateCount || 0 }}日</span><span>净超额 <b :class="{ positive: Number(record.validationNetTopKReturnPct || 0) > 0, negative: Number(record.validationNetTopKReturnPct || 0) <= 0 }">{{ signedPct(record.validationNetTopKReturnPct) }}</b></span><span>RankIC {{ metricNumber(record.validationRankIc) }}</span><span>换手 {{ pctText(record.validationTurnoverPct) }}</span><span>回撤 {{ signedPct(record.validationMaxDrawdownPct) }}</span><span>行业集中 {{ pctText(record.validationIndustryConcentrationPct) }}</span></div>
+            </template>
+            <template v-else-if="column.dataIndex === 'status'">
+              <div class="walk-status"><a-tag :color="walkWindowColor(record.status, record.qualified)">{{ walkWindowLabel(record.status, record.qualified) }}</a-tag><span v-for="reason in (record.failureReasons || []).slice(0, 3)" :key="reason">{{ reason }}</span></div>
+            </template>
+          </template>
+        </a-table>
+      </section>
+      <div v-if="layerResult?.correlations?.length" class="correlation-block">
         <h3>因子相关性</h3>
         <p>相关性越高，说明两个因子越可能在重复表达同一种市场特征；高度相关时应谨慎同时加大权重。</p>
         <div class="correlation-list">
@@ -361,13 +506,17 @@
           </template>
           <template #bodyCell="{ column, record }">
             <template v-if="column.dataIndex === 'strategyVersionName'">
-              <strong>{{ record.strategyVersionName || '当前启用配置' }}</strong>
-              <div class="history-sub">{{ securityTypeLabel(record.securityType) }} · T+{{ record.holdingDays }} · {{ record.layerCount }}层</div>
+              <div class="history-method-row">
+                <strong>{{ record.strategyVersionName || '当前启用配置' }}</strong>
+                <a-tag :color="record.methodVersion === 'CROSS_SECTION_V2' ? 'blue' : 'orange'">{{ record.methodVersion === 'CROSS_SECTION_V2' ? '横截面V2' : '旧口径' }}</a-tag>
+              </div>
+              <div class="history-sub">{{ securityTypeLabel(record.securityType) }} · T+{{ record.holdingDays }} · {{ record.layerCount }}层 · {{ benchmarkName(record.benchmarkCode) }}</div>
             </template>
             <template v-else-if="column.dataIndex === 'dateRange'">{{ record.startDate }} 至 {{ record.endDate }}</template>
             <template v-else-if="column.dataIndex === 'sample'">{{ record.sampleSecurityCount || 0 }}标的 / {{ record.totalObservationCount || 0 }}观察</template>
             <template v-else-if="column.dataIndex === 'totalSpreadPct'">
               <a-tag :color="Number(record.totalSpreadPct || 0) > 0 ? 'green' : 'orange'">{{ signedPct(record.totalSpreadPct) }}</a-tag>
+              <div v-if="record.methodVersion === 'CROSS_SECTION_V2'" class="history-sub">IC {{ metricNumber(record.totalRankIcMean) }} / IR {{ metricNumber(record.totalIcir) }}</div>
             </template>
             <template v-else-if="column.dataIndex === 'returnRange'">高{{ signedPct(record.totalTopReturnPct) }} / 低{{ signedPct(record.totalBottomReturnPct) }}</template>
             <template v-else-if="column.dataIndex === 'conclusion'">
@@ -421,8 +570,12 @@
             <article v-for="run in evidenceRuns" :key="run.runId" class="evidence-run-card">
               <header>
                 <div><strong>{{ run.startDate }} 至 {{ run.endDate }}</strong><small>{{ securityTypeLabel(run.securityType) }} · T+{{ run.holdingDays }} · {{ run.layerCount }}层 · {{ run.sampleSecurityCount || 0 }}标的/{{ run.totalObservationCount || 0 }}观察</small></div>
-                <a-tag :color="Number(run.totalSpreadPct || 0) > 0 ? 'green' : 'orange'">高低差 {{ signedPct(run.totalSpreadPct) }}</a-tag>
+                <div class="evidence-run-tags">
+                  <a-tag :color="run.methodVersion === 'CROSS_SECTION_V2' ? 'blue' : 'orange'">{{ run.methodVersion === 'CROSS_SECTION_V2' ? '横截面V2' : '旧口径' }}</a-tag>
+                  <a-tag :color="Number(run.totalSpreadPct || 0) > 0 ? 'green' : 'orange'">高低差 {{ signedPct(run.totalSpreadPct) }}</a-tag>
+                </div>
               </header>
+              <div v-if="run.methodVersion === 'CROSS_SECTION_V2'" class="evidence-run-ic">RankIC {{ metricNumber(run.totalRankIcMean) }} · ICIR {{ metricNumber(run.totalIcir) }} · 正IC {{ pctText(run.totalPositiveIcRatePct) }} · 单调性 {{ pctText(run.totalMonotonicityPct) }}</div>
               <p>{{ run.conclusion || '暂无结论' }}</p>
               <div class="evidence-risk-tags">
                 <a-tag v-for="risk in run.riskTags" :key="risk" :color="riskTagColor(risk)">{{ risk }}</a-tag>
@@ -474,6 +627,117 @@
         />
       </div>
     </a-modal>
+    <a-drawer v-model:open="mlConsoleVisible" title="挑战者模型控制台" width="760" class="ml-console-drawer" @close="stopMlPolling">
+      <div class="ml-console">
+        <a-alert
+          show-icon
+          :type="mlTrainingStatus.available ? 'info' : 'warning'"
+          :message="mlTrainingStatus.available ? '本地训练环境可用' : '当前仅支持导入训练制品'"
+          :description="mlTrainingStatus.available ? '训练读取本地数据库并输出观察制品，不会修改正式策略。' : (mlTrainingStatus.unavailableReason || '线上环境禁止执行训练。')"
+        />
+
+        <section class="ml-console-section">
+          <div class="ml-section-head">
+            <div><h3>离线训练</h3><p>Ridge 生成可校验制品；LightGBM 只生成同窗口对照报告。</p></div>
+            <a-tag :color="mlTrainingStatus.running ? 'processing' : mlTrainingStatus.success ? 'success' : 'default'">
+              {{ mlTrainingStatus.running ? '运行中' : mlTrainingStatus.finishTime ? (mlTrainingStatus.success ? '已完成' : '失败') : '未运行' }}
+            </a-tag>
+          </div>
+          <a-form layout="vertical" class="ml-training-form">
+            <a-row :gutter="12">
+              <a-col :span="9">
+                <a-form-item label="训练类型">
+                  <a-radio-group v-model:value="mlTrainingMode" button-style="solid" :disabled="!mlTrainingStatus.available || mlTrainingStatus.running">
+                    <a-radio-button value="RIDGE">Ridge 制品</a-radio-button>
+                    <a-radio-button value="LIGHTGBM_COMPARE">LightGBM 对照</a-radio-button>
+                  </a-radio-group>
+                </a-form-item>
+              </a-col>
+              <a-col :span="11">
+                <a-form-item label="数据日期">
+                  <a-range-picker v-model:value="mlTrainingDateRange" value-format="YYYY-MM-DD" style="width: 100%" :disabled="!mlTrainingStatus.available || mlTrainingStatus.running" />
+                </a-form-item>
+              </a-col>
+              <a-col :span="4">
+                <a-form-item label="执行">
+                  <a-button v-if="!mlTrainingStatus.running" type="primary" block :disabled="!mlTrainingStatus.available" @click="startMlTraining"><PlayCircleOutlined />启动</a-button>
+                  <a-button v-else danger block @click="stopMlTraining"><StopOutlined />停止</a-button>
+                </a-form-item>
+              </a-col>
+            </a-row>
+          </a-form>
+
+          <div class="ml-task-summary" v-if="mlTrainingStatus.startTime || mlTrainingStatus.message">
+            <span><em>任务</em><b>{{ mlTrainingStatus.message || '--' }}</b></span>
+            <span><em>开始</em><b>{{ formatDateTime(mlTrainingStatus.startTime) }}</b></span>
+            <span><em>完成</em><b>{{ formatDateTime(mlTrainingStatus.finishTime) }}</b></span>
+            <span><em>退出码</em><b>{{ mlTrainingStatus.exitCode ?? '--' }}</b></span>
+          </div>
+          <a-alert
+            v-if="mlTrainingStatus.validationSummary"
+            class="ml-validation-alert"
+            show-icon
+            :type="mlTrainingStatus.artifactImportable ? 'success' : 'warning'"
+            :message="mlTrainingStatus.artifactImportable ? '制品达到导入门槛' : '结果仅供复盘'"
+            :description="mlTrainingStatus.validationSummary"
+          />
+          <div class="ml-artifact-actions" v-if="mlTrainingStatus.artifactDownloadable">
+            <div><span>最近结果</span><strong>{{ mlTrainingStatus.artifactFileName }}</strong></div>
+            <a-button @click="downloadMlArtifact"><DownloadOutlined />下载 JSON</a-button>
+          </div>
+          <pre v-if="mlTrainingStatus.logs?.length" class="ml-training-logs">{{ mlTrainingStatus.logs.join('\n') }}</pre>
+        </section>
+
+        <section class="ml-console-section">
+          <div class="ml-section-head">
+            <div><h3>导入线上观察</h3><p>只接受样本外验证通过、校验和完整的 Ridge JSON。</p></div>
+            <a-button size="small" :loading="mlVersionsLoading" @click="loadMlVersions"><SyncOutlined />刷新</a-button>
+          </div>
+          <div class="ml-import-row">
+            <a-upload-dragger
+              :before-upload="selectMlArtifact"
+              :file-list="mlArtifactFiles"
+              accept=".json,application/json"
+              :max-count="1"
+              @remove="removeMlArtifact"
+            >
+              <p class="ant-upload-drag-icon"><UploadOutlined /></p>
+              <p class="ant-upload-text">选择本地 Ridge 模型制品</p>
+            </a-upload-dragger>
+            <a-button type="primary" :loading="mlImporting" :disabled="!mlArtifactFiles.length" @click="importMlArtifact">
+              <UploadOutlined />校验并导入
+            </a-button>
+          </div>
+          <a-table
+            class="ml-version-table"
+            row-key="modelId"
+            size="small"
+            :loading="mlVersionsLoading"
+            :columns="mlVersionColumns"
+            :data-source="mlModelVersions"
+            :pagination="{ pageSize: 6, hideOnSinglePage: true }"
+            :scroll="{ x: 900 }"
+          >
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.dataIndex === 'modelVersion'">
+                <strong>{{ record.modelVersion }}</strong><small>{{ record.artifactFileName }}</small>
+              </template>
+              <template v-else-if="column.dataIndex === 'status'">
+                <a-tag color="processing">{{ record.status === 'OBSERVING' ? '观察中' : record.status }}</a-tag>
+              </template>
+              <template v-else-if="column.dataIndex === 'trainingRange'">
+                {{ record.trainingStartDate }} 至 {{ record.trainingEndDate }}
+              </template>
+              <template v-else-if="column.dataIndex === 'validationRange'">
+                {{ record.validationStartDate }} 至 {{ record.validationEndDate }}
+              </template>
+              <template v-else-if="column.dataIndex === 'createTime'">{{ formatDateTime(record.createTime) }}</template>
+            </template>
+          </a-table>
+        </section>
+      </div>
+    </a-drawer>
+
     <a-modal v-model:open="versionVisible" title="保存为新策略版本" :confirm-loading="versionSaving" ok-text="保存版本" cancel-text="取消" @ok="saveVersion">
       <a-form :label-col="{ span: 5 }">
         <a-form-item label="版本名称" required><a-input v-model:value="versionForm.versionName" maxlength="50" placeholder="例如：趋势增强V1" /></a-form-item>
@@ -484,15 +748,24 @@
 </template>
 
 <script setup>
-  import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue';
+  import { computed, onActivated, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
   import { Modal, message } from 'ant-design-vue';
   import dayjs from 'dayjs';
-  import { LineChartOutlined, ThunderboltOutlined, BarChartOutlined, SafetyOutlined, FundOutlined, AuditOutlined, ReloadOutlined, SaveOutlined, QuestionCircleOutlined, SearchOutlined } from '@ant-design/icons-vue';
+  import { LineChartOutlined, ThunderboltOutlined, BarChartOutlined, SafetyOutlined, FundOutlined, AuditOutlined, ReloadOutlined, SaveOutlined, QuestionCircleOutlined, SearchOutlined, ExperimentOutlined, UploadOutlined, DownloadOutlined, PlayCircleOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons-vue';
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
   import { withQuantColumnHelp } from '/@/constants/business/quant/quant-term-glossary';
   import QuantTermLabel from '/@/views/business/quant/components/QuantTermLabel.vue';
 
   const versionVisible = ref(false);
+  const mlConsoleVisible = ref(false);
+  const mlTrainingStatus = ref({ available: false, running: false, logs: [] });
+  const mlTrainingMode = ref('RIDGE');
+  const mlTrainingDateRange = ref(['2022-01-01', dayjs().subtract(1, 'day').format('YYYY-MM-DD')]);
+  const mlArtifactFiles = ref([]);
+  const mlImporting = ref(false);
+  const mlVersionsLoading = ref(false);
+  const mlModelVersions = ref([]);
+  let mlPollingTimer = null;
   const evidenceVisible = ref(false);
   const evidenceRecord = ref(null);
   const versionSaving = ref(false);
@@ -503,11 +776,23 @@
   const layerHistoryLoading = ref(false);
   const layerResult = ref(null);
   const layerHistory = ref([]);
+  const selectedHorizon = ref(5);
+  const layerCostPct = ref(0.3);
   const recommendationLoading = ref(false);
   const recommendationResult = ref({ recommendations: [] });
   const recommendationRuns = ref([]);
-  const layerDateRange = ref([dayjs().subtract(6, 'month'), dayjs().subtract(7, 'day')]);
-  const layerForm = reactive({ securityType: 'STOCK', sampleLimit: 200, holdingDays: 5, layerCount: 5, adjustType: 'forward', sensitivityEnabled: true, sensitivityStep: 2 });
+  const layerDateRange = ref([dayjs().subtract(4, 'year'), dayjs().subtract(7, 'day')]);
+  const layerForm = reactive({
+    securityType: 'STOCK',
+    sampleLimit: 200,
+    holdingDays: 5,
+    horizons: [5, 10, 20],
+    benchmarkCode: '000300.SH',
+    layerCount: 5,
+    adjustType: 'forward',
+    sensitivityEnabled: true,
+    sensitivityStep: 2,
+  });
   const versionPage = ref(1);
   const versionPageSize = ref(5);
   const pageMounted = ref(false);
@@ -533,6 +818,13 @@
   ];
   const total = computed(() => factors.reduce((sum, item) => sum + Number(form[item.key] || 0), 0));
   const activeVersion = computed(() => versions.value.find((item) => item.activeFlag));
+  const activeHorizonResult = computed(() => {
+    const horizons = layerResult.value?.horizonResults || [];
+    return horizons.find((item) => Number(item.holdingDays) === Number(selectedHorizon.value))
+      || horizons[0]
+      || (layerResult.value ? { ...layerResult.value, factors: layerResult.value.factors || [] } : null);
+  });
+  const activeFactorItems = computed(() => activeHorizonResult.value?.factors || []);
   const evidenceRuns = computed(() => evidenceRecord.value ? versionEvidence(evidenceRecord.value) : []);
   const latestEvidenceResult = computed(() => safeJson(evidenceRuns.value[0]?.resultJson));
   const evidenceSummaryItems = computed(() => buildEvidenceSummary(evidenceRecord.value, evidenceRuns.value));
@@ -600,13 +892,32 @@
     { title: '策略/口径', dataIndex: 'strategyVersionName', width: 220 },
     { title: '验证区间', dataIndex: 'dateRange', width: 190 },
     { title: '样本', dataIndex: 'sample', width: 150 },
-    { title: '高低差', dataIndex: 'totalSpreadPct', width: 100 },
+    { title: '净高低差', dataIndex: 'totalSpreadPct', width: 110 },
     { title: '高/低分组', dataIndex: 'returnRange', width: 150 },
     { title: '结论', dataIndex: 'conclusion', width: 260 },
     { title: '时间', dataIndex: 'createTime', width: 160 },
   ]);
+  const mlVersionColumns = [
+    { title: '模型版本', dataIndex: 'modelVersion', width: 230 },
+    { title: '状态', dataIndex: 'status', width: 100 },
+    { title: '训练区间', dataIndex: 'trainingRange', width: 190 },
+    { title: '验证区间', dataIndex: 'validationRange', width: 190 },
+    { title: '预测周期', dataIndex: 'predictionHorizonDays', width: 100, customRender: ({ text }) => `${text || '--'}日` },
+    { title: '导入时间', dataIndex: 'createTime', width: 160 },
+  ];
+  const walkForwardColumns = [
+    { title: '窗口', dataIndex: 'sequenceNo', width: 68, help: '按时间顺序编号；每个窗口独立执行训练、标签隔离和样本外评价。' },
+    { title: '时间边界', dataIndex: 'windowRange', width: 310, help: '训练期与样本外期之间保留最大预测周期隔离带，防止训练标签跨入样本外。' },
+    { title: '训练选参', dataIndex: 'selectedParameterName', width: 290, help: '仅在训练窗内，从当前权重及单因子小幅转移候选中选择；样本外不再调参。' },
+    { title: '训练证据', dataIndex: 'trainingEvidence', width: 170, help: '用于选参的训练窗有效日期、稳健目标分和Top-10扣费净超额。' },
+    { title: '样本外证据', dataIndex: 'validationEvidence', width: 330, help: '冻结训练窗参数后，独立统计净超额、RankIC、换手、信号序列回撤和行业集中度。' },
+    { title: '窗口结论', dataIndex: 'status', width: 310, help: '失败与数据不足窗口均如实保留，不从汇总中隐藏。' },
+  ];
   function validationLabel(value) { return ({ UNVALIDATED: '未验证', FAILED: '滚动验证失败（可风险启用）', READY_FOR_PAPER: '可进入模拟盘', PAPER_VALIDATED: '模拟验证通过', LEGACY_ACTIVE: '历史启用版本' })[value] || '未验证'; }
   function validationColor(value) { return ({ UNVALIDATED: 'default', FAILED: 'error', READY_FOR_PAPER: 'processing', PAPER_VALIDATED: 'success', LEGACY_ACTIVE: 'warning' })[value] || 'default'; }
+  function walkForwardColor(value) { return ({ READY_FOR_FORWARD: 'green', UNSTABLE: 'red', NEED_MORE_DATA: 'orange', DISABLED: 'default' })[value] || 'default'; }
+  function walkWindowColor(status, qualified) { return status === 'INSUFFICIENT_DATA' ? 'orange' : qualified ? 'green' : 'red'; }
+  function walkWindowLabel(status, qualified) { return status === 'INSUFFICIENT_DATA' ? '数据不足' : qualified ? '样本外达标' : '样本外失败'; }
 
   function restoreDefaults() {
     Object.assign(form, defaults);
@@ -621,6 +932,77 @@
       await loadRecommendationRuns();
     } finally {
       recommendationLoading.value = false;
+    }
+  }
+  async function openMlConsole() {
+    mlConsoleVisible.value = true;
+    await Promise.all([loadMlTrainingStatus(), loadMlVersions()]);
+  }
+  async function loadMlTrainingStatus() {
+    try {
+      mlTrainingStatus.value = (await quantDecisionApi.getMlTrainingStatus()).data || { available: false, running: false, logs: [] };
+      if (mlTrainingStatus.value.running && mlConsoleVisible.value) scheduleMlPolling();
+    } catch (error) {
+      mlTrainingStatus.value = { available: false, running: false, logs: [], unavailableReason: '训练状态读取失败' };
+    }
+  }
+  function scheduleMlPolling() {
+    stopMlPolling();
+    mlPollingTimer = window.setTimeout(async () => {
+      await loadMlTrainingStatus();
+      if (mlTrainingStatus.value.running && mlConsoleVisible.value) scheduleMlPolling();
+    }, 2500);
+  }
+  function stopMlPolling() {
+    if (mlPollingTimer) window.clearTimeout(mlPollingTimer);
+    mlPollingTimer = null;
+  }
+  async function startMlTraining() {
+    const [startDate, endDate] = mlTrainingDateRange.value || [];
+    if (!startDate) return message.warning('请选择训练开始日期');
+    await quantDecisionApi.startMlTraining({ mode: mlTrainingMode.value, startDate, endDate: endDate || undefined });
+    message.success('本地训练任务已启动');
+    await loadMlTrainingStatus();
+  }
+  async function stopMlTraining() {
+    await quantDecisionApi.stopMlTraining();
+    message.info('正在停止本地训练任务');
+    await loadMlTrainingStatus();
+  }
+  function downloadMlArtifact() {
+    quantDecisionApi.downloadMlTrainingArtifact();
+  }
+  function selectMlArtifact(file) {
+    if (!String(file?.name || '').toLowerCase().endsWith('.json')) {
+      message.warning('只允许选择JSON模型制品');
+      return false;
+    }
+    mlArtifactFiles.value = [file];
+    return false;
+  }
+  function removeMlArtifact() {
+    mlArtifactFiles.value = [];
+    return true;
+  }
+  async function importMlArtifact() {
+    const file = mlArtifactFiles.value[0]?.originFileObj || mlArtifactFiles.value[0];
+    if (!file) return message.warning('请选择模型制品JSON');
+    mlImporting.value = true;
+    try {
+      await quantDecisionApi.importMlModelArtifact(file);
+      message.success('模型制品已导入观察');
+      mlArtifactFiles.value = [];
+      await loadMlVersions();
+    } finally {
+      mlImporting.value = false;
+    }
+  }
+  async function loadMlVersions() {
+    mlVersionsLoading.value = true;
+    try {
+      mlModelVersions.value = (await quantDecisionApi.listMlModelVersions()).data || [];
+    } finally {
+      mlVersionsLoading.value = false;
     }
   }
   async function loadRecommendationRuns() {
@@ -655,6 +1037,30 @@
     const maxValue = Math.max(...items.map((item) => Number(item.value || 0)), 0);
     return items.map((item) => ({ ...item, major: Number(item.value || 0) === maxValue && maxValue > 0 }));
   }
+  function recommendationMethodLabel(value) {
+    return ({ DYNAMIC_FACTOR_WEIGHT_V1: '动态权重 V1' })[value] || value || '--';
+  }
+  function recommendationTrainingRange(result = {}) {
+    if (!result.trainingStartDate || !result.trainingEndDate) return '暂无有效验证';
+    return result.trainingStartDate + ' 至 ' + result.trainingEndDate;
+  }
+  function availableEvidenceCount(items = []) {
+    return items.filter((item) => item.evidenceStatus === 'AVAILABLE').length;
+  }
+  function factorEvidenceLabel(value) {
+    return ({ AVAILABLE: '证据可用', INSUFFICIENT: '样本不足', MISSING: '证据缺失' })[value] || '待确认';
+  }
+  function factorEvidenceColor(value) {
+    return ({ AVAILABLE: 'blue', INSUFFICIENT: 'orange', MISSING: 'default' })[value] || 'default';
+  }
+  function signedWeightChange(value) {
+    const number = Number(value || 0);
+    return number > 0 ? '+' + number : String(number);
+  }
+  function weightChangeClass(value) {
+    const number = Number(value || 0);
+    return { positive: number > 0, negative: number < 0, neutral: number === 0 };
+  }
   function recommendationRuleItems(config = {}) {
     return [
       { label: '买/持/卖：', value: `${config.buyScore || 0}/${config.holdScore || 0}/${config.sellScore || 0}` },
@@ -672,23 +1078,62 @@
   function recommendationColor(code) { return ({ ROBUST: 'green', BALANCED: 'blue', AGGRESSIVE: 'volcano' })[code] || 'default'; }
   function recommendationBacktests(item) { return [item?.backtest, item?.outOfSampleBacktest].filter(Boolean); }
   function metricNumber(value) { return value === undefined || value === null ? '--' : Number(value).toFixed(2); }
+  function metricFour(value) { return value === undefined || value === null ? '--' : Number(value).toFixed(4); }
+  function pctText(value) { return value === undefined || value === null ? '--' : Number(value).toFixed(2) + '%'; }
+  function horizonTotal(horizon) { return (horizon?.factors || []).find((item) => item.factorCode === 'TOTAL'); }
+  function effectiveSpread(item) { return item?.netSpreadPct ?? item?.spreadPct; }
+  function benchmarkName(value) { return ({ '000300.SH': '沪深300', '000905.SH': '中证500' })[value] || value || '未设置'; }
+  function benchmarkStatusLabel(value) { return ({ AVAILABLE: '真实指数覆盖充足', PARTIAL: '指数部分覆盖', MISSING: '指数缺失已降级' })[value] || '状态未知'; }
+  function benchmarkStatusText(horizon) {
+    const coverage = horizon?.benchmarkCoveragePct;
+    const coverageText = coverage === undefined || coverage === null ? '' : '覆盖 ' + Number(coverage).toFixed(2) + '%';
+    return benchmarkName(horizon?.benchmarkCode) + coverageText + '，' + benchmarkStatusLabel(horizon?.benchmarkStatus);
+  }
+  function layerMethodLabel(result) { return result?.methodVersion === 'CROSS_SECTION_V2' ? '横截面相对收益 V2' : '历史绝对收益口径'; }
+  function historicalStatusLabel(status) { return ({ AVAILABLE: '历史状态可用', PARTIAL: '部分状态覆盖', INFERRED: '历史状态推断' })[status] || '状态待确认'; }
+  function historicalStatusColor(status) { return status === 'AVAILABLE' ? 'green' : status === 'PARTIAL' ? 'blue' : 'orange'; }
+  function layerAlertType(result) {
+    const totalItem = horizonTotal(activeHorizonResult.value);
+    const walkForwardReady = result?.walkForwardValidation?.conclusion === 'READY_FOR_FORWARD';
+    return result?.methodVersion === 'CROSS_SECTION_V2'
+      && Number(totalItem?.spreadPct || 0) > 0
+      && Number(effectiveSpread(totalItem) || 0) > 0
+      && Number(totalItem?.rankIcMean || 0) > 0
+      && walkForwardReady ? 'success' : 'warning';
+  }
   function versionEvidence(record) {
     return versionEvidenceMap.value[String(record.versionId)] || [];
   }
   function decorateLayerRunEvidence(run) {
     const result = safeJson(run.resultJson);
+    const totalItem = (result?.factors || []).find((item) => item.factorCode === 'TOTAL');
     const riskTags = [];
     if (Number(run.totalObservationCount || 0) < 100) riskTags.push('样本不足');
     if (Number(run.totalSpreadPct || 0) <= 0) riskTags.push('高分未跑赢');
+    if (result?.methodVersion === 'CROSS_SECTION_V2' && Number(totalItem?.rankIcMean || 0) <= 0) riskTags.push('RankIC为负');
+    if (result?.methodVersion === 'CROSS_SECTION_V2' && totalItem?.icir !== null && totalItem?.icir !== undefined && Number(totalItem.icir) < 0) riskTags.push('ICIR为负');
     if (result?.parameterSensitivityRisk) riskTags.push('参数敏感');
     if ((result?.groupStabilities || []).some((item) => Number(item.observationCount || 0) >= 100 && Number(item.spreadPct || 0) <= 0)) riskTags.push('分组不稳');
-    return { ...run, riskTags: riskTags.slice(0, 3) };
+    if (result?.walkForwardValidation?.conclusion === 'NEED_MORE_DATA') riskTags.push('Walk-forward窗口不足');
+    if (result?.walkForwardValidation?.conclusion === 'UNSTABLE') riskTags.push('Walk-forward未通过');
+    return {
+      ...run,
+      methodVersion: result?.methodVersion || null,
+      methodName: result?.methodName || '历史绝对收益口径',
+      benchmarkCode: result?.benchmarkCode,
+      benchmarkStatus: result?.benchmarkStatus,
+      totalRankIcMean: totalItem?.rankIcMean,
+      totalIcir: totalItem?.icir,
+      totalPositiveIcRatePct: totalItem?.positiveIcRatePct,
+      totalMonotonicityPct: totalItem?.monotonicityPct,
+      riskTags: riskTags.slice(0, 4),
+    };
   }
   function safeJson(value) {
     if (!value) return null;
     try { return JSON.parse(value); } catch (e) { return null; }
   }
-  function riskTagColor(value) { return ({ 样本不足: 'orange', 高分未跑赢: 'red', 参数敏感: 'volcano', 分组不稳: 'purple', 缺少滚动验证: 'orange', 滚动验证未通过: 'red', 滚动参数敏感: 'volcano', 超额收益不足: 'red', 缺少分层验证: 'orange', 分层样本不足: 'orange', 分层参数敏感: 'volcano', '环境/行业不稳': 'purple', 本地回测样本不足: 'orange', 回测验证失败: 'red', 回测标的样本偏少: 'orange', 回测天数偏少: 'orange', 交易样本偏少: 'orange', 收益依赖少数交易: 'volcano', 回撤偏大: 'red', 样本外回撤偏大: 'red', 盈亏结构偏弱: 'purple', 盈亏比样本偏少: 'volcano', 历史未跑赢基准: 'red', 样本外收益偏弱: 'red', 样本外未跑赢基准: 'red', 样本外交易偏少: 'orange', 更容易集中到热门行业: 'volcano' })[value] || 'default'; }
+  function riskTagColor(value) { return ({ 样本不足: 'orange', 高分未跑赢: 'red', RankIC为负: 'red', ICIR为负: 'volcano', 参数敏感: 'volcano', 分组不稳: 'purple', 'Walk-forward窗口不足': 'orange', 'Walk-forward未通过': 'red', 缺少滚动验证: 'orange', 滚动验证未通过: 'red', 滚动参数敏感: 'volcano', 超额收益不足: 'red', 缺少分层验证: 'orange', 分层样本不足: 'orange', 分层参数敏感: 'volcano', '环境/行业不稳': 'purple', 本地回测样本不足: 'orange', 回测验证失败: 'red', 回测标的样本偏少: 'orange', 回测天数偏少: 'orange', 交易样本偏少: 'orange', 收益依赖少数交易: 'volcano', 回撤偏大: 'red', 样本外回撤偏大: 'red', 盈亏结构偏弱: 'purple', 盈亏比样本偏少: 'volcano', 历史未跑赢基准: 'red', 样本外收益偏弱: 'red', 样本外未跑赢基准: 'red', 样本外交易偏少: 'orange', 更容易集中到热门行业: 'volcano' })[value] || 'default'; }
   async function loadVersions() {
     versions.value = (await quantDecisionApi.listStrategyVersions()).data || [];
     const maxPage = Math.max(1, Math.ceil(filteredVersions.value.length / versionPageSize.value));
@@ -728,9 +1173,11 @@
     const latest = runs?.[0];
     const riskCount = (runs || []).reduce((sum, run) => sum + (run.riskTags || []).length, 0);
     const positiveCount = (runs || []).filter((run) => Number(run.totalSpreadPct || 0) > 0).length;
+    const crossSection = latest?.methodVersion === 'CROSS_SECTION_V2';
     return [
       { label: '验证批次', value: `${runs?.length || 0} 次`, tip: latest ? `最近 ${latest.startDate} 至 ${latest.endDate}` : '暂无关联验证批次', level: runs?.length ? 'ok' : 'warn' },
-      { label: '最近高低差', value: latest ? signedPct(latest.totalSpreadPct) : '--', tip: '高分组平均收益 - 低分组平均收益', level: Number(latest?.totalSpreadPct || 0) > 0 ? 'ok' : 'warn' },
+      { label: crossSection ? '相对高低差' : '旧口径高低差', value: latest ? signedPct(latest.totalSpreadPct) : '--', tip: crossSection ? '每日横截面高分组相对收益 - 低分组相对收益' : '历史绝对收益口径，不与V2直接比较', level: Number(latest?.totalSpreadPct || 0) > 0 ? 'ok' : 'warn' },
+      { label: '最近 RankIC', value: crossSection ? metricNumber(latest.totalRankIcMean) : '--', tip: crossSection ? `ICIR ${metricNumber(latest.totalIcir)} · 正IC ${pctText(latest.totalPositiveIcRatePct)}` : '旧批次未计算因子与未来收益的RankIC', level: crossSection && Number(latest.totalRankIcMean || 0) > 0 ? 'ok' : 'warn' },
       { label: '观察样本', value: latest ? `${latest.totalObservationCount || 0} 条` : '--', tip: latest ? `${latest.sampleSecurityCount || 0} 个标的参与` : '样本不足时不宜直接启用', level: Number(latest?.totalObservationCount || 0) >= 100 ? 'ok' : 'warn' },
       { label: '正向次数', value: `${positiveCount}/${runs?.length || 0}`, tip: '最近批次中高分组跑赢低分组的次数', level: positiveCount >= Math.max(1, Math.ceil((runs?.length || 0) / 2)) ? 'ok' : 'warn' },
       { label: '风险标签', value: `${riskCount} 个`, tip: riskCount ? '存在样本、收益或稳定性风险，需要人工复核' : '最近证据未发现明显风险标签', level: riskCount ? 'warn' : 'ok' },
@@ -742,10 +1189,12 @@
     if (!runs?.length) return { type: 'warning', message: '证据不足，不建议直接启用', description: '该版本暂无因子分层验证批次。建议先执行分层收益验证，至少覆盖股票、ETF、可转债等目标范围和多个日期窗口。' };
     const latest = runs[0];
     const risks = runs.flatMap((run) => run.riskTags || []);
-    if (Number(latest.totalSpreadPct || 0) <= 0) return { type: 'warning', message: '最近验证不支持直接启用', description: '最近一次高低分组收益差不为正，说明高分样本没有稳定跑赢低分样本，应先调整参数或扩大样本。' };
+    if (latest.methodVersion !== 'CROSS_SECTION_V2') return { type: 'warning', message: '最近批次仍是历史旧口径', description: '旧批次把不同交易日的绝对收益混合分层，不能作为新策略启用的主要证据。请按横截面V2重新验证。' };
+    if (Number(latest.totalRankIcMean || 0) <= 0) return { type: 'warning', message: '最近 RankIC 不支持直接启用', description: '综合评分与未来相对收益的每日横截面排序关系不为正，应先扩大样本或调整参数。' };
+    if (Number(latest.totalSpreadPct || 0) <= 0) return { type: 'warning', message: '最近相对高低差不支持直接启用', description: '每日横截面高分组没有稳定跑赢低分组，应先调整参数或扩大样本。' };
     if (risks.includes('参数敏感') || risks.includes('分组不稳')) return { type: 'warning', message: '可观察，不宜直接重仓使用', description: '该版本存在参数敏感或分组不稳标签，建议先进入模拟盘/小仓位观察，并持续做样本外验证。' };
     if (Number(latest.totalObservationCount || 0) < 100) return { type: 'warning', message: '样本偏少，建议补充验证', description: '最近验证样本不足 100 条，结论容易受个别标的影响。建议扩大样本或延长验证区间。' };
-    return { type: 'success', message: '证据链相对完整，可进入启用/模拟观察流程', description: '最近验证高分组跑赢低分组，且未发现明显稳定性风险。仍需结合滚动验证、账户风控和实盘观察，不代表收益承诺。' };
+    return { type: 'success', message: '横截面证据相对完整，可进入模拟观察流程', description: '最近验证的相对高低差和RankIC均为正，且未发现明显稳定性风险。仍需结合严格滚动验证、交易成本和实盘观察，不代表收益承诺。' };
   }
   function loadVersion(record) { Object.assign(form, record); message.info(`已载入“${record.versionName}”参数，尚未修改当前启用配置`); }
   async function saveVersion() {
@@ -764,13 +1213,18 @@
       const strategyVersionId = form.versionId || activeVersion.value?.versionId || null;
       const response = await quantDecisionApi.validateFactorLayer({
         ...layerForm,
+        roundTripCostRate: Number(layerCostPct.value || 0) / 100,
         strategyVersionId,
         startDate: startDate ? startDate.format('YYYY-MM-DD') : undefined,
         endDate: endDate ? endDate.format('YYYY-MM-DD') : undefined,
       });
       layerResult.value = response.data;
+      const horizons = response.data?.horizonResults || [];
+      selectedHorizon.value = horizons.some((item) => Number(item.holdingDays) === Number(layerForm.holdingDays))
+        ? Number(layerForm.holdingDays)
+        : Number(horizons[0]?.holdingDays || layerForm.holdingDays);
       await loadLayerHistory();
-      message.success('因子分层验证完成');
+      message.success('横截面因子验证完成');
     } finally {
       layerLoading.value = false;
     }
@@ -778,7 +1232,7 @@
   function groupDimensionColor(value) { return ({ MARKET_ENV: 'gold', INDUSTRY: 'blue', STYLE: 'purple', LIQUIDITY_PROXY: 'cyan' })[value] || 'default'; }
   async function loadLayerHistory() {
     layerHistoryLoading.value = true;
-    try { layerHistory.value = (await quantDecisionApi.getFactorLayerHistory(60)).data || []; }
+    try { layerHistory.value = ((await quantDecisionApi.getFactorLayerHistory(60)).data || []).map(decorateLayerRunEvidence); }
     finally { layerHistoryLoading.value = false; }
   }
   function securityTypeLabel(value) { return ({ STOCK: '股票', ETF: 'ETF', CONVERTIBLE_BOND: '可转债', ALL: '全部' })[value] || value || '--'; }
@@ -814,6 +1268,7 @@
   onActivated(() => {
     if (pageMounted.value) loadVersions();
   });
+  onBeforeUnmount(stopMlPolling);
 </script>
 
 <style scoped lang="less">
@@ -822,6 +1277,30 @@
   .page-title h1 { margin: 0; font-size: 22px; letter-spacing: 0; }
   .page-title p { margin: 4px 0 0; color: #707780; }
   .header-actions { flex-shrink: 0; }
+  .ml-console { display: flex; flex-direction: column; gap: 18px; }
+  .ml-console-section { padding: 0 0 18px; border-bottom: 1px solid #e6e9ed; }
+  .ml-console-section:last-child { border-bottom: 0; }
+  .ml-section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin: 4px 0 14px; }
+  .ml-section-head h3 { margin: 0; font-size: 16px; }
+  .ml-section-head p { margin: 4px 0 0; color: #737b86; }
+  .ml-training-form :deep(.ant-form-item) { margin-bottom: 10px; }
+  .ml-task-summary { display: grid; grid-template-columns: 2fr 1fr 1fr .65fr; margin-top: 4px; border: 1px solid #e4e8ed; border-radius: 6px; overflow: hidden; }
+  .ml-task-summary span { min-width: 0; padding: 10px 12px; border-right: 1px solid #edf0f3; }
+  .ml-task-summary span:last-child { border-right: 0; }
+  .ml-task-summary em { display: block; color: #818995; font-size: 12px; font-style: normal; }
+  .ml-task-summary b { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .ml-validation-alert { margin-top: 12px; }
+  .ml-artifact-actions { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 12px; padding: 10px 12px; background: #f7f9fb; border: 1px solid #e5e9ee; border-radius: 6px; }
+  .ml-artifact-actions span { display: block; color: #818995; font-size: 12px; }
+  .ml-artifact-actions strong { display: block; margin-top: 2px; word-break: break-all; }
+  .ml-training-logs { max-height: 260px; margin: 12px 0 0; padding: 12px; overflow: auto; background: #15181d; color: #d7dde6; border-radius: 6px; font-size: 12px; line-height: 1.65; white-space: pre-wrap; word-break: break-all; }
+  .ml-import-row { display: grid; grid-template-columns: minmax(0, 1fr) 132px; align-items: stretch; gap: 12px; margin-bottom: 14px; }
+  .ml-import-row > .ant-btn { height: 100%; min-height: 92px; }
+  .ml-import-row :deep(.ant-upload-drag) { min-height: 92px; padding: 8px; }
+  .ml-import-row :deep(.ant-upload-drag-icon) { margin-bottom: 2px; }
+  .ml-import-row :deep(.ant-upload-drag-icon .anticon) { font-size: 25px; }
+  .ml-version-table strong, .ml-version-table small { display: block; }
+  .ml-version-table small { max-width: 210px; margin-top: 2px; color: #8a929d; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .status-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; margin: 16px auto 0; border: 1px solid #e0e5eb; border-radius: 6px; background: #fff; overflow: hidden; }
   .status-item { min-width: 0; min-height: 88px; padding: 15px 18px; border-right: 1px solid #edf0f3; display: flex; flex-direction: column; justify-content: center; }
   .status-item:last-child { border-right: 0; }
@@ -845,6 +1324,10 @@
   .recommendation-overview-item small { color: #8b929c; line-height: 1.45; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .recommendation-overview-item.ok { border-top: 3px solid #168f63; }
   .recommendation-overview-item.warn { border-top: 3px solid #d46b08; }
+  .recommendation-method-strip { margin: -4px 0 16px; padding: 9px 12px; border: 1px solid #e6ebf1; border-radius: 10px; background: #f7f9fc; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; }
+  .recommendation-method-strip span { display: inline-flex; align-items: center; gap: 5px; color: #525b66; font-size: 12px; }
+  .recommendation-method-strip em { color: #8a929c; font-style: normal; }
+  .recommendation-method-strip b { color: #263142; font-weight: 600; }
   .recommendation-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
   .recommendation-card { min-width: 0; padding: 16px; border: 1px solid #e7edf4; border-top: 4px solid #8c8c8c; border-radius: 14px; background: linear-gradient(180deg, #fbfdff 0%, #f7f9fc 100%); box-shadow: 0 8px 24px rgba(31, 45, 61, .05); display: flex; flex-direction: column; gap: 12px; }
   .recommendation-card.profile-robust { border-top-color: #389e0d; }
@@ -869,6 +1352,27 @@
   .recommendation-weight-item span { color: #68717d; font-size: 12px; }
   .recommendation-weight-item strong { color: #20242a; font-size: 16px; }
   .recommendation-weight-item.major { background: #eaf4ff; box-shadow: inset 0 0 0 1px #bae0ff; }
+  .recommendation-evidence-details { border: 1px solid #e5ebf2; border-radius: 10px; background: rgba(255, 255, 255, .84); overflow: hidden; }
+  .recommendation-evidence-details summary { min-height: 38px; padding: 9px 11px; color: #273142; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; font-weight: 600; list-style: none; }
+  .recommendation-evidence-details summary::-webkit-details-marker { display: none; }
+  .recommendation-evidence-details summary::after { content: '展开'; flex: none; color: #1677ff; font-size: 12px; font-weight: 500; }
+  .recommendation-evidence-details[open] summary::after { content: '收起'; }
+  .recommendation-evidence-details summary small { margin-left: auto; color: #8a929c; font-size: 12px; font-weight: 400; }
+  .factor-evidence-list { padding: 0 10px 10px; display: flex; flex-direction: column; gap: 7px; }
+  .factor-evidence-row { padding: 9px 10px; border: 1px solid #edf1f5; border-radius: 8px; background: #f8fafc; }
+  .factor-evidence-main { display: grid; grid-template-columns: minmax(52px, 1fr) auto auto; align-items: center; gap: 8px; }
+  .factor-evidence-main strong { color: #263142; font-size: 13px; }
+  .factor-evidence-main span { color: #68717d; font-size: 12px; }
+  .factor-evidence-main i { margin: 0 3px; color: #a0a7b0; font-style: normal; }
+  .factor-evidence-main b { min-width: 24px; text-align: right; font-size: 13px; }
+  .factor-evidence-main b.positive { color: #168f63; }
+  .factor-evidence-main b.negative { color: #cf1322; }
+  .factor-evidence-main b.neutral { color: #8b929c; }
+  .factor-evidence-metrics { margin-top: 6px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+  .factor-evidence-metrics span { min-width: 0; color: #8a929c; font-size: 11px; white-space: nowrap; }
+  .factor-evidence-metrics b { color: #4f5966; font-weight: 600; }
+  .factor-evidence-note { margin-top: 6px; display: flex; align-items: flex-start; gap: 5px; color: #68717d; font-size: 11px; line-height: 1.5; }
+  .factor-evidence-note :deep(.ant-tag) { flex: none; margin-inline-end: 0; font-size: 11px; line-height: 18px; }
   .recommendation-backtest { display: flex; flex-direction: column; gap: 8px; }
   .recommendation-backtest-row { display: flex; flex-direction: column; gap: 6px; }
   .recommendation-backtest-row + .recommendation-backtest-row { padding-top: 8px; border-top: 1px dashed #dfe7f0; }
@@ -947,12 +1451,37 @@
   .layer-date { width: 260px; }
   .layer-alert { margin-top: 14px; }
   .layer-meta { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px 18px; color: #68717d; font-size: 12px; }
+  .universe-audit { margin-top: 14px; padding: 14px; border: 1px solid #e5eaf0; border-radius: 6px; background: #fafcff; }
+  .universe-audit > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .universe-audit > header > div { display: flex; flex-direction: column; gap: 3px; }
+  .universe-audit > header strong { color: #27313d; font-size: 14px; }
+  .universe-audit > header span { color: #7a8592; font-size: 11px; }
+  .universe-audit-grid { margin: 12px 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .universe-audit-grid > div { min-width: 0; padding: 9px 10px; border: 1px solid #edf1f5; border-radius: 5px; background: #fff; display: flex; flex-direction: column; }
+  .universe-audit-grid span, .universe-audit-grid small { color: #87909b; font-size: 10px; }
+  .universe-audit-grid strong { margin: 3px 0; color: #243142; font-size: 18px; }
+  .horizon-summary { margin-top: 14px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .horizon-summary-item { min-width: 0; padding: 12px 14px; border: 1px solid #e1e7ee; border-radius: 6px; background: #fff; color: #28323d; text-align: left; cursor: pointer; display: grid; gap: 4px; transition: border-color .18s ease, box-shadow .18s ease; }
+  .horizon-summary-item:hover, .horizon-summary-item.active { border-color: #1677ff; box-shadow: 0 0 0 2px rgb(22 119 255 / 8%); }
+  .horizon-summary-item span { color: #69737f; font-size: 12px; }
+  .horizon-summary-item strong { font-size: 20px; }
+  .horizon-summary-item small { color: #87909b; }
+  .horizon-context { margin-top: 12px; padding: 9px 12px; border-left: 3px solid #1677ff; background: #f6f9fc; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+  .horizon-context span { color: #68717d; font-size: 12px; }
   .factor-layer-list { margin-top: 14px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .factor-layer-card { min-width: 0; padding: 14px; border: 1px solid #edf0f3; border-radius: 6px; background: #fafbfc; }
   .factor-layer-card header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
   .factor-layer-card strong { display: block; font-size: 15px; }
   .factor-layer-card small { color: #87909b; }
   .factor-layer-card p { margin: 8px 0 10px; color: #59636f; font-size: 12px; }
+  .factor-ic-metrics { margin-bottom: 9px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .factor-ic-metrics > div { min-width: 0; padding: 7px 8px; border: 1px solid #edf0f3; border-radius: 5px; background: #fff; }
+  .factor-ic-metrics span { display: block; color: #7a8089; font-size: 11px; }
+  .factor-ic-metrics strong { margin-top: 2px; font-size: 14px; }
+  .rank-ic-windows { margin-bottom: 9px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .rank-ic-windows > span { padding: 4px 7px; border-radius: 4px; background: #edf3f9; color: #5f6975; font-size: 11px; }
+  .rank-ic-windows b { color: #25303b; }
+  .rank-ic-windows small { margin-left: 3px; }
   .layer-buckets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
   .layer-bucket { min-width: 0; padding: 8px; border-radius: 5px; background: #fff; border: 1px solid #edf0f3; display: flex; flex-direction: column; gap: 2px; }
   .layer-bucket span { color: #7a8089; font-size: 12px; }
@@ -980,6 +1509,24 @@
   .parameter-sensitivity-metrics b.positive { color: #168f63; }
   .parameter-sensitivity-metrics b.negative { color: #b42330; }
   .parameter-sensitivity-item small { color: #87909b; line-height: 1.5; }
+  .walk-forward-block { margin-top: 16px; padding-top: 14px; border-top: 1px solid #edf0f3; }
+  .walk-forward-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+  .walk-forward-header h3 { margin: 0; font-size: 15px; }
+  .walk-forward-header p { margin: 6px 0 0; color: #68717d; font-size: 12px; line-height: 1.6; }
+  .walk-forward-protocol { margin-top: 11px; padding: 9px 12px; border-left: 3px solid #1677ff; background: #f5f8fc; display: flex; flex-wrap: wrap; gap: 8px 20px; color: #6d7783; font-size: 12px; }
+  .walk-forward-protocol strong { color: #263241; }
+  .walk-forward-summary { margin-top: 10px; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+  .walk-forward-summary > div { min-width: 0; padding: 10px; border: 1px solid #e8edf2; border-radius: 6px; background: #fff; display: flex; flex-direction: column; }
+  .walk-forward-summary span, .walk-forward-summary small { color: #87909b; font-size: 10px; }
+  .walk-forward-summary strong { margin: 3px 0; color: #253140; font-size: 17px; }
+  .walk-forward-alert { margin-top: 10px; }
+  .walk-forward-table { margin-top: 10px; }
+  .walk-range, .walk-parameter, .walk-metrics, .walk-status { display: grid; gap: 3px; }
+  .walk-range span, .walk-parameter span, .walk-metrics span, .walk-status span { color: #737e8a; font-size: 11px; line-height: 1.45; }
+  .walk-parameter span { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .walk-parameter :deep(.ant-tag), .walk-status :deep(.ant-tag) { width: max-content; margin: 2px 0 0; }
+  .walk-metrics.compact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .walk-status span { color: #9a5c1f; }
   .correlation-block { margin-top: 16px; padding-top: 14px; border-top: 1px solid #edf0f3; }
   .correlation-block h3 { margin: 0; font-size: 15px; }
   .correlation-block p { margin: 6px 0 10px; color: #68717d; font-size: 12px; }
@@ -992,6 +1539,8 @@
   .layer-history-header h3 { margin: 0; font-size: 15px; }
   .layer-history-header p { margin: 4px 0 0; color: #87909b; font-size: 12px; }
   .history-sub { margin-top: 3px; color: #87909b; font-size: 12px; }
+  .history-method-row { display: flex; align-items: center; gap: 7px; }
+  .history-method-row :deep(.ant-tag) { margin-inline-end: 0; }
   .history-conclusion { display: inline-block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }  .evidence-chain { color: #20242a; }
   .evidence-hero { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding: 18px; border: 1px solid #e5eaf0; border-radius: 8px; background: linear-gradient(135deg, #f8fbff, #fff); }
   .evidence-hero h2 { margin: 0 0 6px; font-size: 20px; }
@@ -1017,6 +1566,9 @@
   .evidence-run-card header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
   .evidence-run-card small { display: block; margin-top: 4px; color: #8a929c; }
   .evidence-run-card p { margin: 10px 0; color: #586371; line-height: 1.6; }
+  .evidence-run-tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+  .evidence-run-tags :deep(.ant-tag) { margin-inline-end: 0; }
+  .evidence-run-ic { margin: 8px 0; padding: 7px 9px; border-radius: 5px; background: #f2f6fa; color: #56616d; font-size: 12px; }
   .evidence-risk-tags { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: #8a929c; font-size: 12px; }
   .evidence-section.two-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
   .mini-evidence-list, .correlation-mini-grid { display: grid; gap: 8px; }
@@ -1066,9 +1618,13 @@
     .rule-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .layer-form { display: grid; grid-template-columns: 1fr; }
     .layer-control, .layer-date { width: 100%; }
+    .horizon-summary { grid-template-columns: 1fr; }
+    .universe-audit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .factor-layer-list { grid-template-columns: 1fr; }
+    .factor-ic-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .layer-buckets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .correlation-list, .group-stability-list, .parameter-sensitivity-list { grid-template-columns: 1fr; }
+    .walk-forward-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .rule-step:nth-child(2) { border-right: 0; }
     .rule-step:nth-child(-n+2) { border-bottom: 1px solid #edf0f3; }
   }

@@ -3,7 +3,8 @@
     v-model:open="visible"
     placement="bottom"
     :height="drawerHeight"
-    :class="['mobile-kline-drawer', largeChart ? 'is-large-chart' : '']"
+    :class="['mobile-kline-drawer-panel', largeChart ? 'is-large-chart' : '']"
+    :root-class-name="drawerRootClass"
     :destroy-on-close="false"
     @after-open-change="handleOpenChange"
   >
@@ -53,7 +54,10 @@
           <div><a-tag :color="statusMeta.color">{{ statusMeta.label }}</a-tag><strong>{{ period }}分钟{{ chartType === 'candlestick' ? 'K' : '折线' }}</strong></div>
           <a-segmented v-model:value="chartType" size="small" :options="chartTypeOptions" @change="renderChart" />
         </div>
-        <div v-if="bars.length" class="quote-time">行情时间 {{ quote?.quoteTime || fetchedAt || '--' }}</div>
+        <div v-if="bars.length" class="chart-display-row">
+          <span>{{ minuteFromCache ? (loading ? '已先展示最近缓存，正在刷新' : '最新请求暂无新数据，当前显示缓存') : `行情时间 ${quote?.quoteTime || fetchedAt || '--'}` }}</span>
+          <a-segmented v-model:value="volumeMode" size="small" :options="volumeModeOptions" @change="changeVolumeMode" />
+        </div>
         <div v-if="selectedMinuteRow" class="selected-point-card">
           <div class="selected-point-head">
             <strong>{{ selectedMinuteTitle }}</strong>
@@ -66,10 +70,16 @@
             </div>
           </div>
         </div>
-                <div v-show="bars.length" class="chart-frame">
+        <div v-show="bars.length" class="chart-frame minute-chart-frame">
           <div v-if="largeChart && selectedMinuteRow" class="large-point-strip">
-            <strong>{{ selectedMinuteTitle }}</strong>
-            <span v-for="item in selectedMinuteMetrics.slice(0, 6)" :key="item.label"><em>{{ item.label }}</em><b :class="item.className">{{ item.value }}</b></span>
+            <strong>{{ security?.securityName || '个股行情' }}<small>{{ security?.symbol || '--' }}</small></strong>
+            <select v-model="period" aria-label="分钟周期" @change="changePeriod">
+              <option v-for="item in periodOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
+            </select>
+            <button type="button" @click.stop="toggleChartType(false)">{{ chartType === 'candlestick' ? 'K线' : '折线' }}</button>
+            <button type="button" @click.stop="toggleVolumeMode">{{ volumeModeLabel }}</button>
+            <span><em>时间</em><b>{{ selectedMinuteTitle }}</b></span>
+            <span v-for="item in selectedMinuteMetrics.slice(0, 5)" :key="item.label"><em>{{ item.label }}</em><b :class="item.className">{{ item.value }}</b></span>
           </div>
           <div ref="chartRef" class="minute-chart"></div>
           <button class="chart-expand-fab" type="button" @click.stop="toggleLargeChart"><component :is="largeChart ? FullscreenExitOutlined : FullscreenOutlined" /></button>
@@ -89,6 +99,10 @@
           <strong>{{ historyPeriodLabel }} · {{ historyRows.length }} 根</strong>
           <span>{{ historyRows[0]?.tradeDate }} 至 {{ historyRows[historyRows.length - 1]?.tradeDate }}</span>
         </div>
+        <div v-if="historyRows.length" class="chart-display-row history-display-row">
+          <span>{{ historyFromCache ? (historyLoading ? '已先展示最近缓存，正在刷新' : '最新请求暂无新数据，当前显示缓存') : '成交量提示始终使用真实值' }}</span>
+          <a-segmented v-model:value="volumeMode" size="small" :options="volumeModeOptions" @change="changeVolumeMode" />
+        </div>
         <div v-if="selectedHistoryRow" class="selected-point-card history-point-card">
           <div class="selected-point-head">
             <strong>{{ selectedHistoryTitle }}</strong>
@@ -101,12 +115,18 @@
             </div>
           </div>
         </div>
-                <div v-show="historyRows.length" class="chart-frame">
+        <div v-show="historyRows.length" class="chart-frame history-chart-frame">
           <div v-if="largeChart && selectedHistoryRow" class="large-point-strip">
-            <strong>{{ selectedHistoryTitle }}</strong>
-            <span v-for="item in selectedHistoryMetrics.slice(0, 6)" :key="item.label"><em>{{ item.label }}</em><b :class="item.className">{{ item.value }}</b></span>
+            <strong>{{ security?.securityName || '个股行情' }}<small>{{ security?.symbol || '--' }}</small></strong>
+            <select v-model="historyPeriod" aria-label="历史周期" @change="changeHistoryPeriod">
+              <option v-for="item in historyPeriodOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
+            </select>
+            <button type="button" @click.stop="toggleChartType(true)">{{ historyChartType === 'candlestick' ? 'K线' : '折线' }}</button>
+            <button type="button" @click.stop="toggleVolumeMode">{{ volumeModeLabel }}</button>
+            <span><em>日期</em><b>{{ selectedHistoryTitle }}</b></span>
+            <span v-for="item in selectedHistoryMetrics.slice(0, 5)" :key="item.label"><em>{{ item.label }}</em><b :class="item.className">{{ item.value }}</b></span>
           </div>
-          <div ref="historyChartRef" class="minute-chart"></div>
+          <div ref="historyChartRef" class="minute-chart history-kline-chart"></div>
           <button class="chart-expand-fab" type="button" @click.stop="toggleLargeChart"><component :is="largeChart ? FullscreenExitOutlined : FullscreenOutlined" /></button>
         </div>
         <a-empty v-if="!historyLoading && !historyRows.length" description="暂无历史K线，请先同步标的数据" />
@@ -137,10 +157,18 @@ const periodOptions = [
   { label: '30分', value: '30' },
   { label: '60分', value: '60' },
 ];
+const drawerRootClass = computed(() => ['mobile-kline-drawer', largeChart.value ? 'is-large-chart' : ''].filter(Boolean).join(' '));
 const chartTypeOptions = [
   { label: 'K线', value: 'candlestick' },
   { label: '折线', value: 'line' },
 ];
+const volumeModeOptions = [
+  { label: '增强量能', value: 'enhanced' },
+  { label: '真实量能', value: 'actual' },
+];
+const CACHE_PREFIX = 'hengce:mobile-kline:';
+const MINUTE_CACHE_TTL = 30 * 60 * 1000;
+const HISTORY_CACHE_TTL = 12 * 60 * 60 * 1000;
 
 const visible = ref(false);
 const security = ref();
@@ -152,11 +180,15 @@ const quote = ref();
 const marketStatus = ref('NO_DATA');
 const historyPeriod = ref('day');
 const historyChartType = ref('candlestick');
+const volumeMode = ref(readPreference('volume-mode', 'enhanced'));
 const historyData = ref([]);
 const selectedMinuteIndex = ref(-1);
 const selectedHistoryIndex = ref(-1);
 const largeChart = ref(false);
+const minuteFromCache = ref(false);
+const historyFromCache = ref(false);
 const drawerHeight = computed(() => largeChart.value ? '100vh' : '90vh');
+const volumeModeLabel = computed(() => volumeMode.value === 'actual' ? '真实量能' : '增强量能');
 
 const fetchedAt = ref();
 const loading = ref(false);
@@ -257,8 +289,8 @@ const statusMeta = computed(() => ({
 
 function masterStatusName(status) { return { AVAILABLE: '已覆盖', PARTIAL: '部分覆盖', NO_COVERAGE: '未覆盖', PENDING: '待补齐' }[status] || status || '待补齐'; }
 function open(item) {
-  if (!['STOCK', 'ETF'].includes(item?.securityType)) {
-    message.info('当前分时K线支持A股和ETF，普通场外基金暂无可靠分钟行情');
+  if (!['STOCK', 'ETF', 'CONVERTIBLE_BOND', 'INDEX'].includes(item?.securityType)) {
+    message.info('当前分时K线支持A股、ETF、可转债和主要指数，普通场外基金暂无可靠分钟行情');
     return;
   }
   security.value = item;
@@ -276,6 +308,8 @@ function open(item) {
 
   marketStatus.value = 'NO_DATA';
   fetchedAt.value = undefined;
+  minuteFromCache.value = restoreMinuteCache(item.securityId, period.value);
+  historyFromCache.value = restoreHistoryCache(item.securityId);
   visible.value = true;
 }
 
@@ -301,10 +335,17 @@ async function loadData(forceRefresh = false) {
       quote.value = snapshot.quote;
       marketStatus.value = snapshot.marketStatus || 'NO_DATA';
       fetchedAt.value = snapshot.fetchedAt;
+      minuteFromCache.value = false;
+      writeCache(minuteCacheKey(requestSecurityId, requestPeriod), {
+        bars: nextBars,
+        quote: snapshot.quote,
+        marketStatus: snapshot.marketStatus || 'NO_DATA',
+        fetchedAt: snapshot.fetchedAt,
+      });
     }
     await nextTick();
     renderChart();
-    return true;
+    return hasSnapshotData;
   } finally {
     pendingRequests.delete(requestKey);
     if (security.value?.securityId === requestSecurityId && period.value === requestPeriod) {
@@ -317,7 +358,12 @@ async function loadHistory() {
   historyLoading.value = true;
   try {
     const response = await quantApi.klines({ securityId: security.value.securityId, count: 1500, adjustType: 'forward' });
-    historyData.value = [...(response.data || [])].sort((a, b) => String(a.tradeDate).localeCompare(String(b.tradeDate)));
+    const nextRows = [...(response.data || [])].sort((a, b) => String(a.tradeDate).localeCompare(String(b.tradeDate)));
+    if (nextRows.length || !historyData.value.length) {
+      historyData.value = nextRows;
+      historyFromCache.value = false;
+      if (nextRows.length) writeCache(historyCacheKey(security.value.securityId), { rows: nextRows.slice(-500) });
+    }
     await nextTick();
     if (viewMode.value === 'history') renderHistoryChart();
   } finally {
@@ -329,7 +375,7 @@ async function refresh() {
   if (refreshing.value) return;
   refreshing.value = true;
   try {
-    const updated = await loadData(false);
+    const updated = await loadData(true);
     if (updated && bars.value.length) message.success('实时分时K已刷新');
   } finally {
     refreshing.value = false;
@@ -338,6 +384,13 @@ async function refresh() {
 
 async function changePeriod() {
   selectedMinuteIndex.value = -1;
+  bars.value = [];
+  quote.value = undefined;
+  marketStatus.value = 'NO_DATA';
+  fetchedAt.value = undefined;
+  minuteFromCache.value = restoreMinuteCache(security.value?.securityId, period.value);
+  await nextTick();
+  if (minuteFromCache.value) renderChart();
   await loadData(false);
 }
 
@@ -356,6 +409,27 @@ async function changeHistoryPeriod() {
   if (historyPeriod.value === '5d') historyChartType.value = 'line';
   await nextTick();
   renderHistoryChart();
+}
+
+function changeVolumeMode() {
+  writePreference('volume-mode', volumeMode.value);
+  if (viewMode.value === 'minute') renderChart();
+  else renderHistoryChart();
+}
+
+function toggleVolumeMode() {
+  volumeMode.value = volumeMode.value === 'actual' ? 'enhanced' : 'actual';
+  changeVolumeMode();
+}
+
+function toggleChartType(history) {
+  if (history) {
+    historyChartType.value = historyChartType.value === 'candlestick' ? 'line' : 'candlestick';
+    renderHistoryChart();
+  } else {
+    chartType.value = chartType.value === 'candlestick' ? 'line' : 'candlestick';
+    renderChart();
+  }
 }
 
 function handleOpenChange(opened) {
@@ -381,7 +455,7 @@ function renderChart() {
   const metricRows = addLineMetrics(bars.value, quote.value?.prevClose);
   const rows = metricRows;
   const labels = formatAxisLabels(rows);
-  const labelInterval = period.value === '60' ? 0 : createLabelInterval(labels);
+  const labelInterval = period.value === '60' ? 0 : 'auto';
   const candles = rows.map((item) => [item.openPrice, item.closePrice, item.lowPrice, item.highPrice]);
   const lineMode = chartType.value === 'line';
   const priceName = lineMode ? '价格' : period.value + '分钟K';
@@ -417,11 +491,12 @@ function renderChart() {
   const chartSplitColor = '#edf0f2';
   const chartSliderBorder = '#e2e5e8';
   const priceGrid = isLarge
-    ? { left: 44, right: 10, top: 28, height: '62%' }
-    : { left: 48, right: 12, top: 34, height: '56%' };
+    ? { left: 8, right: 8, top: 8, height: '62%', containLabel: true }
+    : { left: 10, right: 8, top: 34, height: '54%', containLabel: true };
   const volumeGrid = isLarge
-    ? { left: 44, right: 10, top: '78%', height: '12%' }
-    : { left: 48, right: 12, top: '73%', height: '12%' };
+    ? { left: 8, right: 8, top: '73%', bottom: 8, containLabel: true }
+    : { left: 10, right: 8, top: '70%', bottom: 38, containLabel: true };
+  const volumeScale = buildVolumeScale(rows.map((item) => item.volume), isLarge);
   chart.setOption({
     backgroundColor: '#fff',
     animation: false,
@@ -440,22 +515,27 @@ function renderChart() {
         data: labels,
         boundaryGap: true,
         axisLabel: {
+          show: !isLarge,
           fontSize: 10,
           hideOverlap: true,
           interval: labelInterval,
           color: (value) => value === '11:30/13:00' ? '#d48806' : chartTextColor,
         },
+        axisTick: { show: !isLarge },
+        axisLine: { show: !isLarge },
       },
-      { type: 'category', gridIndex: 1, data: labels, boundaryGap: true, axisLabel: { show: false }, axisTick: { show: false } },
+      { type: 'category', gridIndex: 1, data: labels, boundaryGap: true, axisLabel: { show: isLarge, fontSize: 10, fontWeight: 500, margin: 8, hideOverlap: true, interval: labelInterval, color: (value) => value === '11:30/13:00' ? '#d48806' : '#344054' }, axisTick: { show: isLarge, alignWithLabel: true }, axisLine: { show: isLarge, lineStyle: { color: '#d8dee6' } } },
     ],
     yAxis: [
       { scale: true, axisLabel: { fontSize: 9, formatter: formatAxisPrice, color: chartTextColor }, splitLine: { lineStyle: { color: chartSplitColor } } },
-      { scale: true, gridIndex: 1, splitNumber: 2, axisLabel: { fontSize: 9, formatter: formatCompact, color: chartTextColor }, splitLine: { show: false } },
+      { scale: false, min: 0, max: volumeScale.axisMax, gridIndex: 1, splitNumber: isLarge ? 3 : 2, axisLabel: { fontSize: 9, formatter: volumeScale.axisFormatter, color: chartTextColor }, splitLine: { show: true, lineStyle: { color: '#f2f4f7' } } },
     ],
-    dataZoom: [
-      { type: 'inside', xAxisIndex: [0, 1], start, end: 100 },
-      { type: 'slider', xAxisIndex: [0, 1], start, end: 100, bottom: 2, height: isLarge ? 14 : 18, borderColor: chartSliderBorder, showDetail: !isLarge },
-    ],
+    dataZoom: isLarge
+      ? [{ type: 'inside', xAxisIndex: [0, 1], start, end: 100 }]
+      : [
+        { type: 'inside', xAxisIndex: [0, 1], start, end: 100 },
+        { type: 'slider', xAxisIndex: [0, 1], start, end: 100, bottom: 2, height: 18, borderColor: chartSliderBorder, showDetail: true, brushSelect: true },
+      ],
     series: [
       priceSeries,
       ...(lineMode ? [averageSeries] : []),
@@ -464,7 +544,8 @@ function renderChart() {
         type: 'bar',
         xAxisIndex: 1,
         yAxisIndex: 1,
-        data: rows.map((item) => item.volume),
+        barMinHeight: volumeMode.value === 'enhanced' ? (isLarge ? 3 : 2) : 0,
+        data: volumeScale.data,
         itemStyle: { color: ({ dataIndex }) => Number(rows[dataIndex]?.closePrice) >= Number(rows[dataIndex]?.openPrice) ? '#e59b9f' : '#78b7a4' },
       },
     ],
@@ -540,9 +621,7 @@ function formatSixtyMinuteRange(row, index) {
   return start && end && start !== end ? start + '-' + end : (ranges[index] || end || '--');
 }
 
-function createLabelInterval(labels) {
-  return (index, value) => index === 0 || index === labels.length - 1 || value === '11:30/13:00';
-}
+
 function renderHistoryChart() {
   const rows = historyRows.value;
   if (!historyChartRef.value || !rows.length) return;
@@ -568,30 +647,32 @@ function renderHistoryChart() {
   const chartSplitColor = '#edf0f2';
   const chartSliderBorder = '#e2e5e8';
   const priceGrid = isLarge
-    ? { left: 44, right: 10, top: 30, height: '60%' }
-    : { left: 48, right: 12, top: 42, height: '54%' };
+    ? { left: 8, right: 8, top: 6, height: '48%', containLabel: true }
+    : { left: 44, right: 10, top: 34, height: '46%', containLabel: true };
   const volumeGrid = isLarge
-    ? { left: 44, right: 10, top: '77%', height: '12%' }
-    : { left: 48, right: 12, top: '72%', height: '12%' };
+    ? { left: 8, right: 8, top: '60%', height: '32%', containLabel: true }
+    : { left: 44, right: 10, top: '66%', height: '22%', containLabel: true };
+  const historyLabelInterval = historyPeriod.value === '5d' ? 0 : 'auto';
+  const historyVolumeScale = buildVolumeScale(rows.map((item) => item.volume), isLarge);
   historyChart.setOption({
     backgroundColor: '#fff',
     animation: false,
     tooltip: { trigger: 'axis', confine: true, axisPointer: { type: 'cross' }, formatter: (params) => formatHistoryTooltip(params, rows) },
-    legend: { data: [priceName, ...averages.map((item) => item.name), '成交量'], top: 0, itemWidth: 12, textStyle: { fontSize: isLarge ? 8 : 9, color: chartLegendColor } },
+    legend: { show: !isLarge, data: [priceName, ...averages.map((item) => item.name), '成交量'], top: 0, itemWidth: 12, textStyle: { fontSize: 9, color: chartLegendColor } },
     grid: [priceGrid, volumeGrid],
     xAxis: [
-      { type: 'category', data: dates, boundaryGap: true, axisLabel: { fontSize: 9, hideOverlap: true, color: chartTextColor } },
-      { type: 'category', gridIndex: 1, data: dates, boundaryGap: true, axisLabel: { show: false }, axisTick: { show: false } },
+      { type: 'category', data: dates, boundaryGap: true, axisLabel: { show: !isLarge, fontSize: 9, hideOverlap: true, interval: historyLabelInterval, color: chartTextColor }, axisTick: { show: !isLarge }, axisLine: { show: !isLarge } },
+      { type: 'category', gridIndex: 1, data: dates, boundaryGap: true, axisLabel: { show: isLarge, fontSize: 10, fontWeight: 500, margin: 8, hideOverlap: true, interval: historyLabelInterval, color: '#344054' }, axisTick: { show: isLarge, alignWithLabel: true }, axisLine: { show: isLarge, lineStyle: { color: '#d8dee6' } } },
     ],
     yAxis: [
       { scale: true, axisLabel: { fontSize: 9, formatter: formatAxisPrice, color: chartTextColor }, splitLine: { lineStyle: { color: chartSplitColor } } },
-      { scale: true, gridIndex: 1, splitNumber: 2, axisLabel: { fontSize: 9, formatter: formatCompact, color: chartTextColor }, splitLine: { show: false } },
+      { scale: false, min: 0, max: historyVolumeScale.axisMax, gridIndex: 1, splitNumber: isLarge ? 3 : 2, axisLabel: { fontSize: isLarge ? 9 : 8, formatter: historyVolumeScale.axisFormatter, color: chartTextColor }, splitLine: { show: true, lineStyle: { color: '#f2f4f7' } } },
     ],
-    dataZoom: historyPeriod.value === '5d'
-      ? [{ type: 'inside', xAxisIndex: [0, 1], start: 0, end: 100 }]
-      : [{ type: 'inside', xAxisIndex: [0, 1], start, end: 100 }, { type: 'slider', xAxisIndex: [0, 1], start, end: 100, bottom: 2, height: isLarge ? 14 : 18, showDetail: !isLarge, borderColor: chartSliderBorder }],
+    dataZoom: historyPeriod.value === '5d' || isLarge
+      ? [{ type: 'inside', xAxisIndex: [0, 1], start: historyPeriod.value === '5d' ? 0 : start, end: 100 }]
+      : [{ type: 'inside', xAxisIndex: [0, 1], start, end: 100 }, { type: 'slider', xAxisIndex: [0, 1], start, end: 100, bottom: 2, height: 18, showDetail: true, brushSelect: true, borderColor: chartSliderBorder }],
     series: [priceSeries, ...averages.map((item) => ({ name: item.name, type: 'line', data: rows.map((row) => row[item.key]), showSymbol: false, connectNulls: false, lineStyle: { width: 1.1, color: item.color }, itemStyle: { color: item.color } })),
-      { name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: rows.map((item) => item.volume), itemStyle: { color: ({ dataIndex }) => Number(rows[dataIndex]?.closePrice) >= Number(rows[dataIndex]?.openPrice) ? '#e59b9f' : '#78b7a4' } }],
+      { name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, barMinHeight: volumeMode.value === 'enhanced' ? (isLarge ? 3 : 2) : 0, barCategoryGap: isLarge ? '8%' : '14%', data: historyVolumeScale.data, itemStyle: { color: ({ dataIndex }) => Number(rows[dataIndex]?.closePrice) >= Number(rows[dataIndex]?.openPrice) ? '#e59b9f' : '#78b7a4' } }],
   }, true);
   if (selectedHistoryIndex.value >= rows.length) selectedHistoryIndex.value = rows.length - 1;
   bindHistoryChartSelection();
@@ -749,6 +830,98 @@ function formatCompact(value) {
   if (!Number.isFinite(number)) return '--';
   return Math.abs(number) >= 1e8 ? (number / 1e8).toFixed(0) + '亿' : (number / 1e4).toFixed(0) + '万';
 }
+
+function buildVolumeScale(values, isLarge) {
+  const actualValues = values.map((value) => {
+    const number = Number(value);
+    return Number.isFinite(number) && number > 0 ? number : 0;
+  });
+  if (volumeMode.value === 'actual') {
+    return {
+      data: actualValues,
+      axisMax: ({ max }) => max > 0 ? max * 1.08 : 1,
+      axisFormatter: formatCompact,
+    };
+  }
+  const power = isLarge ? 0.48 : 0.44;
+  const toDisplay = (value) => value > 0 ? Math.pow(value, power) : 0;
+  const fromDisplay = (value) => value > 0 ? Math.pow(value, 1 / power) : 0;
+  const displayValues = actualValues.map(toDisplay);
+  const maxDisplay = Math.max(1, ...displayValues) * 1.08;
+  return {
+    data: displayValues,
+    axisMax: maxDisplay,
+    axisFormatter: (value) => formatCompact(fromDisplay(Number(value))),
+  };
+}
+
+function minuteCacheKey(securityId, targetPeriod) {
+  return `${CACHE_PREFIX}minute:${securityId}:${targetPeriod}`;
+}
+
+function historyCacheKey(securityId) {
+  return `${CACHE_PREFIX}history:${securityId}`;
+}
+
+function readCache(key, ttl) {
+  if (typeof sessionStorage === 'undefined') return undefined;
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(key) || 'null');
+    if (!cached?.savedAt || Date.now() - cached.savedAt > ttl) {
+      sessionStorage.removeItem(key);
+      return undefined;
+    }
+    return cached.payload;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeCache(key, payload) {
+  if (typeof sessionStorage === 'undefined') return;
+  try {
+    sessionStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), payload }));
+  } catch {
+    // Browsers may reject large history snapshots; the live request remains the source of truth.
+  }
+}
+
+function restoreMinuteCache(securityId, targetPeriod) {
+  if (!securityId) return false;
+  const cached = readCache(minuteCacheKey(securityId, targetPeriod), MINUTE_CACHE_TTL);
+  if (!cached?.bars?.length) return false;
+  bars.value = cached.bars;
+  quote.value = cached.quote;
+  marketStatus.value = cached.marketStatus || 'NO_DATA';
+  fetchedAt.value = cached.fetchedAt;
+  return true;
+}
+
+function restoreHistoryCache(securityId) {
+  if (!securityId) return false;
+  const cached = readCache(historyCacheKey(securityId), HISTORY_CACHE_TTL);
+  if (!cached?.rows?.length) return false;
+  historyData.value = cached.rows;
+  return true;
+}
+
+function readPreference(key, fallback) {
+  if (typeof localStorage === 'undefined') return fallback;
+  try {
+    return localStorage.getItem(`${CACHE_PREFIX}preference:${key}`) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writePreference(key, value) {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(`${CACHE_PREFIX}preference:${key}`, value);
+  } catch {
+    // Preference persistence is optional.
+  }
+}
 function formatVolume(value) {
   const number = Number(value);
   if (!Number.isFinite(number)) return '--';
@@ -785,7 +958,11 @@ function resizeChart() {
 }
 
 function ensureLargeChartHeight() {
-  if (!largeChart.value || typeof window === 'undefined') return;
+  if (typeof window === 'undefined') return;
+  if (!largeChart.value) {
+    [chartRef.value, historyChartRef.value].forEach((el) => el?.style.removeProperty('height'));
+    return;
+  }
   const viewportShort = Math.min(window.innerWidth || 0, window.innerHeight || 0);
   const viewportLong = Math.max(window.innerWidth || 0, window.innerHeight || 0);
   const rotated = window.matchMedia && window.matchMedia('(orientation: portrait)').matches;
@@ -861,6 +1038,10 @@ defineExpose({ open });
 .chart-heading :deep(.ant-tag) { margin-inline-end: 0; }
 .chart-heading :deep(.ant-segmented) { flex: none; }
 .quote-time { margin: -5px 0 4px; color: #858d96; font-size: 10px; text-align: right; }
+.chart-display-row { min-height: 34px; margin: -3px 0 4px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.chart-display-row > span { min-width: 0; overflow: hidden; color: #858d96; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.chart-display-row :deep(.ant-segmented) { flex: none; padding: 2px; border-radius: 9px; background: #f2f4f7; }
+.history-display-row { margin-top: 0; }
 .selected-point-card { margin: 8px 0 10px; padding: 10px 11px; border: 1px solid #e2e7ec; border-radius: 12px; background: linear-gradient(135deg, #fff7f0, #f8fbff); box-shadow: 0 8px 18px rgba(21,35,52,.045); }
 .selected-point-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid #e9edf1; }
 .selected-point-head strong { min-width: 0; color: #26323d; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -873,6 +1054,7 @@ defineExpose({ open });
 .chart-frame { position: relative; overflow: hidden; margin-top: 6px; border: 1px solid #e0e6ee; border-radius: 14px; background: #fff; box-shadow: 0 10px 22px rgba(21,35,52,.06); }
 .large-point-strip { display: none; }
 .minute-chart { width: 100%; height: min(420px, 52vh); min-height: 330px; }
+.history-kline-chart { height: min(500px, 62vh); min-height: 430px; }
 .chart-expand-fab { position: absolute; right: 10px; bottom: 12px; z-index: 2; width: 34px; height: 34px; border: 0; border-radius: 18px; background: rgba(255,255,255,.9); color: #7b828a; box-shadow: 0 4px 14px rgba(31, 45, 61, .16); display: grid; place-items: center; }
 :global(html.mobile-kline-large-open),
 :global(body.mobile-kline-large-open) { width: 100% !important; height: 100% !important; overflow: hidden !important; overscroll-behavior: none; }
@@ -881,17 +1063,25 @@ defineExpose({ open });
 :global(.mobile-kline-drawer.is-large-chart.ant-drawer-bottom .ant-drawer-content-wrapper) { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; width: 100dvw !important; height: 100dvh !important; max-width: none !important; max-height: none !important; transform: none !important; background: #fff !important; overflow: hidden; }
 :global(.mobile-kline-drawer.is-large-chart .ant-drawer-content) { position: fixed !important; top: 50% !important; left: 50% !important; right: auto !important; bottom: auto !important; width: 100vh !important; height: 100vw !important; width: 100dvh !important; height: 100dvw !important; min-width: 100vh !important; min-height: 100vw !important; max-width: none !important; max-height: none !important; border-radius: 0 !important; transform: translate(-50%, -50%) rotate(90deg) !important; transform-origin: center center !important; overflow: hidden; background: #fff !important; box-shadow: none; }
 :global(.mobile-kline-drawer.is-large-chart .ant-drawer-wrapper-body) { width: 100% !important; height: 100% !important; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: #fff; overflow: hidden; }
-:global(.mobile-kline-drawer.is-large-chart .ant-drawer-header) { flex: none; min-height: 40px; padding: 5px 10px; border-bottom-color: #edf0f2; background: #fff; }
+:global(.mobile-kline-drawer.is-large-chart .ant-drawer-header) { display: none; }
 :global(.mobile-kline-drawer.is-large-chart .ant-drawer-title),
 :global(.mobile-kline-drawer.is-large-chart .drawer-title strong) { color: #26323d; }
 :global(.mobile-kline-drawer.is-large-chart .drawer-title span) { color: #737c85; }
 :global(.mobile-kline-drawer.is-large-chart .ant-drawer-close) { width: 34px; height: 34px; margin-inline-end: 6px; color: #8a929b; }
 :global(.mobile-kline-drawer.is-large-chart .large-chart-button) { color: #8a929b; }
-:global(.mobile-kline-drawer.is-large-chart .ant-drawer-body) { flex: 1 1 auto; width: 100%; height: 100%; min-width: 0; min-height: 0; padding: 7px 10px 9px; overflow: hidden; display: flex; flex-direction: column; background: #fff; }
+:global(.mobile-kline-drawer.is-large-chart .ant-drawer-body) { flex: 1 1 auto; width: 100%; height: 100%; min-width: 0; min-height: 0; padding: max(2px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left)); overflow: hidden; display: flex; flex-direction: column; background: #fff; }
 :global(.mobile-kline-drawer.is-large-chart .ant-spin-nested-loading),
 :global(.mobile-kline-drawer.is-large-chart .ant-spin-container) { flex: 1 1 auto; width: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 :global(.mobile-kline-drawer.is-large-chart .ant-spin-container::after) { display: none; }
 :global(.mobile-kline-drawer.is-large-chart .detail-health-card),
+:global(.mobile-kline-drawer.is-large-chart .view-switch),
+:global(.mobile-kline-drawer.is-large-chart .minute-toolbar),
+:global(.mobile-kline-drawer.is-large-chart .history-toolbar),
+:global(.mobile-kline-drawer.is-large-chart .chart-heading),
+:global(.mobile-kline-drawer.is-large-chart .history-heading),
+:global(.mobile-kline-drawer.is-large-chart .quote-time),
+:global(.mobile-kline-drawer.is-large-chart .chart-display-row),
+:global(.mobile-kline-drawer.is-large-chart .quote-primary),
 :global(.mobile-kline-drawer.is-large-chart .quote-summary),
 :global(.mobile-kline-drawer.is-large-chart .selected-point-card),
 :global(.mobile-kline-drawer.is-large-chart .data-note) { display: none; }
@@ -900,27 +1090,33 @@ defineExpose({ open });
 :global(.mobile-kline-drawer.is-large-chart .history-toolbar) { flex: none; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-bottom: 5px; }
 :global(.mobile-kline-drawer.is-large-chart .minute-toolbar .ant-segmented),
 :global(.mobile-kline-drawer.is-large-chart .history-toolbar .ant-segmented) { border-radius: 14px; background: #f6f7f9; }
-:global(.mobile-kline-drawer.is-large-chart .quote-primary) { flex: none; margin-bottom: 4px; padding: 4px 10px; border: 1px solid #e5e9ef; border-radius: 12px; background: #f8fafc; }
+:global(.mobile-kline-drawer.is-large-chart .quote-primary) { flex: none; margin-bottom: 3px; padding: 3px 8px; border: 1px solid #e5e9ef; border-radius: 10px; background: #f8fafc; }
 :global(.mobile-kline-drawer.is-large-chart .quote-primary > span),
 :global(.mobile-kline-drawer.is-large-chart .quote-primary > small),
 :global(.mobile-kline-drawer.is-large-chart .history-heading span),
 :global(.mobile-kline-drawer.is-large-chart .quote-time) { color: #737c85; }
 :global(.mobile-kline-drawer.is-large-chart .quote-primary > strong),
 :global(.mobile-kline-drawer.is-large-chart .history-heading strong) { color: #26323d; }
-:global(.mobile-kline-drawer.is-large-chart .chart-heading) { flex: none; min-height: 26px; color: #26323d; }
+:global(.mobile-kline-drawer.is-large-chart .chart-heading) { flex: none; min-height: 22px; color: #26323d; }
 :global(.mobile-kline-drawer.is-large-chart .history-heading) { flex: none; margin: 2px 0 4px; color: #26323d; }
-:global(.mobile-kline-drawer.is-large-chart .quote-time) { flex: none; margin: -2px 0 2px; }
-:global(.mobile-kline-drawer.is-large-chart .chart-frame) { flex: 1 1 auto; width: 100%; height: auto; min-width: 0; min-height: 260px; margin-top: 2px; border: 0; border-radius: 0; background: #fff; box-shadow: none; }
-:global(.mobile-kline-drawer.is-large-chart .large-point-strip) { position: absolute; left: 10px; right: 52px; top: 8px; z-index: 3; min-height: 30px; padding: 5px 8px; border: 1px solid #e5e9ef; border-radius: 10px; background: rgba(255,255,255,.92); backdrop-filter: blur(8px); display: flex; align-items: center; gap: 8px; overflow-x: auto; scrollbar-width: none; }
-:global(.mobile-kline-drawer.is-large-chart .large-point-strip strong) { flex: 0 0 auto; color: #26323d; font-size: 11px; }
-:global(.mobile-kline-drawer.is-large-chart .large-point-strip span) { flex: 0 0 auto; display: inline-flex; align-items: baseline; gap: 3px; }
+:global(.mobile-kline-drawer.is-large-chart .quote-time) { flex: none; margin: -2px 0 1px; font-size: 9px; }
+:global(.mobile-kline-drawer.is-large-chart .chart-frame) { flex: 1 1 auto; display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; margin-top: 0; border: 0; border-radius: 0; background: #fff; box-shadow: none; overflow: hidden; }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip) { position: relative; z-index: 1; flex: 0 0 auto; min-height: 24px; max-height: 28px; margin: 2px 44px 2px 4px; padding: 2px 8px; border: 1px solid rgba(222, 226, 232, .82); border-radius: 14px; background: rgba(255,255,255,.92); display: flex; align-items: center; gap: 10px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; box-shadow: 0 2px 8px rgba(31,45,61,.06); }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip strong) { flex: 0 0 auto; max-width: 150px; color: #26323d; font-size: 11px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip span) { flex: 0 0 auto; display: inline-flex; align-items: baseline; gap: 3px; white-space: nowrap; }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip small) { margin-left: 5px; color: #858d96; font-size: 10px; font-weight: 500; }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip::-webkit-scrollbar) { display: none; }
 :global(.mobile-kline-drawer.is-large-chart .large-point-strip em) { color: #858d96; font-style: normal; font-size: 9px; }
 :global(.mobile-kline-drawer.is-large-chart .large-point-strip b) { color: #26323d; font-size: 11px; }
-:global(.mobile-kline-drawer.is-large-chart .minute-chart) { width: 100%; height: calc(100dvw - 128px); min-height: 260px; max-height: none; background: #fff; }
-:global(.mobile-kline-drawer.is-large-chart .chart-expand-fab) { right: 12px; bottom: 8px; background: rgba(255,255,255,.92); color: #7b828a; box-shadow: 0 4px 14px rgba(31,45,61,.14); }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip select),
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip button) { flex: 0 0 auto; height: 22px; padding: 0 8px; border: 1px solid #dfe4ea; border-radius: 7px; background: #f7f8fa; color: #344054; font-size: 10px; line-height: 20px; }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip select) { padding-right: 18px; }
+:global(.mobile-kline-drawer.is-large-chart .large-point-strip button:active) { background: #eceff3; }
+:global(.mobile-kline-drawer.is-large-chart .minute-chart) { flex: 1 1 auto; width: 100%; height: auto !important; min-width: 0; min-height: 0; max-height: none; background: #fff; }
+:global(.mobile-kline-drawer.is-large-chart .chart-expand-fab) { top: 6px; right: 8px; bottom: auto; width: 30px; height: 30px; border-radius: 16px; background: rgba(255,255,255,.92); color: #7b828a; box-shadow: 0 4px 14px rgba(31,45,61,.14); }
 @media (orientation: landscape) {
   :global(.mobile-kline-drawer.is-large-chart .ant-drawer-content) { inset: 0 !important; width: 100vw !important; height: 100vh !important; width: 100dvw !important; height: 100dvh !important; min-width: 0 !important; min-height: 0 !important; transform: none !important; }
-  :global(.mobile-kline-drawer.is-large-chart .minute-chart) { height: calc(100dvh - 118px); min-height: 300px; }
+  :global(.mobile-kline-drawer.is-large-chart .minute-chart) { height: 100% !important; min-height: 0; }
 }
 .data-note { margin: 8px 0 0; color: #8a929b; font-size: 10px; line-height: 1.5; text-align: center; }
 .price-up { color: #cf1322; }

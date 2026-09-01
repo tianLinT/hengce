@@ -143,7 +143,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
         List<QuantSecurityEntity> all = quantSecurityDao.selectList(new LambdaQueryWrapper<QuantSecurityEntity>()
                 .eq(QuantSecurityEntity::getDeletedFlag, false)
                 .eq(QuantSecurityEntity::getListedFlag, true)
-                .in(QuantSecurityEntity::getSecurityType, "STOCK", "ETF")
+                .in(QuantSecurityEntity::getSecurityType, "STOCK", "ETF", "INDEX")
                 .orderByAsc(QuantSecurityEntity::getSecurityId));
         List<QuantSecurityEntity> securities = selectTaskSecurities(all, count, retryOnly);
         task.setTotalCount(securities.size());

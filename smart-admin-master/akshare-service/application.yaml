@@ -13,6 +13,8 @@ market:
   index-history-cache-seconds: 3600
   security-sync-cache-seconds: 300
   security-universe-cache-seconds: 21600
+  # BaoStock行业分类按日缓存；强制同步可绕过缓存。
+  security-industry-cache-seconds: 86400
   security-sync-delay-millis: 120
   lookback-days: 10
   timezone: Asia/Shanghai

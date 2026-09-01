@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('all', 'backend', 'backend-pc', 'pc', 'mobile', 'akshare')]
+    [ValidateSet('all', 'backend', 'backend-pc', 'backend-pc-akshare', 'pc', 'mobile', 'akshare')]
     [string]$Component = 'all'
 )
 
@@ -39,7 +39,7 @@ function Add-ManifestPath {
 if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
-if ($Component -in @('all', 'backend', 'backend-pc')) {
+if ($Component -in @('all', 'backend', 'backend-pc', 'backend-pc-akshare')) {
     $jar = Join-Path $artifactRoot 'backend.jar'
     if (-not (Test-Path $jar)) { throw 'deploy/artifacts/backend.jar is missing. Run prepare-local.ps1 first.' }
     New-Item -ItemType Directory -Path (Join-Path $stage 'backend') -Force | Out-Null
@@ -47,7 +47,7 @@ if ($Component -in @('all', 'backend', 'backend-pc')) {
     Add-ManifestPath 'backend.jar' $jar
 }
 
-if ($Component -in @('all', 'pc', 'backend-pc')) {
+if ($Component -in @('all', 'pc', 'backend-pc', 'backend-pc-akshare')) {
     $pc = Join-Path $artifactRoot 'pc'
     if (-not (Test-Path (Join-Path $pc 'index.html'))) { throw 'PC artifact is missing. Run prepare-local.ps1 first.' }
     Copy-Item $pc (Join-Path $stage 'pc') -Recurse
@@ -61,7 +61,7 @@ if ($Component -in @('all', 'mobile')) {
     Add-ManifestPath 'mobile' $mobile
 }
 
-if ($Component -in @('all', 'akshare')) {
+if ($Component -in @('all', 'akshare', 'backend-pc-akshare')) {
     $akshareTarget = Join-Path $stage 'akshare'
     New-Item -ItemType Directory -Path $akshareTarget -Force | Out-Null
     Copy-Item (Join-Path $root 'akshare-service\app') (Join-Path $akshareTarget 'app') -Recurse

@@ -34,6 +34,14 @@ def market_snapshot(
     force_refresh: bool = Query(False, alias="forceRefresh"),
 ) -> dict:
     try:
+        if security_type.strip().upper() == "INDEX":
+            if trade_date:
+                raise IndexDataError("指数统一分时接口暂不支持指定历史交易日")
+            return INDEX_DATA_SERVICE.snapshot(
+                code=symbol,
+                period=period,
+                force_refresh=force_refresh,
+            )
         return MARKET_DATA_SERVICE.snapshot(
             symbol=symbol,
             security_type=security_type,
@@ -41,7 +49,7 @@ def market_snapshot(
             trade_date=trade_date,
             force_refresh=force_refresh,
         )
-    except MarketDataError as exc:
+    except (MarketDataError, IndexDataError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 @app.get("/api/index/quotes")
@@ -101,6 +109,34 @@ def index_universe(
     try:
         return SECURITY_SYNC_DATA_SERVICE.indexes(
             force_refresh=force_refresh
+        )
+    except SecuritySyncDataError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/security/industries")
+def security_industries(
+    industry_date: str = Query("", alias="date", pattern=r"^$|^\d{4}-\d{2}-\d{2}$"),
+    force_refresh: bool = Query(False, alias="forceRefresh"),
+) -> dict:
+    try:
+        return SECURITY_SYNC_DATA_SERVICE.industries(
+            industry_date=industry_date,
+            force_refresh=force_refresh,
+        )
+    except SecuritySyncDataError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/security/{symbol}/enrichment")
+def security_enrichment(
+    symbol: str,
+    force_refresh: bool = Query(False, alias="forceRefresh"),
+) -> dict:
+    try:
+        return SECURITY_SYNC_DATA_SERVICE.enrichment(
+            symbol=symbol,
+            force_refresh=force_refresh,
         )
     except SecuritySyncDataError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc

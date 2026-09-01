@@ -1,4 +1,4 @@
-import { getDownload, getRequest, postRequest } from '/@/lib/axios';
+import { getDownload, getRequest, postRequest, request } from '/@/lib/axios';
 
 export const quantDecisionApi = {
   getOverview: (forceRefresh = false) => getRequest('/quant/decision/overview', { forceRefresh }),
@@ -28,6 +28,16 @@ export const quantDecisionApi = {
   getFactorConfig: () => getRequest('/quant/factor-config'),
   getFactorRecommendations: () => getRequest('/quant/factor-config/recommendations'),
   getFactorRecommendationRuns: (limit = 8) => getRequest('/quant/factor-config/recommendation-runs', { limit }),
+  getMlTrainingStatus: () => getRequest('/quant/ml-model/training/status'),
+  startMlTraining: (params) => request({ url: '/quant/ml-model/training/start', method: 'post', params }),
+  stopMlTraining: () => postRequest('/quant/ml-model/training/stop'),
+  downloadMlTrainingArtifact: () => getDownload('/quant/ml-model/training/artifact/download', undefined, 'quant-ml-artifact.json'),
+  importMlModelArtifact: (file) => {
+    const data = new FormData();
+    data.append('file', file);
+    return request({ url: '/quant/ml-model/import', method: 'post', data });
+  },
+  listMlModelVersions: () => getRequest('/quant/ml-model/list'),
   saveFactorConfig: (param) => postRequest('/quant/factor-config', param),
   listStrategyVersions: () => getRequest('/quant/factor-config/version/list'),
   saveStrategyVersion: (param) => postRequest('/quant/factor-config/version/save', param),

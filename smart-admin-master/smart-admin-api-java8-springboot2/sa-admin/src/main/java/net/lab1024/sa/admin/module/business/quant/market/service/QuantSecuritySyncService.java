@@ -16,6 +16,8 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
+import javax.annotation.PostConstruct;
+import javax.annotation.PreDestroy;
 import javax.annotation.Resource;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -24,6 +26,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -37,6 +42,13 @@ import java.util.stream.Collectors;
 @Service
 public class QuantSecuritySyncService {
 
+    private final AtomicBoolean asyncRunning = new AtomicBoolean(false);
+    private final ExecutorService asyncExecutor = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "quant-security-master-sync");
+        thread.setDaemon(true);
+        return thread;
+    });
+
     @Resource
     private QuantSecurityDao securityDao;
     @Resource
@@ -49,9 +61,60 @@ public class QuantSecuritySyncService {
     private QuantSecuritySyncDetailDao detailDao;
     @Resource
     private QuantOpsNotificationService opsNotificationService;
+    @Resource
+    private QuantSecurityStatusHistoryService securityStatusHistoryService;
+    @Resource
+    private QuantIndustrySyncService industrySyncService;
+
+    @PostConstruct
+    public void markInterruptedTasksAfterRestart() {
+        List<QuantSecuritySyncTaskEntity> interrupted = taskDao.selectList(
+                new LambdaQueryWrapper<QuantSecuritySyncTaskEntity>()
+                        .eq(QuantSecuritySyncTaskEntity::getTaskStatus, "RUNNING"));
+        for (QuantSecuritySyncTaskEntity task : interrupted) {
+            task.setTaskStatus("FAILED");
+            task.setFinishTime(LocalDateTime.now());
+            task.setMessage("服务重启，原主数据同步任务已中断；请重新启动同步");
+            taskDao.updateById(task);
+        }
+        if (CollectionUtils.isNotEmpty(interrupted)) {
+            log.warn("服务启动时关闭{}个遗留的主数据同步任务", interrupted.size());
+        }
+    }
+
+    @PreDestroy
+    public void shutdownAsyncExecutor() {
+        asyncExecutor.shutdownNow();
+    }
+
+    public ResponseDTO<String> startIncrementalAsync() {
+        if (!asyncRunning.compareAndSet(false, true)) {
+            return ResponseDTO.okMsg("主数据同步任务正在后台执行，请勿重复启动");
+        }
+        final QuantSecuritySyncTaskEntity task;
+        try {
+            task = createTask("INCREMENTAL");
+        } catch (RuntimeException exception) {
+            asyncRunning.set(false);
+            throw exception;
+        }
+        asyncExecutor.submit(() -> {
+            try {
+                executeIncremental(task);
+            } catch (Exception exception) {
+                markUnexpectedFailure(task, exception);
+            } finally {
+                asyncRunning.set(false);
+            }
+        });
+        return ResponseDTO.okMsg("主数据同步任务#" + task.getTaskId() + "已在后台启动，可在同步记录中查看进度");
+    }
 
     public ResponseDTO<String> syncIncremental() {
-        QuantSecuritySyncTaskEntity task = createTask("INCREMENTAL");
+        return executeIncremental(createTask("INCREMENTAL"));
+    }
+
+    private ResponseDTO<String> executeIncremental(QuantSecuritySyncTaskEntity task) {
         List<TickFlowInstrumentDTO> instruments;
         try {
             instruments = loadRemoteInstruments();
@@ -100,21 +163,46 @@ public class QuantSecuritySyncService {
         }
 
         String masterDataMessage = securityMasterDataService.refreshIndustryStyleFromExistingData();
-        task.setTaskStatus(value(task.getFailedCount()) > 0 ? "PARTIAL_SUCCESS" : "SUCCESS");
+        String industryMessage;
+        boolean industryFailed = false;
+        try {
+            industryMessage = industrySyncService.syncCurrentSnapshot(true);
+        } catch (RuntimeException exception) {
+            industryFailed = true;
+            industryMessage = "行业快照同步失败（证券清单已保留）：" + truncate(exception.getMessage(), 500);
+            log.warn("证券清单同步成功，但行业快照同步失败", exception);
+        }
+        task.setTaskStatus(value(task.getFailedCount()) > 0 || industryFailed ? "PARTIAL_SUCCESS" : "SUCCESS");
         task.setFinishTime(LocalDateTime.now());
         task.setMessage("主数据增量同步完成：新增" + value(task.getInsertedCount())
                 + "，更新" + value(task.getUpdatedCount())
                 + "，跳过未变化" + value(task.getSkippedCount())
                 + "，失败" + value(task.getFailedCount())
-                + "；" + masterDataMessage);
+                + "；" + masterDataMessage
+                + "；" + industryMessage);
         taskDao.updateById(task);
-        notifyIfFailed(task);
+        notifyIfFailed(task, industryFailed);
 
         return ResponseDTO.okMsg("已完成主数据增量同步，任务#" + task.getTaskId()
                 + "：新增" + value(task.getInsertedCount())
                 + "，更新" + value(task.getUpdatedCount())
                 + "，跳过" + value(task.getSkippedCount())
                 + "，失败" + value(task.getFailedCount()));
+    }
+
+    private void markUnexpectedFailure(QuantSecuritySyncTaskEntity task, Exception exception) {
+        log.error("标的主数据后台同步异常，任务#{}", task == null ? null : task.getTaskId(), exception);
+        if (task == null) {
+            return;
+        }
+        try {
+            task.setTaskStatus("FAILED");
+            task.setFinishTime(LocalDateTime.now());
+            task.setMessage("后台同步异常：" + truncate(exception.getMessage(), 800));
+            taskDao.updateById(task);
+        } catch (Exception updateException) {
+            log.error("更新主数据同步失败状态异常，任务#{}", task.getTaskId(), updateException);
+        }
     }
 
     public List<QuantSecuritySyncTaskEntity> listTasks(int limit) {
@@ -165,6 +253,7 @@ public class QuantSecuritySyncService {
             detail.setSyncAction("SKIP");
             detail.setErrorMessage("数据源字段与本地一致，未写库");
             task.setSkippedCount(value(task.getSkippedCount()) + 1);
+            recordStatusHistory(existing);
             return;
         }
 
@@ -183,6 +272,16 @@ public class QuantSecuritySyncService {
             detail.setChangeFields(StringUtils.abbreviate(String.join(",", changedFields), 500));
             task.setUpdatedCount(value(task.getUpdatedCount()) + 1);
         }
+        recordStatusHistory(entity);
+    }
+
+    private void recordStatusHistory(QuantSecurityEntity security) {
+        if (securityStatusHistoryService == null || security == null || security.getSecurityId() == null) return;
+        try {
+            securityStatusHistoryService.recordCurrentStatus(security, java.time.LocalDate.now(), "MASTER_SYNC", true);
+        } catch (RuntimeException exception) {
+            log.warn("证券{}历史状态留痕失败，不中断主数据同步: {}", security.getSymbol(), exception.getMessage());
+        }
     }
 
     private List<String> calculateChangedFields(QuantSecurityEntity existing, TickFlowInstrumentDTO dto, boolean insertFlag) {
@@ -197,20 +296,40 @@ public class QuantSecuritySyncService {
         compare(fields, "market", existing.getMarket(), dto.getExchange());
         compare(fields, "region", existing.getRegion(), StringUtils.defaultIfBlank(dto.getRegion(), "CN"));
         compare(fields, "listingDate", existing.getListingDate(), dto.getListingDate());
+        compare(fields, "listedFlag", existing.getListedFlag(),
+                dto.getListedFlag() == null ? Boolean.TRUE : dto.getListedFlag());
+        if (!isProtectedIndustry(existing) && StringUtils.isNotBlank(dto.getIndustryName())) {
+            compare(fields, "industryCode", existing.getIndustryCode(), dto.getIndustryCode());
+            compare(fields, "industryName", existing.getIndustryName(), dto.getIndustryName());
+            compare(fields, "industrySource", existing.getIndustrySource(),
+                    StringUtils.defaultIfBlank(dto.getIndustrySource(), "EXCHANGE"));
+        }
         compare(fields, "underlyingCode", existing.getUnderlyingCode(), dto.getUnderlyingCode());
         compare(fields, "underlyingName", existing.getUnderlyingName(), dto.getUnderlyingName());
         compare(fields, "conversionPrice", normalizeDecimal(existing.getConversionPrice()), normalizeDecimal(dto.getConversionPrice()));
         compare(fields, "maturityDate", existing.getMaturityDate(), dto.getMaturityDate());
-        compare(fields, "redemptionStatus", existing.getRedemptionStatus(), dto.getRedemptionStatus());
+        if (Boolean.TRUE.equals(dto.getRedemptionStatusUpdated())) {
+            compare(fields, "redemptionStatus", existing.getRedemptionStatus(), dto.getRedemptionStatus());
+            compare(fields, "redemptionStatusUpdateTime", existing.getRedemptionStatusUpdateTime(), dto.getRedemptionStatusUpdateTime());
+        }
         String targetType = normalizeSecurityType(dto.getType());
         String targetStatus;
         String targetMessage;
         if ("CONVERTIBLE_BOND".equals(targetType)) {
             targetStatus = StringUtils.defaultIfBlank(dto.getMasterDataStatus(), "PENDING");
-            targetMessage = StringUtils.defaultIfBlank(dto.getMasterDataMessage(), "可转债主数据已同步；日K/分时行情待接入");
+            targetMessage = StringUtils.defaultIfBlank(dto.getMasterDataMessage(), "可转债主数据和日K已接入；分时与强赎状态按数据源覆盖展示");
         } else if ("INDEX".equals(targetType)) {
             targetStatus = StringUtils.defaultIfBlank(dto.getMasterDataStatus(), "AVAILABLE");
             targetMessage = StringUtils.defaultIfBlank(dto.getMasterDataMessage(), "指数主数据已同步；实时/分时/历史走势使用指数行情链路");
+        } else if ("STOCK".equals(targetType)) {
+            boolean listingCovered = dto.getListingDate() != null || existing.getListingDate() != null;
+            boolean industryCovered = StringUtils.isNotBlank(dto.getIndustryName())
+                    || isValidIndustry(existing.getIndustryName());
+            targetStatus = listingCovered && industryCovered ? "AVAILABLE" : "PARTIAL";
+            targetMessage = listingCovered && industryCovered
+                    ? "交易所基础主数据和行业已覆盖"
+                    : !listingCovered ? "证券清单已同步，上市日期待官方资料补全"
+                    : "交易所基础主数据已同步，统一行业待巨潮资料补全";
         } else {
             targetStatus = "AVAILABLE";
             targetMessage = "基础主数据已同步";
@@ -230,16 +349,25 @@ public class QuantSecuritySyncService {
         if (dto.getListingDate() != null) {
             entity.setListingDate(dto.getListingDate());
         }
-        entity.setListedFlag(true);
+        entity.setListedFlag(dto.getListedFlag() == null ? true : dto.getListedFlag());
         entity.setDeletedFlag(false);
+        if (!isProtectedIndustry(entity) && StringUtils.isNotBlank(dto.getIndustryName())) {
+            entity.setIndustryCode(StringUtils.trimToNull(dto.getIndustryCode()));
+            entity.setIndustryName(dto.getIndustryName().trim());
+            entity.setIndustrySource(StringUtils.defaultIfBlank(dto.getIndustrySource(), "EXCHANGE").toUpperCase(Locale.ROOT));
+            entity.setIndustryUpdateTime(LocalDateTime.now());
+        }
         if ("CONVERTIBLE_BOND".equals(type)) {
             entity.setUnderlyingCode(dto.getUnderlyingCode());
             entity.setUnderlyingName(dto.getUnderlyingName());
             entity.setConversionPrice(dto.getConversionPrice());
             entity.setMaturityDate(dto.getMaturityDate());
-            entity.setRedemptionStatus(dto.getRedemptionStatus());
+            if (Boolean.TRUE.equals(dto.getRedemptionStatusUpdated())) {
+                entity.setRedemptionStatus(dto.getRedemptionStatus());
+                entity.setRedemptionStatusUpdateTime(dto.getRedemptionStatusUpdateTime() == null ? LocalDateTime.now() : dto.getRedemptionStatusUpdateTime());
+            }
             entity.setMasterDataStatus(StringUtils.defaultIfBlank(dto.getMasterDataStatus(), "PENDING"));
-            entity.setMasterDataMessage(StringUtils.defaultIfBlank(dto.getMasterDataMessage(), "可转债主数据已同步；日K/分时行情待接入"));
+            entity.setMasterDataMessage(StringUtils.defaultIfBlank(dto.getMasterDataMessage(), "可转债主数据和日K已接入；分时与强赎状态按数据源覆盖展示"));
             entity.setStyleTag("CONVERTIBLE_BOND");
         } else if ("INDEX".equals(type)) {
             entity.setUnderlyingCode(null);
@@ -247,9 +375,18 @@ public class QuantSecuritySyncService {
             entity.setConversionPrice(null);
             entity.setMaturityDate(null);
             entity.setRedemptionStatus(null);
+            entity.setRedemptionStatusUpdateTime(null);
             entity.setMasterDataStatus(StringUtils.defaultIfBlank(dto.getMasterDataStatus(), "AVAILABLE"));
             entity.setMasterDataMessage(StringUtils.defaultIfBlank(dto.getMasterDataMessage(), "指数主数据已同步；实时/分时/历史走势使用指数行情链路"));
             entity.setStyleTag("INDEX");
+        } else if ("STOCK".equals(type)) {
+            boolean listingCovered = entity.getListingDate() != null;
+            boolean industryCovered = isValidIndustry(entity.getIndustryName());
+            entity.setMasterDataStatus(listingCovered && industryCovered ? "AVAILABLE" : "PARTIAL");
+            entity.setMasterDataMessage(listingCovered && industryCovered
+                    ? "交易所基础主数据和行业已覆盖"
+                    : !listingCovered ? "证券清单已同步，上市日期待官方资料补全"
+                    : "交易所基础主数据已同步，统一行业待巨潮资料补全");
         } else {
             entity.setMasterDataStatus("AVAILABLE");
             entity.setMasterDataMessage("基础主数据已同步");
@@ -259,6 +396,19 @@ public class QuantSecuritySyncService {
         }
         securityMasterDataService.fillDefaultMasterData(entity);
         entity.setUpdateTime(LocalDateTime.now());
+    }
+
+    private boolean isProtectedIndustry(QuantSecurityEntity entity) {
+        if (entity == null || StringUtils.isBlank(entity.getIndustrySource())) return false;
+        return "MANUAL".equalsIgnoreCase(entity.getIndustrySource())
+                || "ZHITU".equalsIgnoreCase(entity.getIndustrySource());
+    }
+
+    private boolean isValidIndustry(String industryName) {
+        String value = StringUtils.trimToEmpty(industryName);
+        return StringUtils.isNotBlank(value) && !java.util.Arrays.asList(
+                "其他", "其它", "未知", "待补充", "行业待补充", "未分类", "暂无"
+        ).contains(value);
     }
 
     private QuantSecuritySyncTaskEntity createTask(String taskType) {
@@ -328,8 +478,8 @@ public class QuantSecuritySyncService {
         return StringUtils.abbreviate(StringUtils.defaultString(text), maxLength);
     }
 
-    private void notifyIfFailed(QuantSecuritySyncTaskEntity task) {
-        if (value(task.getFailedCount()) <= 0) {
+    private void notifyIfFailed(QuantSecuritySyncTaskEntity task, boolean relatedDataFailed) {
+        if (value(task.getFailedCount()) <= 0 && !relatedDataFailed) {
             return;
         }
         try {

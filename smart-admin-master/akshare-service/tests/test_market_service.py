@@ -293,7 +293,9 @@ class MarketDataServiceTest(unittest.TestCase):
                 results = [future.result(timeout=2) for future in futures]
 
         self.assertEqual(1, minute_fetch.call_count)
-        self.assertTrue(all(result == {"minuteBars": []} for result in results))
+        self.assertTrue(all(result.get("minuteBars") == [] for result in results))
+        self.assertEqual(1, sum(result.get("cacheStatus") == "MISS" for result in results))
+        self.assertEqual(4, sum(result.get("cacheStatus") == "HIT" for result in results))
 
     def test_refresh_ahead_returns_current_cache_and_updates_in_background(self):
         service = MarketDataService()
@@ -315,7 +317,9 @@ class MarketDataServiceTest(unittest.TestCase):
                 patch.object(service, "_load_quote_details", return_value=({}, None)), \
                 patch.object(service, "_build_snapshot", side_effect=build_snapshot):
             result = service.snapshot("000001.SZ", "STOCK", "1", None, False)
-            self.assertIs(current, result)
+            self.assertEqual(["old"], result.get("minuteBars"))
+            self.assertEqual("HIT", result.get("cacheStatus"))
+            self.assertNotIn("cacheStatus", current)
             self.assertTrue(refresh_done.wait(timeout=2))
             deadline = time.monotonic() + 2
             while service._get_cache(key, allow_expired=True) is not updated and time.monotonic() < deadline:

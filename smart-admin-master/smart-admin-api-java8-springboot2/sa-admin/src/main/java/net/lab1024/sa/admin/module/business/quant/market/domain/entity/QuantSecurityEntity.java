@@ -67,6 +67,8 @@ public class QuantSecurityEntity {
     private LocalDate maturityDate;
     /** 强赎/赎回状态等可转债特殊状态。 */
     private String redemptionStatus;
+    /** 可转债强赎状态最近一次成功同步时间。 */
+    private LocalDateTime redemptionStatusUpdateTime;
     /** 主数据覆盖状态：AVAILABLE/PARTIAL/NO_COVERAGE/PENDING。 */
     private String masterDataStatus;
     /** 主数据覆盖说明或最近异常原因。 */

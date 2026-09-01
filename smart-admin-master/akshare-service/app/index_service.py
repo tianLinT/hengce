@@ -5,7 +5,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time as day_time, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
@@ -18,6 +18,7 @@ from app.market_service import filter_trading_session_rows, iso_datetime, number
 
 
 SUPPORTED_PERIODS = {"intraday", "5d", "day", "week", "month"}
+SUPPORTED_MINUTE_PERIODS = {"1", "5", "15", "30", "60"}
 TENCENT_QUOTE_URL = "https://qt.gtimg.cn/q="
 
 
@@ -104,6 +105,198 @@ class IndexDataService:
             ),
             error_message="指数走势数据暂时不可用",
         )
+
+    def snapshot(
+        self,
+        code: str,
+        period: str = "1",
+        force_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        """Convert index minute data to the shared market snapshot contract."""
+        safe_period = (period or "1").strip()
+        if safe_period not in SUPPORTED_MINUTE_PERIODS:
+            raise IndexDataError("period仅支持1、5、15、30或60分钟")
+        definition = self._find_definition(code)
+        if definition is None:
+            raise IndexDataError("不支持的指数代码")
+        trend = self.trend(
+            code=definition.code,
+            period="intraday",
+            limit=2000,
+            force_refresh=force_refresh,
+        )
+        points = self._aggregate_snapshot_points(
+            list(trend.get("points") or []), int(safe_period)
+        )
+        now = datetime.now(self._zone)
+        if not points:
+            return {
+                "provider": "AKShare",
+                "source": trend.get("source") or "NO_DATA",
+                "symbol": definition.code,
+                "securityType": "INDEX",
+                "period": safe_period,
+                "marketStatus": "NO_DATA",
+                "dataDate": str(now.date()),
+                "fetchedAt": iso_datetime(now),
+                "stale": True,
+                "quote": None,
+                "intradayDailyK": None,
+                "minuteBars": [],
+                "warnings": list(trend.get("warnings") or [])
+                + ["指数分钟行情暂无有效数据"],
+            }
+
+        first = points[0]
+        last = points[-1]
+        previous_close = number(trend.get("prevClose"))
+        last_price = number(last.get("closePrice"))
+        change_amount = (
+            None
+            if last_price is None or previous_close is None
+            else last_price - previous_close
+        )
+        change_pct = (
+            None
+            if change_amount is None or not previous_close
+            else change_amount / previous_close * 100
+        )
+        data_date = str(last.get("time") or "")[:10] or str(now.date())
+        market_status = self._market_status(now, data_date)
+        total_volume = sum(number(item.get("volume")) or 0 for item in points)
+        total_amount = sum(number(item.get("amount")) or 0 for item in points)
+        quote_time = str(last.get("time") or trend.get("dataTime") or "")
+        high_values = [
+            number(item.get("highPrice"))
+            for item in points
+            if number(item.get("highPrice")) is not None
+        ]
+        low_values = [
+            number(item.get("lowPrice"))
+            for item in points
+            if number(item.get("lowPrice")) is not None
+        ]
+        quote = {
+            "lastPrice": last_price,
+            "prevClose": previous_close,
+            "openPrice": number(first.get("openPrice")),
+            "highPrice": max(high_values) if high_values else None,
+            "lowPrice": min(low_values) if low_values else None,
+            "volume": int(round(total_volume)),
+            "amount": total_amount,
+            "changeAmount": change_amount,
+            "changePct": change_pct,
+            "quoteTime": quote_time,
+            "sourceTimestamp": self._timestamp_millis(quote_time),
+            "delayedFlag": data_date != str(now.date()),
+        }
+        return {
+            "provider": "AKShare",
+            "source": trend.get("source"),
+            "symbol": definition.code,
+            "securityType": "INDEX",
+            "period": safe_period,
+            "marketStatus": market_status,
+            "dataDate": data_date,
+            "fetchedAt": trend.get("dataTime") or iso_datetime(now),
+            "stale": bool(trend.get("stale")) or quote["delayedFlag"],
+            "quote": quote,
+            "intradayDailyK": {
+                "tradeDate": data_date,
+                "openPrice": quote["openPrice"],
+                "highPrice": quote["highPrice"],
+                "lowPrice": quote["lowPrice"],
+                "closePrice": last_price,
+                "prevClose": previous_close,
+                "volume": quote["volume"],
+                "amount": quote["amount"],
+                "closed": market_status == "CLOSED",
+            },
+            "minuteBars": [
+                self._snapshot_bar(item, int(safe_period)) for item in points
+            ],
+            "warnings": list(trend.get("warnings") or []),
+        }
+
+    @staticmethod
+    def _aggregate_snapshot_points(
+        points: List[Dict[str, Any]], period: int
+    ) -> List[Dict[str, Any]]:
+        if period <= 1:
+            return points
+        groups: Dict[Tuple[str, str, int], List[Dict[str, Any]]] = {}
+        for point in points:
+            try:
+                current = datetime.fromisoformat(str(point.get("time")))
+            except (TypeError, ValueError):
+                continue
+            is_morning = current.hour < 12
+            session = "AM" if is_morning else "PM"
+            anchor_minutes = 9 * 60 + 30 if is_morning else 13 * 60
+            minute_offset = max(
+                0, current.hour * 60 + current.minute - anchor_minutes - 1
+            )
+            key = (str(current.date()), session, minute_offset // period)
+            groups.setdefault(key, []).append(point)
+        result = []
+        for rows in groups.values():
+            first = rows[0]
+            last = rows[-1]
+            high_values = [number(row.get("highPrice")) for row in rows]
+            low_values = [number(row.get("lowPrice")) for row in rows]
+            result.append(
+                {
+                    "time": last.get("time"),
+                    "openPrice": number(first.get("openPrice")),
+                    "closePrice": number(last.get("closePrice")),
+                    "highPrice": max(value for value in high_values if value is not None),
+                    "lowPrice": min(value for value in low_values if value is not None),
+                    "volume": sum(number(row.get("volume")) or 0 for row in rows),
+                    "amount": sum(number(row.get("amount")) or 0 for row in rows),
+                }
+            )
+        return result
+
+    @staticmethod
+    def _snapshot_bar(point: Dict[str, Any], period: int) -> Dict[str, Any]:
+        end = datetime.fromisoformat(str(point.get("time")))
+        start = end - timedelta(minutes=period)
+        if end.hour >= 13 and start.hour < 13:
+            start = end.replace(hour=13, minute=0, second=0, microsecond=0)
+        end_text = end.strftime("%Y-%m-%d %H:%M:%S")
+        return {
+            "time": end_text,
+            "barStart": start.strftime("%Y-%m-%d %H:%M:%S"),
+            "barEnd": end_text,
+            "eventTime": end_text,
+            "availableTime": end_text,
+            "openPrice": number(point.get("openPrice")),
+            "highPrice": number(point.get("highPrice")),
+            "lowPrice": number(point.get("lowPrice")),
+            "closePrice": number(point.get("closePrice")),
+            "volume": int(round(number(point.get("volume")) or 0)),
+            "amount": number(point.get("amount")),
+        }
+
+    @staticmethod
+    def _timestamp_millis(value: str) -> Optional[int]:
+        try:
+            return int(datetime.fromisoformat(value).timestamp() * 1000)
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _market_status(now: datetime, data_date: str) -> str:
+        if data_date != str(now.date()) or now.weekday() >= 5:
+            return "CLOSED"
+        current = now.time()
+        if day_time(9, 30) <= current <= day_time(11, 30):
+            return "TRADING_AM"
+        if day_time(13, 0) <= current <= day_time(15, 0):
+            return "TRADING_PM"
+        if day_time(11, 30) < current < day_time(13, 0):
+            return "LUNCH_BREAK"
+        return "PRE_OPEN" if current < day_time(9, 30) else "CLOSED"
 
     def _load_quotes(self) -> Dict[str, Any]:
         try:

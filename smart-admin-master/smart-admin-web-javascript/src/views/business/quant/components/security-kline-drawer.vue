@@ -549,7 +549,7 @@ const marketStatusMeta = computed(() => {
     }
   }
   async function loadRealtimeData(forceRefresh = false, notify = false) {
-    if (!security.value?.securityId || !['STOCK', 'ETF'].includes(security.value.securityType)) return;
+    if (!security.value?.securityId || !['STOCK', 'ETF', 'CONVERTIBLE_BOND', 'INDEX'].includes(security.value.securityType)) return;
     const requestSecurityId = security.value.securityId;
     const requestPeriod = minutePeriod.value;
     const requestKey = `${requestSecurityId}:${requestPeriod}`;

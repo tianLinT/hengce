@@ -6,6 +6,9 @@ import com.alibaba.fastjson.JSONObject;
 import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.market.config.AkshareMarketDataConfig;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDataResultDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantIndustryItemDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantIndustrySnapshotDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantSecurityEnrichmentDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowInstrumentDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceHealthService;
@@ -35,7 +38,7 @@ import java.util.List;
 /**
  * 本地AKShare标的清单与历史日K客户端。
  *
- * <p>Python服务负责新浪、腾讯和东方财富公开源之间的选择；本客户端只校验协议并转换为
+ * <p>Python服务负责新浪、腾讯、BaoStock和东方财富公开源之间的选择；本客户端只校验协议并转换为
  * Java后台已有的标的、K线DTO。</p>
  */
 @Slf4j
@@ -48,6 +51,7 @@ public class AkshareSecurityDataClient {
     private QuantDataSourceHealthService dataSourceHealthService;
 
     private RestTemplate restTemplate;
+    private RestTemplate industryRestTemplate;
 
     @PostConstruct
     public void init() {
@@ -55,6 +59,10 @@ public class AkshareSecurityDataClient {
         factory.setConnectTimeout(Math.max(1000, config.getConnectTimeoutMillis()));
         factory.setReadTimeout(Math.max(20000, config.getReadTimeoutMillis()));
         restTemplate = new RestTemplate(factory);
+        SimpleClientHttpRequestFactory industryFactory = new SimpleClientHttpRequestFactory();
+        industryFactory.setConnectTimeout(Math.max(1000, config.getConnectTimeoutMillis()));
+        industryFactory.setReadTimeout(Math.max(20000, config.getIndustryReadTimeoutMillis()));
+        industryRestTemplate = new RestTemplate(industryFactory);
     }
 
     /** 一次读取全部A股和ETF主数据。 */
@@ -77,6 +85,11 @@ public class AkshareSecurityDataClient {
             if (StringUtils.isNotBlank(item.getString("listingDate"))) {
                 dto.setListingDate(LocalDate.parse(item.getString("listingDate")));
             }
+            dto.setListedFlag(item.getBoolean("listedFlag"));
+            dto.setIndustryCode(item.getString("industryCode"));
+            dto.setIndustryName(item.getString("industryName"));
+            dto.setIndustrySource(item.getString("industrySource"));
+            dto.setIndustryClassification(item.getString("classification"));
             result.add(dto);
         }
         return result;
@@ -107,6 +120,10 @@ public class AkshareSecurityDataClient {
                 dto.setMaturityDate(LocalDate.parse(item.getString("maturityDate")));
             }
             dto.setRedemptionStatus(item.getString("redemptionStatus"));
+            dto.setRedemptionStatusUpdated(Boolean.TRUE.equals(item.getBoolean("redemptionStatusUpdated")));
+            if (StringUtils.isNotBlank(item.getString("redemptionStatusUpdateTime"))) {
+                dto.setRedemptionStatusUpdateTime(LocalDateTime.parse(item.getString("redemptionStatusUpdateTime").replace(' ', 'T')));
+            }
             dto.setMasterDataStatus(item.getString("masterDataStatus"));
             dto.setMasterDataMessage(item.getString("masterDataMessage"));
             if (StringUtils.isNotBlank(item.getString("masterDataUpdateTime"))) {
@@ -146,6 +163,88 @@ public class AkshareSecurityDataClient {
         }
         return result;
     }
+
+    /** 读取BaoStock优先、东方财富和新浪降级的当前行业快照。 */
+    public QuantIndustrySnapshotDTO getIndustrySnapshot(boolean forceRefresh) {
+        return getIndustrySnapshot(null, forceRefresh);
+    }
+
+    /** 指定日期只允许Python服务返回BaoStock历史快照，不允许当前行业降级。 */
+    public QuantIndustrySnapshotDTO getIndustrySnapshot(LocalDate industryDate, boolean forceRefresh) {
+        JSONObject root = exchange("/api/security/industries", null, null, null, forceRefresh,
+                industryRestTemplate, industryDate);
+        QuantIndustrySnapshotDTO result = new QuantIndustrySnapshotDTO();
+        result.setProvider(root.getString("provider"));
+        result.setSource(root.getString("source"));
+        result.setClassification(root.getString("classification"));
+        if (StringUtils.isNotBlank(root.getString("snapshotDate"))) {
+            result.setSnapshotDate(LocalDate.parse(root.getString("snapshotDate")));
+        }
+        result.setItemCount(root.getInteger("itemCount"));
+        result.setIndustryCount(root.getInteger("industryCount"));
+        JSONArray warnings = root.getJSONArray("warnings");
+        if (warnings != null) result.setWarnings(warnings.toJavaList(String.class));
+        JSONArray items = root.getJSONArray("items");
+        List<QuantIndustryItemDTO> rows = new ArrayList<>();
+        if (items != null) {
+            for (int i = 0; i < items.size(); i++) {
+                JSONObject item = items.getJSONObject(i);
+                QuantIndustryItemDTO dto = new QuantIndustryItemDTO();
+                dto.setSymbol(item.getString("symbol"));
+                dto.setCode(item.getString("code"));
+                dto.setName(item.getString("name"));
+                dto.setIndustryCode(item.getString("industryCode"));
+                dto.setIndustryName(item.getString("industryName"));
+                dto.setClassification(item.getString("classification"));
+                if (StringUtils.isNotBlank(item.getString("sourceUpdateDate"))) {
+                    dto.setSourceUpdateDate(LocalDate.parse(item.getString("sourceUpdateDate")));
+                }
+                rows.add(dto);
+            }
+        }
+        result.setItems(rows);
+        return result;
+    }
+
+    /** 读取巨潮资讯单标的上市资料和统一行业历史。 */
+    public QuantSecurityEnrichmentDTO getSecurityEnrichment(String symbol, boolean forceRefresh) {
+        JSONObject root = exchange("/api/security/" + symbol + "/enrichment",
+                null, null, null, forceRefresh, industryRestTemplate);
+        QuantSecurityEnrichmentDTO result = new QuantSecurityEnrichmentDTO();
+        result.setProvider(root.getString("provider"));
+        result.setSource(root.getString("source"));
+        result.setSymbol(root.getString("symbol"));
+        result.setCode(root.getString("code"));
+        result.setName(root.getString("name"));
+        if (StringUtils.isNotBlank(root.getString("listingDate"))) {
+            result.setListingDate(LocalDate.parse(root.getString("listingDate")));
+        }
+        result.setIndustryCode(root.getString("industryCode"));
+        result.setIndustryName(root.getString("industryName"));
+        result.setClassification(root.getString("classification"));
+        if (StringUtils.isNotBlank(root.getString("sourceUpdateDate"))) {
+            result.setSourceUpdateDate(LocalDate.parse(root.getString("sourceUpdateDate")));
+        }
+        JSONArray history = root.getJSONArray("historyItems");
+        if (history != null) {
+            for (int i = 0; i < history.size(); i++) {
+                JSONObject row = history.getJSONObject(i);
+                QuantSecurityEnrichmentDTO.IndustryHistoryItem item =
+                        new QuantSecurityEnrichmentDTO.IndustryHistoryItem();
+                if (StringUtils.isNotBlank(row.getString("effectiveStartDate"))) {
+                    item.setEffectiveStartDate(LocalDate.parse(row.getString("effectiveStartDate")));
+                }
+                item.setIndustryCode(row.getString("industryCode"));
+                item.setIndustryName(row.getString("industryName"));
+                item.setClassification(row.getString("classification"));
+                result.getHistoryItems().add(item);
+            }
+        }
+        JSONArray warnings = root.getJSONArray("warnings");
+        if (warnings != null) result.setWarnings(warnings.toJavaList(String.class));
+        return result;
+    }
+
     /** 按证券类型、复权方式和数量读取历史日K。 */
     public QuantKlineDataResultDTO getDailyKlines(String symbol, String securityType,
                                                    int count, String adjustType) {
@@ -186,6 +285,17 @@ public class AkshareSecurityDataClient {
 
     private JSONObject exchange(String path, String securityType, Integer count,
                                 String adjustType, Boolean forceRefresh) {
+        return exchange(path, securityType, count, adjustType, forceRefresh, restTemplate);
+    }
+
+    private JSONObject exchange(String path, String securityType, Integer count,
+                                String adjustType, Boolean forceRefresh, RestTemplate requestTemplate) {
+        return exchange(path, securityType, count, adjustType, forceRefresh, requestTemplate, null);
+    }
+
+    private JSONObject exchange(String path, String securityType, Integer count,
+                                String adjustType, Boolean forceRefresh, RestTemplate requestTemplate,
+                                LocalDate industryDate) {
         ensureConfigured();
         String baseUrl = StringUtils.removeEnd(StringUtils.trimToEmpty(config.getBaseUrl()), "/");
         UriComponentsBuilder builder = UriComponentsBuilder.fromHttpUrl(baseUrl).path(path);
@@ -193,18 +303,30 @@ public class AkshareSecurityDataClient {
         if (count != null) builder.queryParam("count", count);
         if (StringUtils.isNotBlank(adjustType)) builder.queryParam("adjustType", adjustType);
         if (forceRefresh != null) builder.queryParam("forceRefresh", forceRefresh);
+        if (industryDate != null) builder.queryParam("date", industryDate);
         String url = builder.build().encode().toUriString();
         HttpHeaders headers = new HttpHeaders();
         headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
         headers.set(HttpHeaders.USER_AGENT, "HengCe-Quant-Java/1.0");
         long start = System.currentTimeMillis();
-        String operation = path.contains("convertible-bonds") ? "CONVERTIBLE_BOND_UNIVERSE" : (path.contains("/indexes") ? "INDEX_UNIVERSE" : (path.contains("/daily") ? "DAILY_KLINE" : "SECURITY_UNIVERSE"));
+        String operation = path.contains("/enrichment") ? "SECURITY_ENRICHMENT" :
+                (path.contains("/industries") ? "INDUSTRY_UNIVERSE" :
+                (path.contains("convertible-bonds") ? "CONVERTIBLE_BOND_UNIVERSE" :
+                (path.contains("/indexes") ? "INDEX_UNIVERSE" :
+                (path.contains("/daily") ? "DAILY_KLINE" : "SECURITY_UNIVERSE"))));
         dataSourceHealthService.assertRequestAllowed(AkshareMarketDataClient.SOURCE_CODE, "AKShare本地服务", baseUrl, operation);
         try {
-            ResponseEntity<String> response = restTemplate.exchange(
+            ResponseEntity<String> response = requestTemplate.exchange(
                     url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
             JSONObject root = JSON.parseObject(response.getBody());
-            if (root == null || !"AKShare".equalsIgnoreCase(root.getString("provider"))) {
+            boolean industryProvider = path.contains("/industries")
+                    && ("BaoStock".equalsIgnoreCase(root == null ? null : root.getString("provider"))
+                    || "Eastmoney".equalsIgnoreCase(root == null ? null : root.getString("provider"))
+                    || "Sina".equalsIgnoreCase(root == null ? null : root.getString("provider")));
+            boolean cninfoProvider = path.contains("/enrichment")
+                    && "CNInfo".equalsIgnoreCase(root == null ? null : root.getString("provider"));
+            if (root == null || !industryProvider && !cninfoProvider
+                    && !"AKShare".equalsIgnoreCase(root.getString("provider"))) {
                 throw new BusinessException("AKShare标的同步服务返回格式异常");
             }
             recordSuccess(baseUrl, operation, start);
@@ -236,7 +358,7 @@ public class AkshareSecurityDataClient {
         }
         dataSourceHealthService.recordCacheStatus(AkshareMarketDataClient.SOURCE_CODE, root.getString("cacheStatus"));
         String warnings = String.valueOf(root.get("warnings"));
-        if (warnings.contains("自动切换") || warnings.toLowerCase().contains("fallback")) {
+        if (warnings.contains("自动切换") || warnings.contains("降级") || warnings.toLowerCase().contains("fallback")) {
             dataSourceHealthService.recordFallback(AkshareMarketDataClient.SOURCE_CODE, "AKShare历史/标的公开源发生降级：" + StringUtils.abbreviate(warnings, 220));
         }
     }

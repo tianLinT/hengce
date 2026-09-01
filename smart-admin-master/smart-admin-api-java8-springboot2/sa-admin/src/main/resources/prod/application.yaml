@@ -55,6 +55,7 @@ akshare-market:
   base-url: ${AKSHARE_MARKET_BASE_URL:http://127.0.0.1:18081}
   connect-timeout-millis: 3000
   read-timeout-millis: 12000
+  industry-read-timeout-millis: 180000
   cache-seconds: 5
   health-probe-cache-seconds: 30
 
@@ -70,6 +71,9 @@ weixin-mini-program:
 
 # PushPlus持仓提醒：会员Token到期后会自动按免费额度继续使用；free-token可配置独立免费账号兜底。
 quant:
+  # 生产环境禁止训练，避免与Java/MySQL/AKShare争抢资源。
+  ml-local-training:
+    enabled: false
   notification:
     pushplus:
       enabled: true

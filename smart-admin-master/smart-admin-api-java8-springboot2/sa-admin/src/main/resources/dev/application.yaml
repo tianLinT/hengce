@@ -54,6 +54,7 @@ akshare-market:
   base-url: ${AKSHARE_MARKET_BASE_URL:http://127.0.0.1:18081}
   connect-timeout-millis: 3000
   read-timeout-millis: 12000
+  industry-read-timeout-millis: 180000
   cache-seconds: 5
   health-probe-cache-seconds: 30
 
@@ -69,6 +70,13 @@ weixin-mini-program:
 
 # PushPlus持仓提醒：会员Token到期后会自动按免费额度继续使用；free-token可配置独立免费账号兜底。
 quant:
+  # 挑战者模型只在本地开发环境执行固定训练脚本，线上只允许导入审核后的JSON制品。
+  ml-local-training:
+    enabled: true
+    # 留空时后端从SystemRoot自动定位，避免IDE启动的Java进程PATH不完整。
+    powershell-command: ${QUANT_ML_POWERSHELL:}
+    python-command: ${QUANT_ML_PYTHON:}
+    max-log-lines: 240
   notification:
     pushplus:
       enabled: true

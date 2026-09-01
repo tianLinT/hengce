@@ -18,7 +18,7 @@ from app.config import CONFIG
 
 
 SUPPORTED_PERIODS = {"1", "5", "15", "30", "60"}
-SUPPORTED_TYPES = {"STOCK", "ETF"}
+SUPPORTED_TYPES = {"STOCK", "ETF", "CONVERTIBLE_BOND"}
 LOGGER = logging.getLogger(__name__)
 
 
@@ -56,7 +56,7 @@ class MarketDataService:
         code, normalized_symbol = normalize_symbol(symbol)
         normalized_type = security_type.strip().upper()
         if normalized_type not in SUPPORTED_TYPES:
-            raise MarketDataError("securityType only supports STOCK or ETF")
+            raise MarketDataError("securityType only supports STOCK, ETF or CONVERTIBLE_BOND")
         if period not in SUPPORTED_PERIODS:
             raise MarketDataError("period only supports 1, 5, 15, 30 or 60 minutes")
         requested_date = parse_trade_date(trade_date)
@@ -198,6 +198,17 @@ class MarketDataService:
         period: str,
         requested_date: Optional[date],
     ) -> pd.DataFrame:
+        if security_type == "CONVERTIBLE_BOND":
+            try:
+                frame = self._fetch_sina_minutes(code, period)
+                return self._normalize_minute_frame(
+                    frame, "SINA_CONVERTIBLE_BOND"
+                )
+            except Exception as exc:
+                raise MarketDataError(
+                    "新浪可转债分钟行情暂时无法连接"
+                ) from exc
+
         target = requested_date or datetime.now(self._zone).date()
         start = (
             target
@@ -425,6 +436,8 @@ class MarketDataService:
         self, code: str, security_type: str, force_refresh: bool
     ) -> Tuple[Dict[str, Any], Optional[str]]:
         """Load previous close and optional valuation fields from a single quote."""
+        if security_type == "CONVERTIBLE_BOND":
+            return {}, None
         cached = self._get_quote_detail_cache(code)
         if cached is not None and not force_refresh:
             return cached, None
@@ -645,7 +658,7 @@ def with_cache_status(value: Dict[str, Any], status: str) -> Dict[str, Any]:
     result["cacheStatus"] = status
     return result
 def filter_trading_session_rows(frame: pd.DataFrame) -> pd.DataFrame:
-    """Keep only official continuous-auction periods for A-shares and ETFs."""
+    """Keep only official continuous-auction periods for supported exchange instruments."""
     if frame.empty or "时间" not in frame.columns:
         return frame
     times = frame["时间"].dt.time

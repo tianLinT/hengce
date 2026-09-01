@@ -4,7 +4,12 @@ import lombok.Data;
 
 import javax.validation.constraints.Max;
 import javax.validation.constraints.Min;
+import javax.validation.constraints.DecimalMax;
+import javax.validation.constraints.DecimalMin;
+import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.Arrays;
+import java.util.List;
 
 /**
  * 因子分层收益验证表单。
@@ -29,6 +34,14 @@ public class FactorLayerValidationForm {
     @Min(1)
     @Max(60)
     private Integer holdingDays = 5;
+    /** 同时验证的未来交易日周期，holdingDays 会自动合并进该列表。 */
+    private List<Integer> horizons = Arrays.asList(5, 10, 20);
+    /** 宽基超额收益基准，默认沪深300。 */
+    private String benchmarkCode = "000300.SH";
+    /** 单组持仓买入到卖出的往返成本率，默认0.30%。Top-Bottom双组净差会扣除两组成本。 */
+    @DecimalMin("0")
+    @DecimalMax("0.05")
+    private BigDecimal roundTripCostRate = new BigDecimal("0.003");
     /** 分层数量。 */
     @Min(3)
     @Max(10)
@@ -39,4 +52,26 @@ public class FactorLayerValidationForm {
     @Min(1)
     @Max(10)
     private Integer sensitivityStep = 2;
+    /** 是否执行严格 Walk-forward；默认启用。 */
+    private Boolean walkForwardEnabled = true;
+    /** 每个窗口用于选择参数的训练交易日数。 */
+    @Min(126)
+    @Max(1260)
+    private Integer walkForwardTrainingDays = 504;
+    /** 每个窗口的独立样本外交易日数。 */
+    @Min(21)
+    @Max(252)
+    private Integer walkForwardValidationDays = 63;
+    /** 相邻窗口向前滚动的交易日数。 */
+    @Min(5)
+    @Max(126)
+    private Integer walkForwardStepDays = 21;
+    /** 最多保留最近多少个完整窗口。 */
+    @Min(1)
+    @Max(24)
+    private Integer walkForwardMaxWindows = 12;
+    /** 因子权重局部搜索步长；只允许单因子小幅转移。 */
+    @Min(1)
+    @Max(5)
+    private Integer walkForwardWeightStep = 2;
 }

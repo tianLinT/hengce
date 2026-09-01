@@ -6,8 +6,8 @@
       <a-tooltip title="默认50用于先确认本地数据是否完整；正式筛选可调到70或75以上。"><a-input-number v-model:value="form.minScore" :min="50" :max="95" addon-before="最低评分" /></a-tooltip>
       <a-tooltip title="20日日均成交额下限，设为0可先排查是否有日K数据。"><a-input-number v-model:value="minAverageAmountWan" :min="0" :step="1000" addon-before="日均成交额" addon-after="万" /></a-tooltip>
       <a-input-number v-model:value="form.limit" :min="5" :max="100" addon-before="显示" addon-after="只" />
-      <a-tooltip title="开启后同一行业超出配额的标的会后移，避免银行、证券等行业霸屏；不改变原始评分和导出数据。">
-        <a-switch v-model:checked="industryDiversified" checked-children="行业分散" un-checked-children="原始排序" />
+      <a-tooltip title="后端已按行业分位、行业中性分位和市场分位统一排序，并执行行业软上限。">
+        <a-tag color="blue">行业中性排序</a-tag>
       </a-tooltip>
       <a-button type="primary" :loading="loading" @click="scan"><ScanOutlined />{{ form.mode === 'INTRADAY' ? '盘中复评' : '扫描候选' }}</a-button>
       <a-button :disabled="!pool.candidates.length" @click="exportExcel"><DownloadOutlined />导出Excel</a-button>
@@ -22,7 +22,10 @@
       <span>本地 <strong>{{ pool.localDataSecurityCount || 0 }}</strong> 只</span>
       <span>扫描 <strong>{{ pool.scannedCount }}</strong> 只</span>
       <span>达标 <strong>{{ pool.qualifiedCount }}</strong> 只</span>
-      <span>最高分 <strong>{{ pool.highestScore ?? '--' }}</strong></span>
+      <span>最高推荐分 <strong>{{ highestRecommendationScore }}</strong></span>
+      <span>最高旧总分 <strong>{{ pool.highestScore ?? '--' }}</strong></span>
+      <span>稳定排序 <strong>{{ pool.rankingHistoryAvailable ? '历史可用' : '降级' }}</strong><small>{{ rankingMethodLabel(pool.rankingMethodVersion) }}</small></span>
+      <span>挑战者模型 <strong>{{ challengerPoolText }}</strong><small>{{ pool.challengerModelVersion || pool.challengerModelNote || '离线训练后人工导入' }}</small></span>
       <span>资金共振 <strong>{{ pool.fundFlowAvailable ? '已启用' : '暂不可用' }}</strong></span>
       <span>买入门禁 <strong :class="pool.buyAllowed === false ? 'price-down' : ''">{{ pool.buyAllowed === false ? '仅观察' : '允许' }}</strong><small v-if="pool.buyBlockReason">{{ pool.buyBlockReason }}</small></span>
       <span>{{ pool.scanScope }}</span>
@@ -40,7 +43,7 @@
     <a-alert v-if="pool.generatedTime && industryDistributionMessage" class="diagnostic-alert" type="info" show-icon :message="industryDistributionMessage" />
 
     <section v-if="pool.generatedTime && topIndustryStats.length" class="industry-ribbon">
-      <div class="industry-ribbon-head"><strong>行业机会分布</strong><span>{{ industryDiversified ? '分散展示，避免单一行业霸屏' : '原始评分排序，观察行业集中度' }}</span></div>
+      <div class="industry-ribbon-head"><strong>行业机会分布</strong><span>行业中性排序，避免单一高分行业霸屏</span></div>
       <div class="industry-pill-grid">
         <div v-for="item in topIndustryStats" :key="industryNameOf(item)" class="industry-pill">
           <div><span>{{ industryNameOf(item) }}</span><strong>{{ industryCount(item) }}只</strong></div>
@@ -50,14 +53,62 @@
       </div>
     </section>
 
-    <a-table class="candidate-table" row-key="securityId" :loading="loading" :columns="columns" :data-source="displayCandidates" :scroll="{ x: 1840 }" :pagination="{ pageSize: 20 }">
+    <section v-if="pool.generatedTime && (pool.horizonEvidences || []).length" class="horizon-evidence-ribbon">
+      <div class="industry-ribbon-head"><strong>多周期验证证据</strong><span>Top-10收益已扣除单组往返成本</span></div>
+      <div class="horizon-evidence-grid">
+        <div v-for="item in pool.horizonEvidences" :key="item.holdingDays" :class="['horizon-evidence-item', String(item.evidenceStatus || '').toLowerCase()]">
+          <span>{{ item.holdingDays }}日</span>
+          <strong :class="priceClass(item.topKNetReturnPct)">{{ signedPct(item.topKNetReturnPct) }}</strong>
+          <small>RankIC {{ metricFour(item.rankIcMean) }} · 换手 {{ formatPct(item.topKTurnoverPct) }}</small>
+        </div>
+      </div>
+      <div v-if="(pool.groupStabilities || []).length" class="group-stability-row">
+        <a-tooltip v-for="item in pool.groupStabilities.slice(0, 8)" :key="item.dimensionType + '-' + item.groupName" :title="(item.dimensionName || item.dimensionType) + '，样本' + (item.observationCount || 0)">
+          <a-tag :color="groupStabilityColor(item.stabilityStatus)">{{ item.groupName }} {{ signedPct(item.netSpreadPct) }}</a-tag>
+        </a-tooltip>
+      </div>
+    </section>
+
+    <a-table class="candidate-table" row-key="securityId" :loading="loading" :columns="columns" :data-source="pool.candidates" :scroll="{ x: 2720 }" :pagination="{ pageSize: 20 }">
       <template #bodyCell="{ column, record }">
         <template v-if="column.dataIndex === 'rank'"><span class="rank-badge">{{ record.rank }}</span></template>
         <template v-else-if="column.dataIndex === 'security'">
           <div class="security-cell"><strong>{{ record.securityName }}</strong><span>{{ record.symbol }}</span><small>{{ industryRankText(record) }}</small></div>
         </template>
         <template v-else-if="column.dataIndex === 'candidateLevel'"><a-tag :color="levelColor(record.candidateLevel)">{{ record.candidateLevel }}</a-tag><a-tag v-if="record.intraday" color="blue">盘中临时</a-tag></template>
-        <template v-else-if="column.dataIndex === 'totalScore'"><div class="score-cell"><strong class="score-value">{{ record.totalScore }}</strong><small v-if="record.intraday">收盘{{ record.closeScore }} · {{ signedScore(record.scoreChange) }}</small></div></template>
+        <template v-else-if="column.dataIndex === 'recommendationScore'">
+          <a-tooltip :title="record.rankingNote || '横截面推荐分'">
+            <div class="score-cell"><strong class="score-value">{{ metricNumber(record.recommendationScore) }}</strong><small>横截面 {{ metricNumber(record.rawRecommendationScore) }}</small><small>多周期 {{ metricNumber(record.multiHorizonScore) }}</small><small v-if="record.intraday">收盘{{ record.closeScore }} · {{ signedScore(record.scoreChange) }}</small></div>
+          </a-tooltip>
+        </template>
+        <template v-else-if="column.dataIndex === 'stability'">
+          <a-tooltip :title="(record.invalidationReasons || []).join('；') || '当前未触发明显失效条件'">
+            <div class="stability-cell">
+              <a-tag :color="confidenceColor(record.confidenceLevel)">{{ stabilityStatusText(record.stabilityStatus) }}</a-tag>
+              <span>置信 {{ metricNumber(record.recommendationConfidence) }}%</span>
+              <small>观察{{ record.observationDays || 1 }}日 · {{ rankChangeText(record.rankChange) }}</small>
+            </div>
+          </a-tooltip>
+        </template>
+        <template v-else-if="column.dataIndex === 'horizonScores'">
+          <div class="horizon-score-cell"><span v-for="item in record.horizonScores || []" :key="item.holdingDays">{{ item.holdingDays }}日 <b>{{ metricNumber(item.score) }}</b></span></div>
+        </template>
+        <template v-else-if="column.dataIndex === 'challenger'">
+          <a-tooltip :title="record.challengerNote || pool.challengerModelNote || '挑战者模型尚未形成可展示预测'">
+            <div v-if="record.challengerPredictionPct != null" class="challenger-cell">
+              <a-tag :color="challengerColor(record.challengerDirection)">{{ challengerDirectionText(record.challengerDirection) }}</a-tag>
+              <strong :class="priceClass(record.challengerPredictionPct)">{{ signedPct(record.challengerPredictionPct) }}</strong>
+              <small>20日行业超额 · 置信{{ metricNumber(record.challengerConfidence) }}%</small>
+            </div>
+            <span v-else class="muted-text">未预测</span>
+          </a-tooltip>
+        </template>
+        <template v-else-if="column.dataIndex === 'crossSectionPercentiles'">
+          <div class="percentile-cell"><span>市场 {{ formatPercentile(record.marketPercentile) }}</span><span>行业 {{ formatPercentile(record.industryPercentile) }}</span><span>中性 {{ formatPercentile(record.industryNeutralPercentile) }}</span></div>
+        </template>
+        <template v-else-if="column.dataIndex === 'crossSectionStatus'">
+          <a-tooltip :title="record.rankingNote || crossSectionStatusText(record.crossSectionStatus)"><a-tag :color="crossSectionStatusColor(record.crossSectionStatus)">{{ crossSectionStatusText(record.crossSectionStatus) }}</a-tag></a-tooltip>
+        </template>
         <template v-else-if="column.dataIndex === 'closePrice'"><div class="price-cell"><span>{{ formatPrice(record.intraday ? record.currentPrice : record.closePrice) }}</span><small>{{ record.intraday ? '实时现价' : '收盘价' }}</small></div></template>
         <template v-else-if="['changePct', 'return20Pct'].includes(column.dataIndex)"><span :class="priceClass(record[column.dataIndex])">{{ signedPct(record[column.dataIndex]) }}</span></template>
         <template v-else-if="column.dataIndex === 'factorScores'"><span class="factor-text">趋{{ record.trendScore }} · 动{{ record.momentumScore }} · 量{{ record.volumeScore }} · 风{{ record.riskScore }} · 财{{ record.fundamentalAvailable ? record.fundamentalScore : '--' }}</span></template>
@@ -99,14 +150,16 @@
   const emit = defineEmits(['analyze', 'open-kline', 'add-watchlist']);
   const loading = ref(false);
   const minAverageAmountWan = ref(0);
-  const industryDiversified = ref(true);
   const form = reactive({ mode: 'CLOSE', securityType: 'STOCK', minScore: 50, limit: 20 });
   const pool = reactive({ mode: 'CLOSE', quoteDate: '', realtimeQuoteTime: '', generatedTime: '', totalUniverseCount: 0, localDataSecurityCount: 0, coveragePct: 0, fullMarketComparable: false, scannedCount: 0, qualifiedCount: 0, closeQualifiedCount: 0, realtimeRequestedCount: 0, realtimeAvailableCount: 0, realtimeDelayedCount: 0, intradayAvailable: false, insufficientHistoryCount: 0, staleQuoteCount: 0, excludedNameCount: 0, lowLiquidityCount: 0, insufficientMetricCount: 0, belowScoreCount: 0, highestScore: undefined, fundFlowAvailable: false, scanScope: '', dataNote: '', diagnostics: [], buyAllowed: true, buyBlockReason: '', candidates: [] });
   const modeOptions = [{ label: '收盘筛选', value: 'CLOSE' }, { label: '盘中判断', value: 'INTRADAY' }];
   const typeOptions = [{ label: 'A股', value: 'STOCK' }, { label: 'ETF', value: 'ETF' }, { label: '全部', value: 'ALL' }];
   const columns = [
     { title: '#', dataIndex: 'rank', width: 52, fixed: 'left' }, { title: '标的', dataIndex: 'security', width: 190, fixed: 'left' },
-    { title: '候选结论', dataIndex: 'candidateLevel', width: 125 }, { title: '评分', dataIndex: 'totalScore', width: 105, align: 'center' },
+    { title: '候选结论', dataIndex: 'candidateLevel', width: 125 }, { title: '稳定推荐分', dataIndex: 'recommendationScore', width: 125, align: 'center' },
+    { title: '稳定性', dataIndex: 'stability', width: 145 }, { title: '周期分', dataIndex: 'horizonScores', width: 145 },
+    { title: '挑战者观察', dataIndex: 'challenger', width: 180, help: '离线Ridge模型预测的未来20日行业相对收益，仅旁路观察，不参与正式推荐分和排名。' },
+    { title: '横截面分位', dataIndex: 'crossSectionPercentiles', width: 145 }, { title: '排序口径', dataIndex: 'crossSectionStatus', width: 120 },
     { title: '价格', dataIndex: 'closePrice', width: 95, align: 'right' }, { title: '当日', dataIndex: 'changePct', width: 85, align: 'right' },
     { title: '近20日', dataIndex: 'return20Pct', width: 90, align: 'right' }, { title: '核心因子', dataIndex: 'factorScores', width: 180 },
     { title: '参考买入区间', dataIndex: 'entryRange', width: 150, align: 'right' }, { title: '止损', dataIndex: 'stopLoss', width: 90, align: 'right' },
@@ -115,6 +168,12 @@
     { title: '买入状态', dataIndex: 'buyAllowed', width: 110 }, { title: '操作', dataIndex: 'action', width: 210, fixed: 'right' },
   ];
   const diagnosticMessage = computed(() => (pool.diagnostics || []).join('；'));
+  const challengerPoolText = computed(() => {
+    if (pool.challengerModelAvailable) return '观察中 · ' + (pool.challengerPredictedCount || 0) + '只';
+    if (pool.challengerModelStorageAvailable === false) return '数据库未升级';
+    return '未导入';
+  });
+  const highestRecommendationScore = computed(() => metricNumber(pool.candidates?.[0]?.recommendationScore));
   const industryStats = computed(() => {
     if ((pool.industryStats || []).length) return pool.industryStats;
     const map = new Map();
@@ -130,26 +189,7 @@
     if (!industryStats.value.length) return '';
     const top = industryStats.value.slice(0, 5).map((item) => `${industryNameOf(item)}${industryCount(item)}只`).join('、');
     const capText = pool.industryDiversified ? `；同一行业优先上限${pool.industryDiversifyCap || '--'}只` : '';
-    return `${industryDiversified.value ? '已按行业分散展示' : '当前按最终评分列表展示'}；行业分布：${top}${capText}`;
-  });
-  const displayCandidates = computed(() => {
-    const rows = pool.candidates || [];
-    if (!industryDiversified.value || rows.length <= 8) return rows;
-    const maxPerIndustry = rows.length <= 20 ? 2 : 3;
-    const counter = new Map();
-    const preferred = [];
-    const overflow = [];
-    rows.forEach((item) => {
-      const industry = item.industryName || '行业待补充';
-      const count = counter.get(industry) || 0;
-      if (count < maxPerIndustry) {
-        counter.set(industry, count + 1);
-        preferred.push(item);
-      } else {
-        overflow.push(item);
-      }
-    });
-    return [...preferred, ...overflow];
+    return `已按后端正式推荐分排序；行业分布：${top}${capText}`;
   });
   const emptyDescription = computed(() => {
     if (!pool.generatedTime) return '调整条件后扫描本地日K候选池';
@@ -170,6 +210,14 @@
     return total ? Math.max(6, Math.round(industryCount(item) / total * 100)) : 0;
   }
   function metricNumber(value) { return value == null ? '--' : Number(value).toFixed(1); }
+  function metricFour(value) { return value == null ? '--' : Number(value).toFixed(4); }
+  function rankingMethodLabel(value) { return value === 'MULTI_HORIZON_STABILITY_V1' ? '多周期稳定 V1' : value || '旧排序'; }
+  function stabilityStatusText(value) { return ({ STABLE: '相对稳定', OBSERVING: '观察中', RANK_JUMP: '排名跳变', HORIZON_DIVERGED: '周期分歧', NEGATIVE_EVIDENCE: '证据偏弱', EVIDENCE_MISSING: '证据不足' })[value] || '待观察'; }
+  function confidenceColor(value) { return ({ HIGH: 'green', MEDIUM: 'blue', LOW: 'orange' })[value] || 'default'; }
+  function challengerColor(value) { return ({ POSITIVE: 'red', NEUTRAL: 'blue', NEGATIVE: 'green' })[value] || 'default'; }
+  function challengerDirectionText(value) { return ({ POSITIVE: '相对偏强', NEUTRAL: '中性', NEGATIVE: '相对偏弱' })[value] || '观察'; }
+  function groupStabilityColor(value) { return ({ POSITIVE: 'green', WEAK: 'orange', INSUFFICIENT: 'default' })[value] || 'default'; }
+  function rankChangeText(value) { const n = Number(value || 0); return value == null ? '首次入池' : n > 0 ? '升' + n + '名' : n < 0 ? '降' + Math.abs(n) + '名' : '排名持平'; }
   function industryRankText(record) {
     const industry = record.industryName || '行业待补充';
     return record.industryRank ? `${industry} · 行业内第${record.industryRank}/${record.industryCandidateCount || '--'}` : industry;
@@ -185,7 +233,26 @@
       候选结论: item.candidateLevel,
       买入状态: item.buyAllowed === false ? '仅观察' : '可进入分析',
       风控原因: item.buyBlockReason || '',
-      评分: item.totalScore,
+      推荐分: item.recommendationScore,
+      横截面原始分: item.rawRecommendationScore,
+      多周期证据分: item.multiHorizonScore,
+      推荐置信度: item.recommendationConfidence,
+      挑战者20日行业超额预测: item.challengerPredictionPct,
+      挑战者校准置信度: item.challengerConfidence,
+      挑战者方向: challengerDirectionText(item.challengerDirection),
+      挑战者模型版本: item.challengerModelVersion,
+      稳定状态: stabilityStatusText(item.stabilityStatus),
+      观察天数: item.observationDays,
+      上次排名: item.previousRank,
+      排名变化: item.rankChange,
+      换手惩罚: item.turnoverPenalty,
+      失效原因: (item.invalidationReasons || []).join('；'),
+      旧绝对分: item.absoluteScore ?? item.totalScore,
+      市场分位: formatPercentile(item.marketPercentile),
+      行业分位: formatPercentile(item.industryPercentile),
+      行业中性分位: formatPercentile(item.industryNeutralPercentile),
+      横截面状态: crossSectionStatusText(item.crossSectionStatus),
+      排序说明: item.rankingNote || '',
       扫描模式: item.intraday ? '盘中临时' : '收盘确认',
       当前价格: formatPrice(item.intraday ? item.currentPrice : item.closePrice),
       收盘价: formatPrice(item.closePrice),
@@ -229,6 +296,7 @@
   }
   function formatPrice(value) { return value == null ? '--' : Number(value).toFixed(Number(value) < 10 ? 3 : 2); }
   function formatPct(value) { return value == null ? '--' : Number(value).toFixed(2) + '%'; }
+  function formatPercentile(value) { return value == null ? '--' : `P${Number(value).toFixed(1)}`; }
   function formatDateTime(value) { return value ? String(value).replace('T', ' ').slice(5, 16) : '--'; }
   function signedScore(value) { const n = Number(value || 0); return (n > 0 ? '+' : '') + n + '分'; }
   function signedPct(value) { return value == null ? '--' : `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%`; }
@@ -236,6 +304,8 @@
   function priceClass(value) { return Number(value) > 0 ? 'price-up' : Number(value) < 0 ? 'price-down' : ''; }
   function levelColor(level) { return level === '重点关注' ? 'red' : level === '参考买入' ? 'volcano' : level === '仅观察' ? 'default' : 'orange'; }
   function riskColor(level) { return level === '较低' ? 'green' : level === '较高' ? 'red' : 'orange'; }
+  function crossSectionStatusText(status) { return ({ AVAILABLE: '全市场有效', LOCAL_SAMPLE: '本地样本', SMALL_SAMPLE: '小样本回退', INDUSTRY_MISSING: '行业缺失', TYPE_FALLBACK: '同类不足' })[status] || '待计算'; }
+  function crossSectionStatusColor(status) { return status === 'AVAILABLE' ? 'green' : status === 'LOCAL_SAMPLE' ? 'blue' : status === 'SMALL_SAMPLE' ? 'orange' : 'default'; }
 </script>
 
 <style scoped lang="less">
@@ -264,12 +334,31 @@
   .candidate-table :deep(.ant-table-tbody > tr:hover > td) { background: #fff8f8; }
   .rank-badge { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: #f1f5f9; color: #526070; font-weight: 700; font-family: DINAlternate, DIN, Arial, sans-serif; }
   .candidate-table :deep(.ant-table-row:nth-child(-n+3)) .rank-badge { color: #fff; background: linear-gradient(135deg, #cf1322, #f59e0b); }
+  .horizon-evidence-ribbon { margin: 12px 0; padding: 13px; border: 1px solid #e7edf3; border-radius: 12px; background: #fbfdff; }
+  .horizon-evidence-grid { margin-top: 10px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .horizon-evidence-item { padding: 10px 12px; border: 1px solid #e7edf3; border-left: 3px solid #1677ff; border-radius: 9px; background: #fff; display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 3px 10px; }
+  .horizon-evidence-item.weak { border-left-color: #d46b08; }
+  .horizon-evidence-item span { color: #66717e; font-size: 12px; }
+  .horizon-evidence-item strong { text-align: right; font-size: 17px; }
+  .horizon-evidence-item small { grid-column: 1 / -1; color: #8a929c; }
+  .group-stability-row { margin-top: 9px; display: flex; flex-wrap: wrap; gap: 5px; }
+  .group-stability-row :deep(.ant-tag) { margin: 0; }
+  .stability-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; color: #59636f; font-size: 12px; }
+  .stability-cell :deep(.ant-tag) { margin: 0; }
+  .stability-cell small { color: #8a929c; }
+  .horizon-score-cell { display: flex; flex-direction: column; gap: 3px; color: #727b86; font-size: 11px; }
+  .horizon-score-cell b { color: #263142; }
+  .challenger-cell { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 3px 6px; }
+  .challenger-cell strong { text-align: right; }
+  .challenger-cell small { grid-column: 1 / -1; color: #64748b; white-space: nowrap; }
+  .muted-text { color: #94a3b8; font-size: 12px; }
   .security-cell { display: flex; flex-direction: column; line-height: 1.45; }
   .security-cell strong { color: #202631; }
   .security-cell span { color: #7a8089; font-size: 12px; }
   .security-cell small { width: fit-content; max-width: 128px; margin-top: 3px; border-radius: 10px; padding: 1px 7px; background: #f3f6fa; color: #68717b; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .score-cell, .price-cell { display: flex; flex-direction: column; align-items: center; gap: 3px; }
   .score-cell small, .price-cell small { color: #8a929c; font-size: 10px; white-space: nowrap; }
+  .percentile-cell { display: flex; flex-direction: column; gap: 2px; color: #59636f; font-size: 11px; line-height: 1.35; }
   .score-value { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; height: 30px; border-radius: 15px; background: #fff1f0; color: #cf1322; font-size: 18px; font-family: DINAlternate, DIN, Arial, sans-serif; }
   .factor-text { display: inline-block; border-radius: 999px; padding: 4px 9px; background: #f5f7fa; color: #505761; white-space: nowrap; }
   .candidate-actions :deep(.ant-btn-link) { padding: 0 3px; }

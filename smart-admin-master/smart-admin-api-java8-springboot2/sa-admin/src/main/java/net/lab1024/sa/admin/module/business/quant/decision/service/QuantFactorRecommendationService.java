@@ -11,6 +11,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFa
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorRecommendationRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantStrategyVersionEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PortfolioBacktestForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayerValidationResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestPointVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactorRecommendationBacktestVO;
@@ -27,11 +28,11 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -42,6 +43,8 @@ import java.util.TreeSet;
 @Slf4j
 @Service
 public class QuantFactorRecommendationService {
+
+    private final QuantDynamicFactorWeightEngine dynamicWeightEngine = new QuantDynamicFactorWeightEngine();
 
     @Resource
     private QuantFactorConfigService factorConfigService;
@@ -59,14 +62,24 @@ public class QuantFactorRecommendationService {
         QuantStrategyVersionEntity active = activeVersion();
         List<QuantFactorLayerValidationRunEntity> evidence = recentEvidence(active == null ? null : active.getVersionId());
         EvidenceSummary summary = summarize(evidence);
+        FactorLayerValidationResultVO validation = latestDynamicWeightEvidence(
+                evidence, active == null ? null : active.getVersionId());
 
         QuantFactorRecommendationResultVO result = new QuantFactorRecommendationResultVO();
         result.setGeneratedTime(LocalDateTime.now());
         result.setActiveVersionName(active == null ? "当前启用配置" : active.getVersionName());
         result.setEvidenceSummary(buildEvidenceSummary(summary, evidence));
-        result.getRecommendations().add(buildRobust(anchor, summary));
-        result.getRecommendations().add(buildBalanced(anchor, summary));
-        result.getRecommendations().add(buildAggressive(anchor, summary));
+        result.setMethodVersion(QuantDynamicFactorWeightEngine.METHOD_VERSION);
+        result.setCodeVersion(QuantDynamicFactorWeightEngine.CODE_VERSION);
+        result.setObservationOnly(true);
+        if (validation != null) {
+            result.setDataCutoffDate(validation.getEndDate());
+            result.setTrainingStartDate(validation.getStartDate());
+            result.setTrainingEndDate(validation.getEndDate());
+        }
+        result.getRecommendations().add(buildRobust(anchor, summary, validation));
+        result.getRecommendations().add(buildBalanced(anchor, summary, validation));
+        result.getRecommendations().add(buildAggressive(anchor, summary, validation));
         attachBacktestEvidence(result.getRecommendations());
         result.setRecommendationRunId(persistRecommendationRun(anchor, active, summary, result));
         return result;
@@ -92,15 +105,11 @@ public class QuantFactorRecommendationService {
         }
     }
 
-    private QuantFactorRecommendationVO buildRobust(QuantFactorConfigEntity anchor, EvidenceSummary evidence) {
+    private QuantFactorRecommendationVO buildRobust(QuantFactorConfigEntity anchor, EvidenceSummary evidence,
+                                                     FactorLayerValidationResultVO validation) {
         QuantFactorConfigEntity config = copy(anchor);
-        config.setTrendWeight(value(anchor.getTrendWeight()) - 2);
-        config.setMomentumWeight(value(anchor.getMomentumWeight()) - 3);
-        config.setVolumeWeight(value(anchor.getVolumeWeight()) - 2);
-        config.setRiskWeight(value(anchor.getRiskWeight()) + 3);
-        config.setStabilityWeight(value(anchor.getStabilityWeight()) + 3);
-        config.setFundamentalWeight(value(anchor.getFundamentalWeight()) + 1);
-        normalizeWeights(config, Arrays.asList("risk", "stability", "fundamental", "trend", "volume", "momentum"));
+        QuantDynamicFactorWeightEngine.WeightResult weights = applyDynamicWeights(
+                config, anchor, validation, QuantDynamicFactorWeightEngine.Profile.ROBUST);
         config.setBuyScore(clamp(value(anchor.getBuyScore()) + 3, 60, 95));
         config.setHoldScore(clamp(value(anchor.getHoldScore()) + 2, 45, config.getBuyScore() - 5));
         config.setSellScore(clamp(value(anchor.getSellScore()) + 2, 25, config.getHoldScore() - 5));
@@ -110,45 +119,39 @@ public class QuantFactorRecommendationService {
         config.setMaxHoldingDays(clamp(value(anchor.getMaxHoldingDays()) - 3, 8, 40));
         config.setCooldownDays(clamp(value(anchor.getCooldownDays()) + 1, 1, 10));
 
-        QuantFactorRecommendationVO vo = base("ROBUST", "稳健型", "更重视风险、稳定性和基本面，牺牲一部分进攻性，减少追涨和频繁交易。", config, evidence);
+        QuantFactorRecommendationVO vo = base("ROBUST", "稳健型",
+                "按近期因子证据小幅调权，并采用更严格的交易约束，优先控制参数漂移和回撤。", config, evidence, weights, validation);
         vo.setSuitableMarket("震荡市、弱趋势市、数据质量刚恢复后、人工观察账户");
         vo.setRiskLevel("低-中");
         vo.getReasons().add("买入阈值上调，减少低确定性信号进入候选池。");
-        vo.getReasons().add("风险与稳定性权重提高，有助于过滤高波动、走势断裂的标的。");
+        vo.getReasons().add("单项权重最多变化4点，证据不足时回到当前基础权重。");
         vo.getNextSteps().add("优先跑股票 + ETF 的因子分层验证，确认高分组仍跑赢低分组。");
         vo.getNextSteps().add("再跑组合回测和滚动验证，重点看最大回撤是否下降。 ");
         return vo;
     }
 
-    private QuantFactorRecommendationVO buildBalanced(QuantFactorConfigEntity anchor, EvidenceSummary evidence) {
+    private QuantFactorRecommendationVO buildBalanced(QuantFactorConfigEntity anchor, EvidenceSummary evidence,
+                                                       FactorLayerValidationResultVO validation) {
         QuantFactorConfigEntity config = copy(anchor);
-        if (evidence.avgSpread.compareTo(BigDecimal.ZERO) <= 0) {
-            config.setRiskWeight(value(anchor.getRiskWeight()) + 2);
-            config.setStabilityWeight(value(anchor.getStabilityWeight()) + 2);
-            config.setMomentumWeight(value(anchor.getMomentumWeight()) - 2);
-            config.setVolumeWeight(value(anchor.getVolumeWeight()) - 2);
-            normalizeWeights(config, Arrays.asList("risk", "stability", "fundamental", "trend", "volume", "momentum"));
-        }
-        QuantFactorRecommendationVO vo = base("BALANCED", "均衡型", "以当前启用配置为中心，只做必要微调，适合作为默认观察版本。", config, evidence);
+        QuantDynamicFactorWeightEngine.WeightResult weights = applyDynamicWeights(
+                config, anchor, validation, QuantDynamicFactorWeightEngine.Profile.BALANCED);
+        QuantFactorRecommendationVO vo = base("BALANCED", "均衡型",
+                "综合60/120/252日证据，在稳定性与适应近期市场之间保持平衡。", config, evidence, weights, validation);
         vo.setSuitableMarket("常规行情、参数证据不足但不希望大幅偏离当前策略时");
         vo.setRiskLevel("中");
         vo.getReasons().add("保留当前策略的大部分参数，便于和既有回测、模拟盘表现做连续对比。");
         if (evidence.avgSpread.compareTo(BigDecimal.ZERO) <= 0) {
-            vo.getReasons().add("最近高低分组差不理想，小幅增加风险/稳定性，降低动量/量价噪音。");
+            vo.getReasons().add("最近高低分组差不理想，动态权重只保留有RankIC和ICIR支持的调整。");
         }
         vo.getNextSteps().add("作为基准版本，与稳健型和进攻型同时跑同一批滚动验证窗口。");
         return vo;
     }
 
-    private QuantFactorRecommendationVO buildAggressive(QuantFactorConfigEntity anchor, EvidenceSummary evidence) {
+    private QuantFactorRecommendationVO buildAggressive(QuantFactorConfigEntity anchor, EvidenceSummary evidence,
+                                                         FactorLayerValidationResultVO validation) {
         QuantFactorConfigEntity config = copy(anchor);
-        config.setTrendWeight(value(anchor.getTrendWeight()) + 3);
-        config.setMomentumWeight(value(anchor.getMomentumWeight()) + 3);
-        config.setVolumeWeight(value(anchor.getVolumeWeight()) + 2);
-        config.setRiskWeight(value(anchor.getRiskWeight()) - 3);
-        config.setStabilityWeight(value(anchor.getStabilityWeight()) - 2);
-        config.setFundamentalWeight(value(anchor.getFundamentalWeight()) - 3);
-        normalizeWeights(config, Arrays.asList("trend", "momentum", "volume", "risk", "stability", "fundamental"));
+        QuantDynamicFactorWeightEngine.WeightResult weights = applyDynamicWeights(
+                config, anchor, validation, QuantDynamicFactorWeightEngine.Profile.AGGRESSIVE);
         config.setBuyScore(clamp(value(anchor.getBuyScore()) - 2, 55, 90));
         config.setHoldScore(clamp(value(anchor.getHoldScore()) - 1, 40, config.getBuyScore() - 5));
         config.setSellScore(clamp(value(anchor.getSellScore()) - 1, 20, config.getHoldScore() - 5));
@@ -158,10 +161,11 @@ public class QuantFactorRecommendationService {
         config.setMaxHoldingDays(clamp(value(anchor.getMaxHoldingDays()) + 3, 10, 60));
         config.setCooldownDays(clamp(value(anchor.getCooldownDays()), 1, 8));
 
-        QuantFactorRecommendationVO vo = base("AGGRESSIVE", "进攻型", "更看重趋势、动量和量价共振，适合行情转强时扩大观察，但回撤容忍度更高。", config, evidence);
+        QuantFactorRecommendationVO vo = base("AGGRESSIVE", "进攻型",
+                "对近期有效因子证据响应更快，允许更大调权与交易空间，但仍受单因子和相关性约束。", config, evidence, weights, validation);
         vo.setSuitableMarket("指数上行、热点扩散、量能改善的阶段");
         vo.setRiskLevel("中-高");
-        vo.getReasons().add("趋势/动量/量价权重提高，更容易捕捉强势标的。");
+        vo.getReasons().add("单项权重最多变化8点，强证据因子获得更多配置，弱证据因子同步降权。");
         vo.getReasons().add("止盈空间略放大，但需要接受更明显的波动和回撤。");
         vo.getRiskTags().add("更容易集中到热门行业");
         vo.getRiskTags().add("震荡市可能增加假突破信号");
@@ -169,7 +173,10 @@ public class QuantFactorRecommendationService {
         return vo;
     }
 
-    private QuantFactorRecommendationVO base(String code, String name, String summaryText, QuantFactorConfigEntity config, EvidenceSummary evidence) {
+    private QuantFactorRecommendationVO base(String code, String name, String summaryText,
+                                              QuantFactorConfigEntity config, EvidenceSummary evidence,
+                                              QuantDynamicFactorWeightEngine.WeightResult weights,
+                                              FactorLayerValidationResultVO validation) {
         QuantFactorRecommendationVO vo = new QuantFactorRecommendationVO();
         vo.setProfileCode(code);
         vo.setProfileName(name);
@@ -179,16 +186,67 @@ public class QuantFactorRecommendationService {
         vo.setPositiveEvidenceCount(evidence.positiveCount);
         vo.setAvgLayerSpreadPct(evidence.avgSpread);
         vo.setEvidenceScore(evidence.score);
+        vo.setFactorEvidences(weights.getEvidences());
+        vo.setMethodVersion(QuantDynamicFactorWeightEngine.METHOD_VERSION);
+        vo.setCodeVersion(QuantDynamicFactorWeightEngine.CODE_VERSION);
+        vo.setObservationOnly(true);
+        if (validation != null) {
+            vo.setDataCutoffDate(validation.getEndDate());
+            vo.setTrainingStartDate(validation.getStartDate());
+            vo.setTrainingEndDate(validation.getEndDate());
+        }
         if (evidence.count == 0) {
             vo.getRiskTags().add("暂无最近因子分层验证");
-            vo.getReasons().add("当前推荐主要来自保守参数模板和当前启用配置，证据强度有限。");
+            vo.getReasons().add("当前推荐保持基础因子权重，只调整交易约束；证据强度有限。");
         } else {
             vo.getReasons().add("最近" + evidence.count + "次因子分层验证中，" + evidence.positiveCount + "次高分组跑赢低分组，平均高低差" + evidence.avgSpread + "%。");
+        }
+        if (validation == null) {
+            vo.getRiskTags().add("当前版本缺少动态权重证据");
+            vo.getReasons().add("未找到与当前启用策略版本一致的滚动RankIC证据，本次六因子保持基础权重。");
         }
         if (evidence.avgSpread.compareTo(BigDecimal.ZERO) <= 0) vo.getRiskTags().add("高低分组差偏弱");
         if (evidence.count < 3) vo.getRiskTags().add("验证批次偏少");
         vo.getNextSteps().add("保存为新版本后，不直接启用；先跑批量、组合和滚动验证。");
         return vo;
+    }
+
+    private QuantDynamicFactorWeightEngine.WeightResult applyDynamicWeights(
+            QuantFactorConfigEntity target,
+            QuantFactorConfigEntity anchor,
+            FactorLayerValidationResultVO validation,
+            QuantDynamicFactorWeightEngine.Profile profile) {
+        QuantDynamicFactorWeightEngine.WeightResult result = dynamicWeightEngine.calculate(anchor, validation, profile);
+        Map<String, Integer> weights = result.getWeights();
+        target.setTrendWeight(weights.get("TREND"));
+        target.setMomentumWeight(weights.get("MOMENTUM"));
+        target.setVolumeWeight(weights.get("VOLUME"));
+        target.setRiskWeight(weights.get("RISK"));
+        target.setStabilityWeight(weights.get("STABILITY"));
+        target.setFundamentalWeight(weights.get("FUNDAMENTAL"));
+        return result;
+    }
+
+    FactorLayerValidationResultVO latestDynamicWeightEvidence(
+            List<QuantFactorLayerValidationRunEntity> evidence, Long activeVersionId) {
+        if (evidence == null) return null;
+        for (QuantFactorLayerValidationRunEntity run : evidence) {
+            if (run == null || run.getResultJson() == null || run.getResultJson().trim().isEmpty()) continue;
+            if (activeVersionId == null && run.getStrategyVersionId() != null) continue;
+            if (activeVersionId != null && !activeVersionId.equals(run.getStrategyVersionId())) continue;
+            try {
+                FactorLayerValidationResultVO result = JSON.parseObject(
+                        run.getResultJson(), FactorLayerValidationResultVO.class);
+                if (result == null || result.getFactors() == null || result.getFactors().isEmpty()) continue;
+                boolean hasRollingEvidence = result.getFactors().stream()
+                        .filter(item -> item != null && !"TOTAL".equalsIgnoreCase(item.getFactorCode()))
+                        .anyMatch(item -> item.getRankIcWindows() != null && !item.getRankIcWindows().isEmpty());
+                if (hasRollingEvidence) return result;
+            } catch (Exception e) {
+                log.warn("parse factor layer evidence failed: runId={}", run.getRunId(), e);
+            }
+        }
+        return null;
     }
 
     private EvidenceSummary summarize(List<QuantFactorLayerValidationRunEntity> evidence) {
@@ -237,46 +295,6 @@ public class QuantFactorRecommendationService {
 
     private QuantFactorConfigEntity copy(QuantFactorConfigEntity source) {
         return SmartBeanUtil.copy(source, QuantFactorConfigEntity.class);
-    }
-
-    private void normalizeWeights(QuantFactorConfigEntity config, List<String> priority) {
-        int total = value(config.getTrendWeight()) + value(config.getMomentumWeight()) + value(config.getVolumeWeight())
-                + value(config.getRiskWeight()) + value(config.getStabilityWeight()) + value(config.getFundamentalWeight());
-        int diff = 100 - total;
-        int guard = 0;
-        while (diff != 0 && guard++ < 300) {
-            for (String key : priority) {
-                if (diff == 0) break;
-                int step = diff > 0 ? 1 : -1;
-                if (adjust(config, key, step)) diff -= step;
-            }
-        }
-    }
-
-    private boolean adjust(QuantFactorConfigEntity config, String key, int step) {
-        int value = getWeight(config, key);
-        int next = value + step;
-        if (next < 0 || next > 60) return false;
-        setWeight(config, key, next);
-        return true;
-    }
-
-    private int getWeight(QuantFactorConfigEntity config, String key) {
-        if ("trend".equals(key)) return value(config.getTrendWeight());
-        if ("momentum".equals(key)) return value(config.getMomentumWeight());
-        if ("volume".equals(key)) return value(config.getVolumeWeight());
-        if ("risk".equals(key)) return value(config.getRiskWeight());
-        if ("stability".equals(key)) return value(config.getStabilityWeight());
-        return value(config.getFundamentalWeight());
-    }
-
-    private void setWeight(QuantFactorConfigEntity config, String key, int value) {
-        if ("trend".equals(key)) config.setTrendWeight(value);
-        else if ("momentum".equals(key)) config.setMomentumWeight(value);
-        else if ("volume".equals(key)) config.setVolumeWeight(value);
-        else if ("risk".equals(key)) config.setRiskWeight(value);
-        else if ("stability".equals(key)) config.setStabilityWeight(value);
-        else config.setFundamentalWeight(value);
     }
 
     private int value(Integer value) {

@@ -2,6 +2,7 @@ package net.lab1024.sa.admin.module.business.quant.market.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDataSourceHealthRecordEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantDataSourceDiagnosticVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantDataSourceHealthTrendVO;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
@@ -65,6 +66,25 @@ public interface QuantDataSourceHealthRecordDao extends BaseMapper<QuantDataSour
             "SUBSTRING_INDEX(GROUP_CONCAT(last_error ORDER BY bucket_time DESC SEPARATOR '||'), '||', 1) AS lastError " +
             "FROM t_quant_data_source_health_record WHERE bucket_time >= #{fromTime} GROUP BY source_code ORDER BY source_code")
     List<QuantDataSourceHealthTrendVO> trendSummary(@Param("fromTime") LocalDateTime fromTime, @Param("hours") int hours);
+
+    @Select("SELECT last_error AS reasonSample, SUM(failure_count) AS failureCount, " +
+            "GROUP_CONCAT(DISTINCT source_code ORDER BY source_code SEPARATOR ',') AS sourceCodes, " +
+            "MAX(bucket_time) AS latestTime FROM t_quant_data_source_health_record " +
+            "WHERE bucket_time >= #{fromTime} AND failure_count > 0 AND last_error IS NOT NULL AND last_error <> '' " +
+            "GROUP BY last_error ORDER BY failureCount DESC, latestTime DESC LIMIT #{limit}")
+    List<QuantDataSourceDiagnosticVO.FailureReason> failureReasons(@Param("fromTime") LocalDateTime fromTime,
+                                                                   @Param("limit") int limit);
+
+    @Select("SELECT source_code AS sourceCode, MAX(source_name) AS sourceName, operation, " +
+            "SUM(request_count) AS requestCount, SUM(failure_count) AS failureCount, " +
+            "SUM(timeout_count) AS timeoutCount, " +
+            "ROUND(SUM(total_latency_millis) / NULLIF(SUM(request_count), 0), 0) AS avgLatencyMillis, " +
+            "MAX(max_latency_millis) AS maxLatencyMillis, MAX(bucket_time) AS latestTime " +
+            "FROM t_quant_data_source_health_record WHERE bucket_time >= #{fromTime} " +
+            "GROUP BY source_code, operation HAVING SUM(request_count) > 0 " +
+            "ORDER BY avgLatencyMillis DESC, maxLatencyMillis DESC LIMIT #{limit}")
+    List<QuantDataSourceDiagnosticVO.SlowOperation> slowOperations(@Param("fromTime") LocalDateTime fromTime,
+                                                                   @Param("limit") int limit);
 
     @Update("DELETE FROM t_quant_data_source_health_record WHERE bucket_time < #{beforeTime}")
     int deleteBefore(@Param("beforeTime") LocalDateTime beforeTime);

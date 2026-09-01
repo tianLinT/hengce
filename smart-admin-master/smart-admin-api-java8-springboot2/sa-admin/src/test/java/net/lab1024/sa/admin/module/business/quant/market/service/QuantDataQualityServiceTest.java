@@ -67,6 +67,7 @@ class QuantDataQualityServiceTest {
 
     @Test
     void shouldOnlyBuildLocalCalendarWhenItIsEmpty() {
+        when(tradeCalendarDao.selectLatestLocalQuoteDate()).thenReturn(LocalDate.of(2026, 7, 24));
         when(tradeCalendarDao.selectLatestTradingDate()).thenReturn(null);
 
         service.checkSecurityLocal(1L);

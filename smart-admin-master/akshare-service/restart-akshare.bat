@@ -26,6 +26,14 @@ if not exist "%WINDOWS_POWERSHELL%" (
 
 if not exist "%AKSHARE_LOG_DIR%" mkdir "%AKSHARE_LOG_DIR%"
 
+echo Checking Python dependencies...
+"%AKSHARE_PYTHON%" -c "import akshare, baostock, fastapi, pandas, uvicorn" >nul 2>&1
+if errorlevel 1 (
+  echo [ERROR] AKShare Python dependencies are incomplete.
+  echo         Run: .venv\Scripts\python.exe -m pip install -r requirements.txt
+  goto :failed
+)
+
 echo [1/4] Stopping the existing AKShare service...
 "%WINDOWS_POWERSHELL%" -NoProfile -ExecutionPolicy Bypass -Command ^
   "$python = $env:AKSHARE_PYTHON;" ^
@@ -37,7 +45,7 @@ if errorlevel 1 (
   goto :failed
 )
 
-timeout /t 1 /nobreak >nul
+"%WINDOWS_POWERSHELL%" -NoProfile -Command "Start-Sleep -Seconds 1"
 
 echo [2/4] Checking port 18081...
 "%WINDOWS_POWERSHELL%" -NoProfile -ExecutionPolicy Bypass -Command ^

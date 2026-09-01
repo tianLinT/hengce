@@ -49,9 +49,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -68,6 +70,7 @@ public class QuantMarketService {
     private static final String QUOTE_CACHE_PREFIX = "quant:quote:";
     private static final String KLINE_CACHE_PREFIX = "quant:kline:";
     private static final int KLINE_CACHE_SECONDS = 60;
+    private static final int REDEMPTION_STATUS_STALE_HOURS = 72;
 
     @Resource
     private QuantSecurityDao securityDao;
@@ -94,6 +97,8 @@ public class QuantMarketService {
         Page<QuantSecurityEntity> page = new Page<>(form.getPageNum(), form.getPageSize());
         LambdaQueryWrapper<QuantSecurityEntity> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(QuantSecurityEntity::getDeletedFlag, false)
+                .ne(QuantSecurityEntity::getSecurityType, "CONVERTIBLE_BOND")
+                .eq(!Boolean.TRUE.equals(form.getIncludeInactive()), QuantSecurityEntity::getListedFlag, true)
                 .and(StringUtils.isNotBlank(form.getSearchWord()), w -> w
                         .like(QuantSecurityEntity::getSymbol, form.getSearchWord())
                         .or().like(QuantSecurityEntity::getCode, form.getSearchWord())
@@ -102,7 +107,7 @@ public class QuantMarketService {
                 .eq(StringUtils.isNotBlank(form.getMarket()), QuantSecurityEntity::getMarket, form.getMarket())
                 .eq(StringUtils.isNotBlank(form.getIndustryName()), QuantSecurityEntity::getIndustryName, form.getIndustryName())
                 .eq(StringUtils.isNotBlank(form.getStyleTag()), QuantSecurityEntity::getStyleTag, form.getStyleTag())
-                .last("ORDER BY CASE " +
+                .last("ORDER BY CASE WHEN listed_flag = 1 THEN 0 ELSE 1 END, CASE " +
                         "WHEN security_type = 'STOCK' AND (style_tag = 'MAIN_BOARD' OR code REGEXP '^(000|001|002|003|600|601|603|605)[0-9]{3}$') THEN 0 " +
                         "WHEN security_type = 'STOCK' THEN 1 " +
                         "WHEN security_type = 'ETF' THEN 2 " +
@@ -212,12 +217,23 @@ public class QuantMarketService {
     public ResponseDTO<SecurityCoverageVO> coverage() {
         List<QuantSecurityEntity> securities = securityDao.selectList(new LambdaQueryWrapper<QuantSecurityEntity>()
                 .eq(QuantSecurityEntity::getDeletedFlag, false)
-                .eq(QuantSecurityEntity::getListedFlag, true));
+                .eq(QuantSecurityEntity::getListedFlag, true)
+                .ne(QuantSecurityEntity::getSecurityType, "CONVERTIBLE_BOND"));
         SecurityCoverageVO result = new SecurityCoverageVO();
         Map<String, SecurityCoverageVO.TypeCoverage> typeMap = new HashMap<>();
+        Set<String> validIndustries = new HashSet<>();
         for (QuantSecurityEntity security : securities) {
             accumulateCoverage(result, security);
             String type = normalizeSecurityType(security.getSecurityType());
+            if ("STOCK".equals(type)) {
+                result.setStockCount(result.getStockCount() + 1);
+                if (hasMeaningfulIndustry(security.getIndustryName())) {
+                    result.setIndustryCoveredCount(result.getIndustryCoveredCount() + 1);
+                    validIndustries.add(security.getIndustryName().trim());
+                } else {
+                    result.setIndustryMissingCount(result.getIndustryMissingCount() + 1);
+                }
+            }
             SecurityCoverageVO.TypeCoverage typeCoverage = typeMap.computeIfAbsent(type, key -> {
                 SecurityCoverageVO.TypeCoverage item = new SecurityCoverageVO.TypeCoverage();
                 item.setSecurityType(key);
@@ -228,6 +244,8 @@ public class QuantMarketService {
             accumulateCoverage(typeCoverage, security);
         }
         result.setCoveragePct(calculateCoveragePct(result.getAvailableCount(), result.getPartialCount(), result.getTotalCount()));
+        result.setIndustryCount(validIndustries.size());
+        result.setIndustryCoveragePct(calculateCoveragePct(result.getIndustryCoveredCount(), 0, result.getStockCount()));
         List<SecurityCoverageVO.TypeCoverage> typeCoverages = new ArrayList<>(typeMap.values());
         typeCoverages.sort((a, b) -> StringUtils.defaultString(a.getSecurityType()).compareTo(StringUtils.defaultString(b.getSecurityType())));
         for (SecurityCoverageVO.TypeCoverage typeCoverage : typeCoverages) {
@@ -613,9 +631,12 @@ public class QuantMarketService {
             entity.setUnderlyingName(dto.getUnderlyingName());
             entity.setConversionPrice(dto.getConversionPrice());
             entity.setMaturityDate(dto.getMaturityDate());
-            entity.setRedemptionStatus(dto.getRedemptionStatus());
+            if (Boolean.TRUE.equals(dto.getRedemptionStatusUpdated())) {
+                entity.setRedemptionStatus(dto.getRedemptionStatus());
+                entity.setRedemptionStatusUpdateTime(dto.getRedemptionStatusUpdateTime() == null ? LocalDateTime.now() : dto.getRedemptionStatusUpdateTime());
+            }
             entity.setMasterDataStatus(StringUtils.defaultIfBlank(dto.getMasterDataStatus(), "PENDING"));
-            entity.setMasterDataMessage(StringUtils.defaultIfBlank(dto.getMasterDataMessage(), "可转债主数据已同步；日K/分时行情待接入"));
+            entity.setMasterDataMessage(StringUtils.defaultIfBlank(dto.getMasterDataMessage(), "可转债主数据和日K已接入；分时与强赎状态按数据源覆盖展示"));
             entity.setMasterDataUpdateTime(dto.getMasterDataUpdateTime() == null ? LocalDateTime.now() : dto.getMasterDataUpdateTime());
             entity.setStyleTag("CONVERTIBLE_BOND");
             return;
@@ -626,6 +647,7 @@ public class QuantMarketService {
             entity.setConversionPrice(null);
             entity.setMaturityDate(null);
             entity.setRedemptionStatus(null);
+            entity.setRedemptionStatusUpdateTime(null);
             entity.setMasterDataStatus(StringUtils.defaultIfBlank(dto.getMasterDataStatus(), "AVAILABLE"));
             entity.setMasterDataMessage(StringUtils.defaultIfBlank(dto.getMasterDataMessage(), "指数主数据已同步；实时/分时/历史走势使用指数行情链路"));
             entity.setMasterDataUpdateTime(dto.getMasterDataUpdateTime() == null ? LocalDateTime.now() : dto.getMasterDataUpdateTime());
@@ -638,7 +660,49 @@ public class QuantMarketService {
     }
 
     private void applyMasterDataStatusLabel(SecurityVO security) {
+        if ("STOCK".equals(normalizeSecurityType(security.getSecurityType()))) {
+            boolean listingCovered = security.getListingDate() != null;
+            boolean industryCovered = hasMeaningfulIndustry(security.getIndustryName());
+            security.setMasterDataStatus(listingCovered && industryCovered ? "AVAILABLE" : "PARTIAL");
+            security.setMasterDataMessage(listingCovered && industryCovered
+                    ? "证券基础资料和有效行业已覆盖"
+                    : !listingCovered ? "证券清单已同步，上市日期仍待官方资料补齐"
+                    : "证券清单已同步，当前行业仍待有效行业数据源补齐");
+        }
         security.setMasterDataStatusLabel(masterDataStatusLabel(security.getMasterDataStatus()));
+        if (!"CONVERTIBLE_BOND".equals(normalizeSecurityType(security.getSecurityType()))) {
+            return;
+        }
+        applyRedemptionStatus(security, LocalDateTime.now());
+    }
+
+    static void applyRedemptionStatus(SecurityVO security, LocalDateTime now) {
+        LocalDateTime statusTime = security.getRedemptionStatusUpdateTime();
+        if (statusTime == null) {
+            security.setRedemptionDataStatus("NO_COVERAGE");
+            security.setRedemptionStatusLabel("未覆盖");
+            return;
+        }
+        if (statusTime.isBefore(now.minusHours(REDEMPTION_STATUS_STALE_HOURS))) {
+            security.setRedemptionDataStatus("STALE");
+            security.setRedemptionStatusLabel("数据过期");
+            return;
+        }
+        String rawStatus = StringUtils.defaultString(security.getRedemptionStatus());
+        if (rawStatus.contains("强赎") && !rawStatus.contains("不强赎")) {
+            security.setRedemptionDataStatus("TRIGGERED");
+            security.setRedemptionStatusLabel("触发强赎");
+            return;
+        }
+        LocalDate maturityDate = security.getMaturityDate();
+        LocalDate today = now.toLocalDate();
+        if (maturityDate != null && !maturityDate.isAfter(today.plusDays(90))) {
+            security.setRedemptionDataStatus("EXPIRING");
+            security.setRedemptionStatusLabel(maturityDate.isBefore(today) ? "已到期" : "即将到期");
+            return;
+        }
+        security.setRedemptionDataStatus("NORMAL");
+        security.setRedemptionStatusLabel("正常");
     }
 
     private String masterDataStatusLabel(String status) {
@@ -654,7 +718,7 @@ public class QuantMarketService {
 
     private void accumulateCoverage(SecurityCoverageVO result, QuantSecurityEntity security) {
         result.setTotalCount(result.getTotalCount() + 1);
-        String status = StringUtils.defaultIfBlank(security.getMasterDataStatus(), "PENDING").toUpperCase(Locale.ROOT);
+        String status = effectiveMasterDataStatus(security);
         if ("AVAILABLE".equals(status)) result.setAvailableCount(result.getAvailableCount() + 1);
         else if ("PARTIAL".equals(status)) result.setPartialCount(result.getPartialCount() + 1);
         else if ("NO_COVERAGE".equals(status)) result.setNoCoverageCount(result.getNoCoverageCount() + 1);
@@ -667,7 +731,7 @@ public class QuantMarketService {
 
     private void accumulateCoverage(SecurityCoverageVO.TypeCoverage result, QuantSecurityEntity security) {
         result.setTotalCount(result.getTotalCount() + 1);
-        String status = StringUtils.defaultIfBlank(security.getMasterDataStatus(), "PENDING").toUpperCase(Locale.ROOT);
+        String status = effectiveMasterDataStatus(security);
         if ("AVAILABLE".equals(status)) result.setAvailableCount(result.getAvailableCount() + 1);
         else if ("PARTIAL".equals(status)) result.setPartialCount(result.getPartialCount() + 1);
         else if ("NO_COVERAGE".equals(status)) result.setNoCoverageCount(result.getNoCoverageCount() + 1);
@@ -682,8 +746,23 @@ public class QuantMarketService {
         if (total == null || total <= 0) {
             return BigDecimal.ZERO;
         }
-        int covered = Math.max(0, available == null ? 0 : available) + Math.max(0, partial == null ? 0 : partial);
+        int covered = Math.max(0, available == null ? 0 : available);
         return BigDecimal.valueOf(covered).multiply(BigDecimal.valueOf(100)).divide(BigDecimal.valueOf(total), 2, RoundingMode.HALF_UP);
+    }
+
+    private String effectiveMasterDataStatus(QuantSecurityEntity security) {
+        String status = StringUtils.defaultIfBlank(security.getMasterDataStatus(), "PENDING").toUpperCase(Locale.ROOT);
+        if ("STOCK".equals(normalizeSecurityType(security.getSecurityType()))) {
+            return security.getListingDate() != null && hasMeaningfulIndustry(security.getIndustryName())
+                    ? "AVAILABLE" : "PARTIAL";
+        }
+        return status;
+    }
+
+    static boolean hasMeaningfulIndustry(String industryName) {
+        String normalized = StringUtils.trimToEmpty(industryName).replaceAll("\\s+", "");
+        return StringUtils.isNotBlank(normalized)
+                && !Arrays.asList("其他", "其它", "未知", "待补充", "行业待补充", "未分类", "暂无").contains(normalized);
     }
 
     private String securityTypeLabel(String type) {
@@ -699,7 +778,7 @@ public class QuantMarketService {
 
     private String typeCoverageNote(String type) {
         if ("CONVERTIBLE_BOND".equals(type)) {
-            return "已接入债券简称、正股、转股价、到期日等主数据；日K/分时行情待单独接入";
+            return "已接入债券简称、正股、转股价、到期日和不复权日K；分时与强赎状态按数据源覆盖展示";
         }
         if ("INDEX".equals(type)) {
             return "指数主数据已纳入标的中心；实时、分时和历史走势仍走指数专用行情链路";

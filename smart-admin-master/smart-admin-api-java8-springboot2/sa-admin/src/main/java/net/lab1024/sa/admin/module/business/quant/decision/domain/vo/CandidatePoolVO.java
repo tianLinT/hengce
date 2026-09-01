@@ -44,6 +44,18 @@ public class CandidatePoolVO {
     private Integer selectedIndustryCount;
     /** 达标候选的行业分布摘要。 */
     private List<QuantCandidateIndustryStatsVO> industryStats = new ArrayList<>();
+    private String rankingMethodVersion;
+    private Boolean rankingHistoryAvailable;
+    private Long strategyVersionId;
+    private List<QuantCandidateHorizonEvidenceVO> horizonEvidences = new ArrayList<>();
+    private List<QuantCandidateGroupStabilityVO> groupStabilities = new ArrayList<>();
+    /** 是否加载到可用的旁路挑战者模型。 */
+    private Boolean challengerModelAvailable;
+    private Boolean challengerModelStorageAvailable;
+    private String challengerModelVersion;
+    private String challengerModelStatus;
+    private Integer challengerPredictedCount;
+    private String challengerModelNote;
     /** 候选池本次扫描是否允许被解释为新增买入候选。 */
     private Boolean buyAllowed;
     /** 统一门禁关闭或账户风控阻断原因。 */

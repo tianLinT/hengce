@@ -26,6 +26,9 @@ public class AkshareMarketDataConfig {
     /** 读取行情响应超时毫秒数。 */
     private int readTimeoutMillis = 12000;
 
+    /** 批量行业板块降级可能需要多次公开源请求，使用独立长超时。 */
+    private int industryReadTimeoutMillis = 180000;
+
     /** Java端单标的快照缓存秒数。 */
     private int cacheSeconds = 5;
 

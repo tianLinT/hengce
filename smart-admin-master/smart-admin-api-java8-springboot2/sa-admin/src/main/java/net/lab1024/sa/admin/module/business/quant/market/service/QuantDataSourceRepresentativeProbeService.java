@@ -1,8 +1,13 @@
 package net.lab1024.sa.admin.module.business.quant.market.service;
 
+import com.alibaba.fastjson.JSONObject;
+
 import net.lab1024.sa.admin.module.business.quant.analysis.client.AkshareIndexClient;
 import net.lab1024.sa.admin.module.business.quant.analysis.domain.vo.IndexQuoteVO;
+import net.lab1024.sa.admin.module.business.quant.analysis.domain.vo.IndexTrendVO;
 import net.lab1024.sa.admin.module.business.quant.market.client.AkshareMarketDataClient;
+import net.lab1024.sa.admin.module.business.quant.market.client.AkshareSecurityDataClient;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDataResultDTO;
 import net.lab1024.sa.admin.module.business.quant.market.config.AkshareMarketDataConfig;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -16,7 +21,7 @@ import java.util.List;
 /**
  * 代表性数据源探针。
  *
- * <p>用少量固定标的验证关键链路，不做全市场扫描：股票、ETF、指数，以及当前尚未接入的可转债覆盖状态。</p>
+ * <p>用少量固定标的验证关键链路，不做全市场扫描：股票、ETF、指数和可转债日K。</p>
  */
 @Service
 public class QuantDataSourceRepresentativeProbeService {
@@ -29,6 +34,8 @@ public class QuantDataSourceRepresentativeProbeService {
 
     @Resource
     private AkshareMarketDataClient marketDataClient;
+    @Resource
+    private AkshareSecurityDataClient securityDataClient;
     @Resource
     private AkshareIndexClient indexClient;
     @Resource
@@ -66,8 +73,7 @@ public class QuantDataSourceRepresentativeProbeService {
         probeRealtime(STOCK_PROBE, "股票分时探针", "000001.SZ", "STOCK");
         probeRealtime(ETF_PROBE, "ETF分时探针", "510300.SH", "ETF");
         probeIndex();
-        healthService.recordDisabled(CBOND_PROBE, "可转债覆盖探针", baseUrl(),
-                "当前 AKShare 主链路尚未接入可转债实时/日K探针，后续主数据补齐阶段处理");
+        probeConvertibleBond();
     }
 
     private void probeRealtime(String sourceCode, String sourceName, String symbol, String type) {
@@ -86,15 +92,56 @@ public class QuantDataSourceRepresentativeProbeService {
         long start = System.currentTimeMillis();
         try {
             List<IndexQuoteVO> quotes = indexClient.getMajorIndexQuotes();
-            if (quotes == null || quotes.isEmpty()) {
+            IndexTrendVO intraday = indexClient.getIndexTrend("000300.SH", "intraday", 240);
+            QuantKlineDataResultDTO daily = securityDataClient.getDailyKlines(
+                    "000300.SH", "INDEX", 5, "none");
+            JSONObject snapshot = marketDataClient.getSnapshot(
+                    "000300.SH", "INDEX", "5", false);
+            boolean quotesMissing = quotes == null || quotes.isEmpty();
+            boolean intradayMissing = intraday == null || intraday.getPoints() == null
+                    || intraday.getPoints().isEmpty();
+            boolean dailyMissing = daily == null || daily.getItems() == null
+                    || daily.getItems().isEmpty();
+            boolean snapshotMissing = snapshot == null
+                    || snapshot.getJSONArray("minuteBars") == null
+                    || snapshot.getJSONArray("minuteBars").isEmpty();
+            if (quotesMissing || intradayMissing || dailyMissing || snapshotMissing) {
                 healthService.recordFailure(INDEX_PROBE, "指数行情探针", baseUrl(), "PROBE_INDEX",
-                        System.currentTimeMillis() - start, "指数行情返回空数据");
+                        System.currentTimeMillis() - start,
+                        "指数实时/分时/日K组合探针存在空数据");
                 return;
             }
             healthService.recordSuccess(INDEX_PROBE, "指数行情探针", baseUrl(), "PROBE_INDEX",
-                    System.currentTimeMillis() - start, "指数行情探针正常：" + quotes.size() + "个指数");
+                    System.currentTimeMillis() - start,
+                    "指数实时/分时/日K组合探针正常：沪深300");
         } catch (RuntimeException exception) {
             healthService.recordFailure(INDEX_PROBE, "指数行情探针", baseUrl(), "PROBE_INDEX",
+                    System.currentTimeMillis() - start, exception.getMessage());
+        }
+    }
+
+    private void probeConvertibleBond() {
+        long start = System.currentTimeMillis();
+        try {
+            QuantKlineDataResultDTO daily = securityDataClient.getDailyKlines(
+                    "127114.SZ", "CONVERTIBLE_BOND", 1, "none");
+            if (daily == null || daily.getItems() == null || daily.getItems().isEmpty()) {
+                healthService.recordFailure(CBOND_PROBE, "可转债行情探针", baseUrl(), "PROBE_CBOND",
+                        System.currentTimeMillis() - start, "可转债日K返回空数据");
+                return;
+            }
+            JSONObject snapshot = marketDataClient.getSnapshot(
+                    "127114.SZ", "CONVERTIBLE_BOND", "1", false);
+            if (snapshot == null || snapshot.getJSONArray("minuteBars") == null
+                    || snapshot.getJSONArray("minuteBars").isEmpty()) {
+                healthService.recordFailure(CBOND_PROBE, "可转债行情探针", baseUrl(), "PROBE_CBOND",
+                        System.currentTimeMillis() - start, "可转债分钟K返回空数据");
+                return;
+            }
+            healthService.recordSuccess(CBOND_PROBE, "可转债行情探针", baseUrl(), "PROBE_CBOND",
+                    System.currentTimeMillis() - start, "可转债日K/分钟K探针正常：127114.SZ");
+        } catch (RuntimeException exception) {
+            healthService.recordFailure(CBOND_PROBE, "可转债行情探针", baseUrl(), "PROBE_CBOND",
                     System.currentTimeMillis() - start, exception.getMessage());
         }
     }

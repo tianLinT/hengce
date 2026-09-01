@@ -7,6 +7,8 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDa
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.KlineQueryForm;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityCoverageVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityVO;
 import net.lab1024.sa.base.module.support.redis.RedisService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -17,6 +19,8 @@ import org.springframework.dao.RecoverableDataAccessException;
 
 import java.sql.SQLNonTransientConnectionException;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -130,6 +134,65 @@ class QuantMarketServiceTest {
         assertTrue(message.contains("数据源返回1500根浦发银行日K"));
         assertTrue(message.contains("2018-01-02至2024-03-29"));
         assertTrue(message.contains("最新日K明显滞后"));
+    }
+
+    @Test
+    void placeholderIndustryMustNotCountAsMeaningfulCoverage() {
+        assertTrue(QuantMarketService.hasMeaningfulIndustry("银行"));
+        assertTrue(!QuantMarketService.hasMeaningfulIndustry("其他"));
+        assertTrue(!QuantMarketService.hasMeaningfulIndustry("其它"));
+        assertTrue(!QuantMarketService.hasMeaningfulIndustry("行业待补充"));
+        assertTrue(!QuantMarketService.hasMeaningfulIndustry(null));
+    }
+
+    @Test
+    void coverageShouldUseActualListingAndIndustryFieldsInsteadOfStaleStoredStatus() {
+        QuantSecurityEntity complete = security();
+        complete.setListingDate(LocalDate.of(1999, 11, 10));
+        complete.setIndustryName("银行");
+        complete.setMasterDataStatus("PARTIAL");
+
+        QuantSecurityEntity incomplete = security();
+        incomplete.setSecurityId(2L);
+        incomplete.setSymbol("600001.SH");
+        incomplete.setListingDate(LocalDate.of(1998, 5, 15));
+        incomplete.setIndustryName("其他");
+        incomplete.setMasterDataStatus("AVAILABLE");
+
+        when(securityDao.selectList(any())).thenReturn(Arrays.asList(complete, incomplete));
+
+        SecurityCoverageVO coverage = marketService.coverage().getData();
+        assertEquals(2, coverage.getTotalCount());
+        assertEquals(1, coverage.getAvailableCount());
+        assertEquals(1, coverage.getPartialCount());
+        assertEquals(1, coverage.getIndustryCoveredCount());
+    }
+
+    @Test
+    void convertibleBondRedemptionStatusShouldRespectCoverageFreshnessAndRiskPriority() {
+        LocalDateTime now = LocalDateTime.of(2026, 8, 28, 15, 0);
+        SecurityVO security = new SecurityVO();
+
+        QuantMarketService.applyRedemptionStatus(security, now);
+        assertEquals("NO_COVERAGE", security.getRedemptionDataStatus());
+
+        security.setRedemptionStatus("已公告强赎");
+        security.setRedemptionStatusUpdateTime(now.minusHours(73));
+        QuantMarketService.applyRedemptionStatus(security, now);
+        assertEquals("STALE", security.getRedemptionDataStatus());
+
+        security.setRedemptionStatusUpdateTime(now.minusHours(1));
+        QuantMarketService.applyRedemptionStatus(security, now);
+        assertEquals("TRIGGERED", security.getRedemptionDataStatus());
+
+        security.setRedemptionStatus("公告不强赎");
+        security.setMaturityDate(LocalDate.of(2026, 10, 1));
+        QuantMarketService.applyRedemptionStatus(security, now);
+        assertEquals("EXPIRING", security.getRedemptionDataStatus());
+
+        security.setMaturityDate(LocalDate.of(2027, 10, 1));
+        QuantMarketService.applyRedemptionStatus(security, now);
+        assertEquals("NORMAL", security.getRedemptionDataStatus());
     }
 
     private QuantSecurityEntity security() {

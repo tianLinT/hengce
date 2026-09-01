@@ -20,6 +20,7 @@ class MarketConfig:
     index_history_cache_seconds: int = 3600
     security_sync_cache_seconds: int = 300
     security_universe_cache_seconds: int = 21600
+    security_industry_cache_seconds: int = 86400
     security_sync_delay_millis: int = 120
     lookback_days: int = 10
     timezone: str = "Asia/Shanghai"
@@ -78,6 +79,9 @@ def load_config() -> AppConfig:
             ),
             security_universe_cache_seconds=max(
                 300, int(market.get("security-universe-cache-seconds", 21600))
+            ),
+            security_industry_cache_seconds=max(
+                3600, int(market.get("security-industry-cache-seconds", 86400))
             ),
             security_sync_delay_millis=max(
                 50, int(market.get("security-sync-delay-millis", 120))
