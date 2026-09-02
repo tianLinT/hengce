@@ -1,0 +1,817 @@
+{
+  "schema_version": "hengce.quant.ml-comparison.v1",
+  "report_version": "ridge_lightgbm_20260901_144306",
+  "created_at": "2026-09-01T14:43:06+08:00",
+  "comparison_scope": "IDENTICAL_FEATURES_LABELS_AND_WALK_FORWARD_WINDOWS",
+  "training": {
+    "start_date": "2022-01-04",
+    "end_date": "2026-08-03",
+    "sample_count": 5645062,
+    "industry_count": 122,
+    "industry_membership_scope": "EFFECTIVE_HISTORY_WITH_CURRENT_MASTER_FALLBACK",
+    "historical_industry_coverage_rate": 0.999817539647926,
+    "industry_classifications": [
+      "CURRENT_MASTER",
+      "中国上市公司协会上市公司行业分类标准",
+      "证监会行业分类标准（2001）",
+      "证监会行业分类标准（2012）"
+    ]
+  },
+  "parameters": {
+    "ridge": {
+      "alpha": 10.0
+    },
+    "lightgbm": {
+      "objective": "regression_l2",
+      "n_estimators": 120,
+      "learning_rate": 0.04,
+      "num_leaves": 31,
+      "min_child_samples": 200,
+      "subsample": 0.8,
+      "colsample_bytree": 0.9,
+      "reg_alpha": 0.2,
+      "reg_lambda": 1.0,
+      "random_state": 42
+    },
+    "protocol": "504d_train_20d_embargo_63d_oos_21d_step"
+  },
+  "ridge": {
+    "complete_window_count": 25,
+    "passed_window_count": 17,
+    "recent_window_count": 3,
+    "recent_passed_window_count": 0,
+    "rank_ic": 0.09190911937350048,
+    "top_decile_return": 0.011972676474944708,
+    "directional_accuracy": 0.5423080549739188
+  },
+  "lightgbm": {
+    "complete_window_count": 25,
+    "passed_window_count": 23,
+    "recent_window_count": 3,
+    "recent_passed_window_count": 2,
+    "rank_ic": 0.1111021682074754,
+    "top_decile_return": 0.017130356404853945,
+    "directional_accuracy": 0.547183257858797
+  },
+  "delta": {
+    "rank_ic": 0.01919304883397492,
+    "top_decile_return": 0.0051576799299092365,
+    "directional_accuracy": 0.004875202884878194
+  },
+  "oos_prediction_correlation": 0.5515545297668255,
+  "oos_label_count": 8405398,
+  "lightgbm_feature_importance": [
+    {
+      "feature": "close_ma20_gap",
+      "split_importance": 277.36
+    },
+    {
+      "feature": "close_ma60_gap",
+      "split_importance": 230.84
+    },
+    {
+      "feature": "ma20_ma60_gap",
+      "split_importance": 520.52
+    },
+    {
+      "feature": "return_20d",
+      "split_importance": 287.36
+    },
+    {
+      "feature": "rsi_14",
+      "split_importance": 165.04
+    },
+    {
+      "feature": "volume_ratio_5_20",
+      "split_importance": 301.84
+    },
+    {
+      "feature": "atr_14_pct",
+      "split_importance": 478.56
+    },
+    {
+      "feature": "drawdown_20d",
+      "split_importance": 270.84
+    },
+    {
+      "feature": "up_day_ratio_20",
+      "split_importance": 105.76
+    },
+    {
+      "feature": "volatility_20d",
+      "split_importance": 381.2
+    },
+    {
+      "feature": "log_amount_20d",
+      "split_importance": 580.68
+    }
+  ],
+  "windows": [
+    {
+      "training_start": "2022-01-04",
+      "training_end": "2024-01-29",
+      "validation_start": "2024-03-06",
+      "validation_end": "2024-06-07",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.07163043743568649,
+        "top_decile_return": 0.004682646324527181,
+        "directional_accuracy": 0.5137807387918779,
+        "effective_days": 63,
+        "sample_count": 329917,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.08318622092609369,
+        "top_decile_return": 0.00752277191358029,
+        "directional_accuracy": 0.515735775967895,
+        "effective_days": 63,
+        "sample_count": 329917,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.011555783490407201,
+        "top_decile_return": 0.002840125589053109,
+        "directional_accuracy": 0.0019550371760170826
+      }
+    },
+    {
+      "training_start": "2022-02-09",
+      "training_end": "2024-03-06",
+      "validation_start": "2024-04-08",
+      "validation_end": "2024-07-09",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.06406322443922119,
+        "top_decile_return": 0.01179661261751618,
+        "directional_accuracy": 0.5033474245695521,
+        "effective_days": 63,
+        "sample_count": 330702,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.05506852889323337,
+        "top_decile_return": 0.009215442254567295,
+        "directional_accuracy": 0.5049924100852127,
+        "effective_days": 63,
+        "sample_count": 330702,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": -0.008994695545987821,
+        "top_decile_return": -0.002581170362948885,
+        "directional_accuracy": 0.001644985515660613
+      }
+    },
+    {
+      "training_start": "2022-03-10",
+      "training_end": "2024-04-08",
+      "validation_start": "2024-05-10",
+      "validation_end": "2024-08-07",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.11313513375543385,
+        "top_decile_return": 0.01385802859076227,
+        "directional_accuracy": 0.5191458537689579,
+        "effective_days": 63,
+        "sample_count": 331325,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.12175023396674022,
+        "top_decile_return": 0.012651023955910647,
+        "directional_accuracy": 0.5259126235569305,
+        "effective_days": 63,
+        "sample_count": 331325,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.008615100211306362,
+        "top_decile_return": -0.0012070046348516238,
+        "directional_accuracy": 0.006766769787972526
+      }
+    },
+    {
+      "training_start": "2022-04-12",
+      "training_end": "2024-05-10",
+      "validation_start": "2024-06-11",
+      "validation_end": "2024-09-05",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.1333690931469777,
+        "top_decile_return": 0.015305018447233296,
+        "directional_accuracy": 0.5247536392657862,
+        "effective_days": 63,
+        "sample_count": 331729,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.11120852557347888,
+        "top_decile_return": 0.009597397945419896,
+        "directional_accuracy": 0.5263844885433592,
+        "effective_days": 63,
+        "sample_count": 331729,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": -0.022160567573498824,
+        "top_decile_return": -0.0057076205018134,
+        "directional_accuracy": 0.0016308492775729544
+      }
+    },
+    {
+      "training_start": "2022-05-16",
+      "training_end": "2024-06-11",
+      "validation_start": "2024-07-10",
+      "validation_end": "2024-10-15",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.109346896958506,
+        "top_decile_return": 0.03894091654445251,
+        "directional_accuracy": 0.5174779887285422,
+        "effective_days": 63,
+        "sample_count": 331989,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.09148467329754724,
+        "top_decile_return": 0.03475597630363396,
+        "directional_accuracy": 0.5212010036477113,
+        "effective_days": 63,
+        "sample_count": 331989,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": -0.017862223660958756,
+        "top_decile_return": -0.004184940240818551,
+        "directional_accuracy": 0.003723014919169043
+      }
+    },
+    {
+      "training_start": "2022-06-15",
+      "training_end": "2024-07-10",
+      "validation_start": "2024-08-08",
+      "validation_end": "2024-11-13",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.11365096522981664,
+        "top_decile_return": 0.04401941118549825,
+        "directional_accuracy": 0.530209324452902,
+        "effective_days": 63,
+        "sample_count": 332116,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.12155507762206787,
+        "top_decile_return": 0.06649960836021103,
+        "directional_accuracy": 0.5324013296559034,
+        "effective_days": 63,
+        "sample_count": 332116,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.007904112392251222,
+        "top_decile_return": 0.02248019717471278,
+        "directional_accuracy": 0.002192005203001335
+      }
+    },
+    {
+      "training_start": "2022-07-14",
+      "training_end": "2024-08-08",
+      "validation_start": "2024-09-06",
+      "validation_end": "2024-12-12",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.15593319406761802,
+        "top_decile_return": 0.046334810348355404,
+        "directional_accuracy": 0.5543007937797517,
+        "effective_days": 63,
+        "sample_count": 332334,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.16363325854271638,
+        "top_decile_return": 0.06648138602939886,
+        "directional_accuracy": 0.5549537513465369,
+        "effective_days": 63,
+        "sample_count": 332334,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.007700064475098356,
+        "top_decile_return": 0.020146575681043458,
+        "directional_accuracy": 0.0006529575667851839
+      }
+    },
+    {
+      "training_start": "2022-08-12",
+      "training_end": "2024-09-06",
+      "validation_start": "2024-10-16",
+      "validation_end": "2025-01-13",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.1907752837367928,
+        "top_decile_return": 0.021403274009727937,
+        "directional_accuracy": 0.5710146582790573,
+        "effective_days": 63,
+        "sample_count": 332713,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.20232777010262595,
+        "top_decile_return": 0.030652261581880197,
+        "directional_accuracy": 0.5705788472347038,
+        "effective_days": 63,
+        "sample_count": 332713,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.011552486365833142,
+        "top_decile_return": 0.00924898757215226,
+        "directional_accuracy": -0.000435811044353529
+      }
+    },
+    {
+      "training_start": "2022-09-13",
+      "training_end": "2024-10-16",
+      "validation_start": "2024-11-14",
+      "validation_end": "2025-02-19",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.11714514716751159,
+        "top_decile_return": 0.01607289537430322,
+        "directional_accuracy": 0.5485609568826931,
+        "effective_days": 63,
+        "sample_count": 333416,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.14879773149478864,
+        "top_decile_return": 0.013383476475856254,
+        "directional_accuracy": 0.5606689540993833,
+        "effective_days": 63,
+        "sample_count": 333416,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.03165258432727705,
+        "top_decile_return": -0.002689418898446967,
+        "directional_accuracy": 0.012107997216690203
+      }
+    },
+    {
+      "training_start": "2022-10-19",
+      "training_end": "2024-11-14",
+      "validation_start": "2024-12-13",
+      "validation_end": "2025-03-20",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.14893210909641902,
+        "top_decile_return": 0.024182769677901048,
+        "directional_accuracy": 0.5550753612431313,
+        "effective_days": 63,
+        "sample_count": 334124,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.1734730788626665,
+        "top_decile_return": 0.02338852795486283,
+        "directional_accuracy": 0.5683129616549545,
+        "effective_days": 63,
+        "sample_count": 334124,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.024540969766247478,
+        "top_decile_return": -0.0007942417230382172,
+        "directional_accuracy": 0.013237600411823203
+      }
+    },
+    {
+      "training_start": "2022-11-17",
+      "training_end": "2024-12-13",
+      "validation_start": "2025-01-14",
+      "validation_end": "2025-04-21",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.1927308019480463,
+        "top_decile_return": 0.029819655337904472,
+        "directional_accuracy": 0.5668018370430534,
+        "effective_days": 63,
+        "sample_count": 334886,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.20135015327727065,
+        "top_decile_return": 0.030727844935034034,
+        "directional_accuracy": 0.580923060384728,
+        "effective_days": 63,
+        "sample_count": 334886,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.008619351329224367,
+        "top_decile_return": 0.0009081895971295613,
+        "directional_accuracy": 0.014121223341674538
+      }
+    },
+    {
+      "training_start": "2022-12-16",
+      "training_end": "2025-01-14",
+      "validation_start": "2025-02-20",
+      "validation_end": "2025-05-23",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.23320291710012916,
+        "top_decile_return": 0.03187211397335858,
+        "directional_accuracy": 0.5830382056235244,
+        "effective_days": 63,
+        "sample_count": 335448,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.23428840569975048,
+        "top_decile_return": 0.02896391657586019,
+        "directional_accuracy": 0.5833005413655767,
+        "effective_days": 63,
+        "sample_count": 335448,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.0010854885996213204,
+        "top_decile_return": -0.002908197397498393,
+        "directional_accuracy": 0.00026233574205236643
+      }
+    },
+    {
+      "training_start": "2023-01-17",
+      "training_end": "2025-02-20",
+      "validation_start": "2025-03-21",
+      "validation_end": "2025-06-24",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.2142519136962938,
+        "top_decile_return": 0.03076889299279364,
+        "directional_accuracy": 0.5869358160799114,
+        "effective_days": 63,
+        "sample_count": 335972,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.19766591340138945,
+        "top_decile_return": 0.025154970111000204,
+        "directional_accuracy": 0.5813163001678712,
+        "effective_days": 63,
+        "sample_count": 335972,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": -0.01658600029490434,
+        "top_decile_return": -0.005613922881793437,
+        "directional_accuracy": -0.0056195159120402405
+      }
+    },
+    {
+      "training_start": "2023-02-22",
+      "training_end": "2025-03-21",
+      "validation_start": "2025-04-22",
+      "validation_end": "2025-07-23",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.14655033028584646,
+        "top_decile_return": 0.01758259806800639,
+        "directional_accuracy": 0.5753223175366293,
+        "effective_days": 63,
+        "sample_count": 336547,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.14848220541638077,
+        "top_decile_return": 0.01670167454049954,
+        "directional_accuracy": 0.5561808603256009,
+        "effective_days": 63,
+        "sample_count": 336547,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.0019318751305343052,
+        "top_decile_return": -0.0008809235275068494,
+        "directional_accuracy": -0.019141457211028445
+      }
+    },
+    {
+      "training_start": "2023-03-23",
+      "training_end": "2025-04-22",
+      "validation_start": "2025-05-26",
+      "validation_end": "2025-08-21",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.04455748222486233,
+        "top_decile_return": 0.0072490474491855245,
+        "directional_accuracy": 0.5672295073216732,
+        "effective_days": 63,
+        "sample_count": 337218,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.09343765722221414,
+        "top_decile_return": 0.009476061087982723,
+        "directional_accuracy": 0.5269321329229163,
+        "effective_days": 63,
+        "sample_count": 337218,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.04888017499735181,
+        "top_decile_return": 0.002227013638797198,
+        "directional_accuracy": -0.04029737439875691
+      }
+    },
+    {
+      "training_start": "2023-04-24",
+      "training_end": "2025-05-26",
+      "validation_start": "2025-06-25",
+      "validation_end": "2025-09-19",
+      "passed": true,
+      "ridge": {
+        "rank_ic": -0.0012218973116894806,
+        "top_decile_return": 0.0011309741448956253,
+        "directional_accuracy": 0.5673377361170289,
+        "effective_days": 63,
+        "sample_count": 337968,
+        "passed": false
+      },
+      "lightgbm": {
+        "rank_ic": 0.06229512102624351,
+        "top_decile_return": 0.007840157236514543,
+        "directional_accuracy": 0.5313935047105052,
+        "effective_days": 63,
+        "sample_count": 337968,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.063517018337933,
+        "top_decile_return": 0.006709183091618918,
+        "directional_accuracy": -0.0359442314065237
+      }
+    },
+    {
+      "training_start": "2023-05-26",
+      "training_end": "2025-06-25",
+      "validation_start": "2025-07-24",
+      "validation_end": "2025-10-28",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.05140123121653208,
+        "top_decile_return": 0.004127312522156209,
+        "directional_accuracy": 0.5722223863401377,
+        "effective_days": 63,
+        "sample_count": 338510,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.10091586712821272,
+        "top_decile_return": 0.007003361484028562,
+        "directional_accuracy": 0.5451330832176302,
+        "effective_days": 63,
+        "sample_count": 338510,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.04951463591168064,
+        "top_decile_return": 0.0028760489618723526,
+        "directional_accuracy": -0.027089303122507458
+      }
+    },
+    {
+      "training_start": "2023-06-28",
+      "training_end": "2025-07-24",
+      "validation_start": "2025-08-22",
+      "validation_end": "2025-11-26",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.07579197100515474,
+        "top_decile_return": 0.0028633997443104106,
+        "directional_accuracy": 0.5620720478863849,
+        "effective_days": 63,
+        "sample_count": 338969,
+        "passed": true
+      },
+      "lightgbm": {
+        "rank_ic": 0.11825134148782018,
+        "top_decile_return": 0.01061385511532742,
+        "directional_accuracy": 0.5624526136608362,
+        "effective_days": 63,
+        "sample_count": 338969,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.042459370482665446,
+        "top_decile_return": 0.007750455371017009,
+        "directional_accuracy": 0.00038056577445133577
+      }
+    },
+    {
+      "training_start": "2023-07-27",
+      "training_end": "2025-08-22",
+      "validation_start": "2025-09-22",
+      "validation_end": "2025-12-25",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.05143413991432539,
+        "top_decile_return": -0.0016127298327445964,
+        "directional_accuracy": 0.5430633785173854,
+        "effective_days": 63,
+        "sample_count": 339279,
+        "passed": false
+      },
+      "lightgbm": {
+        "rank_ic": 0.0782387467781126,
+        "top_decile_return": 0.002967077276501649,
+        "directional_accuracy": 0.5687767294763307,
+        "effective_days": 63,
+        "sample_count": 339279,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.02680460686378721,
+        "top_decile_return": 0.004579807109246246,
+        "directional_accuracy": 0.025713350958945336
+      }
+    },
+    {
+      "training_start": "2023-08-25",
+      "training_end": "2025-09-22",
+      "validation_start": "2025-10-29",
+      "validation_end": "2026-01-27",
+      "passed": false,
+      "ridge": {
+        "rank_ic": 0.028135007198739848,
+        "top_decile_return": -0.004926500330205005,
+        "directional_accuracy": 0.534957019214074,
+        "effective_days": 63,
+        "sample_count": 339803,
+        "passed": false
+      },
+      "lightgbm": {
+        "rank_ic": 0.054667861655796596,
+        "top_decile_return": -0.00037858042303008535,
+        "directional_accuracy": 0.5672698593008302,
+        "effective_days": 63,
+        "sample_count": 339803,
+        "passed": false
+      },
+      "delta": {
+        "rank_ic": 0.026532854457056748,
+        "top_decile_return": 0.0045479199071749195,
+        "directional_accuracy": 0.03231284008675617
+      }
+    },
+    {
+      "training_start": "2023-09-25",
+      "training_end": "2025-10-29",
+      "validation_start": "2025-11-27",
+      "validation_end": "2026-03-05",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.04429551635039327,
+        "top_decile_return": -0.003734915521160338,
+        "directional_accuracy": 0.5413426067341808,
+        "effective_days": 63,
+        "sample_count": 340472,
+        "passed": false
+      },
+      "lightgbm": {
+        "rank_ic": 0.06772686259298606,
+        "top_decile_return": 0.0022086253337358485,
+        "directional_accuracy": 0.5620550294884749,
+        "effective_days": 63,
+        "sample_count": 340472,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.023431346242592792,
+        "top_decile_return": 0.005943540854896187,
+        "directional_accuracy": 0.02071242275429408
+      }
+    },
+    {
+      "training_start": "2023-11-01",
+      "training_end": "2025-11-27",
+      "validation_start": "2025-12-26",
+      "validation_end": "2026-04-03",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.06380994743139959,
+        "top_decile_return": -0.002488652739443892,
+        "directional_accuracy": 0.5394190628250011,
+        "effective_days": 63,
+        "sample_count": 341345,
+        "passed": false
+      },
+      "lightgbm": {
+        "rank_ic": 0.08040526615263803,
+        "top_decile_return": 0.006934572747408935,
+        "directional_accuracy": 0.5557134277636995,
+        "effective_days": 63,
+        "sample_count": 341345,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.016595318721238442,
+        "top_decile_return": 0.009423225486852828,
+        "directional_accuracy": 0.016294364938698402
+      }
+    },
+    {
+      "training_start": "2023-11-30",
+      "training_end": "2025-12-26",
+      "validation_start": "2026-01-28",
+      "validation_end": "2026-05-08",
+      "passed": true,
+      "ridge": {
+        "rank_ic": -0.004636409813964143,
+        "top_decile_return": -0.015889327114083824,
+        "directional_accuracy": 0.5059236199412461,
+        "effective_days": 63,
+        "sample_count": 342105,
+        "passed": false
+      },
+      "lightgbm": {
+        "rank_ic": 0.029375256356535415,
+        "top_decile_return": 0.0033500436324225783,
+        "directional_accuracy": 0.5372327209482469,
+        "effective_days": 63,
+        "sample_count": 342105,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.034011666170499555,
+        "top_decile_return": 0.019239370746506404,
+        "directional_accuracy": 0.031309101007000795
+      }
+    },
+    {
+      "training_start": "2023-12-29",
+      "training_end": "2026-01-28",
+      "validation_start": "2026-03-06",
+      "validation_end": "2026-06-08",
+      "passed": false,
+      "ridge": {
+        "rank_ic": -0.06394198908561077,
+        "top_decile_return": -0.02306630559969984,
+        "directional_accuracy": 0.4731015980403593,
+        "effective_days": 63,
+        "sample_count": 342920,
+        "passed": false
+      },
+      "lightgbm": {
+        "rank_ic": -0.012754047429422148,
+        "top_decile_return": -0.0010830705391741272,
+        "directional_accuracy": 0.5081739181150122,
+        "effective_days": 63,
+        "sample_count": 342920,
+        "passed": false
+      },
+      "delta": {
+        "rank_ic": 0.051187941656188625,
+        "top_decile_return": 0.021983235060525713,
+        "directional_accuracy": 0.03507232007465294
+      }
+    },
+    {
+      "training_start": "2024-01-30",
+      "training_end": "2026-03-06",
+      "validation_start": "2026-04-07",
+      "validation_end": "2026-07-08",
+      "passed": true,
+      "ridge": {
+        "rank_ic": 0.0033855371430702268,
+        "top_decile_return": -0.010975034341932983,
+        "directional_accuracy": 0.5012674953651289,
+        "effective_days": 63,
+        "sample_count": 343591,
+        "passed": false
+      },
+      "lightgbm": {
+        "rank_ic": 0.05072249513899806,
+        "top_decile_return": 0.00363052823191529,
+        "directional_accuracy": 0.5315855188290729,
+        "effective_days": 63,
+        "sample_count": 343591,
+        "passed": true
+      },
+      "delta": {
+        "rank_ic": 0.04733695799592784,
+        "top_decile_return": 0.014605562573848273,
+        "directional_accuracy": 0.030318023463943966
+      }
+    }
+  ],
+  "decision": {
+    "beats_ridge_on_required_metrics": true,
+    "status": "CONTINUE_FORWARD_OBSERVATION",
+    "note": "该报告只用于离线对照，不是可导入线上推理的模型制品。"
+  },
+  "report_sha256": "aa50d9584acdd4b738fa4f54cb959401e519d95754ceec01f8e6d214b81e50bc"
+}
