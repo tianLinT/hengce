@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class QuantFundamentalFactorScorerTest {
@@ -47,7 +48,45 @@ class QuantFundamentalFactorScorerTest {
 
         assertTrue(result.isAvailable());
         assertTrue(result.isFinancialIndustry());
-        assertTrue(result.getDescription().contains("金融行业简化模型"));
+        assertTrue(result.getDescription().contains("金融行业口径"));
+    }
+
+    @Test
+    void financialModelRequiresRoeAndIgnoresOrdinaryDebtThreshold() {
+        QuantFinancialMetricEntity lowDebt = metric("非银金融");
+        lowDebt.setRoePct(new BigDecimal("12"));
+        lowDebt.setNetProfitGrowthPct(new BigDecimal("10"));
+        lowDebt.setDebtRatioPct(new BigDecimal("20"));
+        QuantFinancialMetricEntity highDebt = metric("非银金融");
+        highDebt.setRoePct(new BigDecimal("12"));
+        highDebt.setNetProfitGrowthPct(new BigDecimal("10"));
+        highDebt.setDebtRatioPct(new BigDecimal("95"));
+
+        QuantFundamentalFactorScorer.ScoreResult low = scorer.score(lowDebt);
+        QuantFundamentalFactorScorer.ScoreResult high = scorer.score(highDebt);
+
+        assertTrue(low.isAvailable());
+        assertEquals(QuantFundamentalFactorScorer.MODEL_FINANCIAL, low.getModelCode());
+        assertEquals(low.getRawScore(), high.getRawScore());
+
+        QuantFinancialMetricEntity missingRoe = metric("银行");
+        missingRoe.setRevenueGrowthPct(new BigDecimal("8"));
+        missingRoe.setNetProfitGrowthPct(new BigDecimal("10"));
+        assertFalse(scorer.score(missingRoe).isAvailable());
+    }
+
+    @Test
+    void ordinaryModelRequiresCoreAndQualityEvidence() {
+        QuantFinancialMetricEntity onlyCore = metric("制造业");
+        onlyCore.setRoePct(new BigDecimal("15"));
+        onlyCore.setRevenueGrowthPct(new BigDecimal("10"));
+        onlyCore.setNetProfitGrowthPct(new BigDecimal("12"));
+
+        QuantFundamentalFactorScorer.ScoreResult result = scorer.score(onlyCore);
+
+        assertFalse(result.isAvailable());
+        assertEquals(QuantFundamentalFactorScorer.MODEL_ORDINARY, result.getModelCode());
+        assertTrue(result.getDescription().contains("质量类"));
     }
 
     private QuantFinancialMetricEntity metric(String industry) {

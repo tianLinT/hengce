@@ -3,13 +3,16 @@ package net.lab1024.sa.admin.module.business.quant.decision.service;
 import com.alibaba.fastjson.JSON;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorLayerValidationRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayerValidationResultVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactorRecommendationResultVO;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class QuantFactorRecommendationServiceTest {
 
@@ -27,6 +30,26 @@ class QuantFactorRecommendationServiceTest {
     void unversionedConfigCannotConsumeVersionedEvidence() {
         assertNull(service.latestDynamicWeightEvidence(Arrays.asList(run(12L)), null));
         assertNotNull(service.latestDynamicWeightEvidence(Arrays.asList(run(null)), null));
+    }
+
+    @Test
+    void observationCandidateRequiresAllThreeValidationGates() {
+        QuantFactorRecommendationResultVO result = new QuantFactorRecommendationResultVO();
+        result.setRecommendationAvailable(true);
+        result.setTrainingQualified(true);
+        result.setFixedHoldoutQualified(true);
+        result.setWalkForwardQualified(false);
+        assertFalse(service.canGenerateObservationCandidates(result));
+
+        result.setWalkForwardQualified(true);
+        assertTrue(service.canGenerateObservationCandidates(result));
+
+        result.setTrainingQualified(false);
+        assertFalse(service.canGenerateObservationCandidates(result));
+
+        result.setTrainingQualified(true);
+        result.setFixedHoldoutQualified(false);
+        assertFalse(service.canGenerateObservationCandidates(result));
     }
 
     private QuantFactorLayerValidationRunEntity run(Long strategyVersionId) {

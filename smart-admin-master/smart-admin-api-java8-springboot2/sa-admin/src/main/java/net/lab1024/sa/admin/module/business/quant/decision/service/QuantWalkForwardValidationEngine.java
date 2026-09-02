@@ -23,9 +23,14 @@ import java.util.stream.Collectors;
 /** 严格按训练、标签隔离和样本外区间执行横截面 Walk-forward。 */
 class QuantWalkForwardValidationEngine {
 
-    static final String METHOD_VERSION = "WALK_FORWARD_CROSS_SECTION_V1";
+    static final String METHOD_VERSION = "WALK_FORWARD_CROSS_SECTION_V3";
+    static final String SEARCH_METHOD_VERSION = "BOUNDED_COARSE_FINE_V1";
     private static final int MIN_DAILY_SAMPLE = 10;
+    private static final int FIXED_HOLDOUT_DAYS = 126;
     private static final int TOP_K = 10;
+    private static final int MAX_WEIGHT_DRIFT = 8;
+    private static final int MAX_FACTOR_WEIGHT = 50;
+    private static final int MIN_TECHNICAL_FACTOR_WEIGHT = 5;
     private static final List<String> FACTOR_CODES = Arrays.asList(
             "TREND", "MOMENTUM", "VOLUME", "RISK", "STABILITY", "FUNDAMENTAL");
 
@@ -36,8 +41,27 @@ class QuantWalkForwardValidationEngine {
             QuantFactorConfigEntity config,
             FactorLayerValidationForm form,
             int labelEmbargoDays) {
+        Map<Integer, List<Observation>> horizonSources = new TreeMap<>();
+        int primaryHoldingDays = form == null || form.getHoldingDays() == null ? 5 : form.getHoldingDays();
+        horizonSources.put(primaryHoldingDays, source);
+        return evaluate(horizonSources, primaryHoldingDays, config, form, labelEmbargoDays, true);
+    }
+
+    FactorLayerValidationResultVO.WalkForwardValidationVO evaluate(
+            Map<Integer, List<Observation>> horizonSources, int primaryHoldingDays,
+            QuantFactorConfigEntity config, FactorLayerValidationForm form,
+            int labelEmbargoDays) {
+        return evaluate(horizonSources, primaryHoldingDays, config, form, labelEmbargoDays, true);
+    }
+
+    FactorLayerValidationResultVO.WalkForwardValidationVO evaluate(
+            Map<Integer, List<Observation>> horizonSources, int primaryHoldingDays,
+            QuantFactorConfigEntity config, FactorLayerValidationForm form,
+            int labelEmbargoDays, boolean fundamentalWeightSearchEnabled) {
         FactorLayerValidationResultVO.WalkForwardValidationVO result = new FactorLayerValidationResultVO.WalkForwardValidationVO();
         result.setMethodVersion(METHOD_VERSION);
+        result.setSearchMethodVersion(SEARCH_METHOD_VERSION);
+        result.setMaximumWeightDrift(MAX_WEIGHT_DRIFT);
         int trainingDays = safe(form.getWalkForwardTrainingDays(), 504, 126, 1260);
         int validationDays = safe(form.getWalkForwardValidationDays(), 63, 21, 252);
         int stepDays = safe(form.getWalkForwardStepDays(), 21, 5, 126);
@@ -56,25 +80,46 @@ class QuantWalkForwardValidationEngine {
             return result;
         }
 
-        List<Observation> observations = source == null ? Collections.emptyList() : source.stream()
-                .filter(item -> item != null && item.scoreDate != null && item.relativeReturn != null)
-                .collect(Collectors.toList());
+        Map<Integer, List<Observation>> observationsByHorizon = new TreeMap<>();
+        if (horizonSources != null) {
+            for (Map.Entry<Integer, List<Observation>> entry : horizonSources.entrySet()) {
+                if (entry.getKey() == null) continue;
+                List<Observation> values = entry.getValue() == null ? Collections.emptyList() : entry.getValue().stream()
+                        .filter(item -> item != null && item.scoreDate != null && item.relativeReturn != null)
+                        .collect(Collectors.toList());
+                observationsByHorizon.put(entry.getKey(), values);
+            }
+        }
+        List<Observation> observations = observationsByHorizon.get(primaryHoldingDays);
+        if (observations == null) {
+            observations = observationsByHorizon.values().stream().findFirst().orElse(Collections.emptyList());
+        }
         List<LocalDate> dates = new ArrayList<>(observations.stream().map(item -> item.scoreDate)
                 .collect(Collectors.toCollection(TreeSet::new)));
-        List<ParameterCandidate> candidates = parameterCandidates(config, weightStep);
-        result.setParameterCandidateCount(candidates.size());
-        List<WindowRange> ranges = buildWindows(dates, trainingDays, embargoDays, validationDays, stepDays, maxWindows);
+        HoldoutPartition partition = holdoutPartition(dates, embargoDays);
+        List<Observation> developmentObservations = partition.developmentObservations(observations);
+        Map<String, Integer> baseWeights = weights(config);
+        List<ParameterCandidate> coarseCandidates = coarseCandidates(
+                baseWeights, weightStep, fundamentalWeightSearchEnabled);
+        result.setCoarseCandidateCount(coarseCandidates.size());
+        result.setFineCandidateCount(0);
+        result.setParameterCandidateCount(coarseCandidates.size());
+        List<WindowRange> ranges = buildWindows(partition.developmentDates,
+                trainingDays, embargoDays, validationDays, stepDays, maxWindows);
         if (ranges.isEmpty()) {
-            result.getWindows().add(insufficientWindow(dates, trainingDays, embargoDays, validationDays));
-            summarize(result);
-            return result;
+            result.getWindows().add(insufficientWindow(partition.developmentDates,
+                    trainingDays, embargoDays, validationDays));
         }
 
         String previousSignature = null;
         for (WindowRange range : ranges) {
-            List<Observation> training = between(observations, range.trainingStart, range.trainingEnd);
-            List<Observation> validation = between(observations, range.validationStart, range.validationEnd);
-            ParameterCandidate selected = selectCandidate(training, candidates, form);
+            List<Observation> training = between(developmentObservations, range.trainingStart, range.trainingEnd);
+            List<Observation> validation = between(developmentObservations, range.validationStart, range.validationEnd);
+            CandidateSearchResult search = searchCandidates(training, baseWeights, coarseCandidates,
+                    weightStep, form, fundamentalWeightSearchEnabled);
+            ParameterCandidate selected = search.selected;
+            result.setFineCandidateCount(Math.max(result.getFineCandidateCount(), search.fineCandidateCount));
+            result.setParameterCandidateCount(Math.max(result.getParameterCandidateCount(), search.totalCandidateCount));
             Metrics trainingMetrics = metrics(training, selected, form);
             Metrics validationMetrics = metrics(validation, selected, form);
             FactorLayerValidationResultVO.WalkForwardWindowVO window = toWindow(
@@ -84,6 +129,10 @@ class QuantWalkForwardValidationEngine {
             previousSignature = selected.signature();
             result.getWindows().add(window);
         }
+        result.setFixedHoldoutValidation(evaluateFixedHoldout(
+                observationsByHorizon, primaryHoldingDays, observations, partition, baseWeights,
+                coarseCandidates, weightStep, trainingDays, form, result,
+                fundamentalWeightSearchEnabled));
         summarize(result);
         return result;
     }
@@ -125,6 +174,212 @@ class QuantWalkForwardValidationEngine {
         result.getFailureReasons().add("有效评分日不足：至少需要" + (trainingDays + embargoDays + validationDays)
                 + "日，当前仅" + dates.size() + "日");
         return result;
+    }
+
+    private HoldoutPartition holdoutPartition(List<LocalDate> dates, int embargoDays) {
+        int holdoutStartIndex = Math.max(0, dates.size() - FIXED_HOLDOUT_DAYS);
+        int developmentEndExclusive = Math.max(0, holdoutStartIndex - embargoDays);
+        return new HoldoutPartition(
+                new ArrayList<>(dates.subList(0, developmentEndExclusive)),
+                new ArrayList<>(dates.subList(developmentEndExclusive, holdoutStartIndex)),
+                new ArrayList<>(dates.subList(holdoutStartIndex, dates.size())));
+    }
+
+    private FactorLayerValidationResultVO.FixedHoldoutValidationVO evaluateFixedHoldout(
+            Map<Integer, List<Observation>> observationsByHorizon,
+            int primaryHoldingDays,
+            List<Observation> primaryObservations,
+            HoldoutPartition partition,
+            Map<String, Integer> baseWeights,
+            List<ParameterCandidate> coarseCandidates,
+            int weightStep,
+            int trainingDays,
+            FactorLayerValidationForm form,
+            FactorLayerValidationResultVO.WalkForwardValidationVO walkForward,
+            boolean fundamentalWeightSearchEnabled) {
+        FactorLayerValidationResultVO.FixedHoldoutValidationVO result =
+                new FactorLayerValidationResultVO.FixedHoldoutValidationVO();
+        result.setRequiredTradingDays(FIXED_HOLDOUT_DAYS);
+        result.setActualTradingDays(partition.holdoutDates.size());
+        if (!partition.developmentDates.isEmpty()) {
+            result.setDevelopmentEndDate(partition.developmentDates.get(partition.developmentDates.size() - 1));
+        }
+        if (!partition.embargoDates.isEmpty()) {
+            result.setEmbargoStartDate(partition.embargoDates.get(0));
+            result.setEmbargoEndDate(partition.embargoDates.get(partition.embargoDates.size() - 1));
+        }
+        if (!partition.holdoutDates.isEmpty()) {
+            result.setHoldoutStartDate(partition.holdoutDates.get(0));
+            result.setHoldoutEndDate(partition.holdoutDates.get(partition.holdoutDates.size() - 1));
+        }
+        int minimumHoldout = Math.max(60, FIXED_HOLDOUT_DAYS * 3 / 5);
+
+        if (partition.developmentDates.isEmpty()) {
+            result.setDevelopmentValidDateCount(0);
+            result.setDevelopmentQualified(false);
+            result.setDevelopmentStatus("INSUFFICIENT_DATA");
+            result.getDevelopmentFailureReasons().add(
+                    "固定留出前没有可用于选参的开发区数据");
+            result.setHoldoutValidDateCount(0);
+            result.setQualified(false);
+            result.setStatus("INSUFFICIENT_DATA");
+            result.setStatusLabel("数据不足");
+            result.getFailureReasons().add("固定留出前没有可用于选参的开发区数据");
+            if (partition.holdoutDates.size() < FIXED_HOLDOUT_DAYS) {
+                result.getFailureReasons().add("固定留出需要" + FIXED_HOLDOUT_DAYS
+                        + "个有效评分日，当前仅" + partition.holdoutDates.size() + "日");
+            }
+            for (Integer holdingDays : observationsByHorizon.keySet()) {
+                FactorLayerValidationResultVO.FixedHoldoutHorizonVO horizon =
+                        new FactorLayerValidationResultVO.FixedHoldoutHorizonVO();
+                horizon.setHoldingDays(holdingDays);
+                horizon.setValidDateCount(0);
+                horizon.setQualified(false);
+                horizon.setStatus("INSUFFICIENT_DATA");
+                horizon.getFailureReasons().add("固定留出前没有可用于冻结参数的开发区");
+                result.getHorizonResults().add(horizon);
+            }
+            return result;
+        }
+
+        List<Observation> development = partition.developmentObservations(primaryObservations);
+        CandidateSearchResult search = searchCandidates(
+                development, baseWeights, coarseCandidates, weightStep, form,
+                fundamentalWeightSearchEnabled);
+        walkForward.setFineCandidateCount(Math.max(walkForward.getFineCandidateCount(), search.fineCandidateCount));
+        walkForward.setParameterCandidateCount(Math.max(
+                walkForward.getParameterCandidateCount(), search.totalCandidateCount));
+        Metrics developmentMetrics = metrics(development, search.selected, form);
+        result.setDevelopmentValidDateCount(developmentMetrics.validDateCount);
+        result.setSelectedParameterCode(search.selected.code);
+        result.setSelectedParameterName(search.selected.name);
+        result.setSelectedWeightSignature(search.selected.signature());
+        result.setDevelopmentObjectiveScore(developmentMetrics.objective);
+        result.setDevelopmentNetSpreadPct(developmentMetrics.netSpreadPct);
+        result.setDevelopmentNetTopKReturnPct(developmentMetrics.netTopKReturnPct);
+        result.setDevelopmentRankIc(developmentMetrics.rankIc);
+        result.setDevelopmentTurnoverPct(developmentMetrics.turnoverPct);
+        result.setDevelopmentMaxDrawdownPct(developmentMetrics.maxDrawdownPct);
+        result.setDevelopmentIndustryConcentrationPct(developmentMetrics.industryConcentrationPct);
+
+        boolean developmentInsufficient = developmentMetrics.validDateCount < trainingDays;
+        if (developmentInsufficient) {
+            result.getDevelopmentFailureReasons().add("训练区有效横截面日少于训练窗要求");
+        } else {
+            addPerformanceFailures(result.getDevelopmentFailureReasons(), developmentMetrics, "训练区");
+        }
+        result.setDevelopmentQualified(result.getDevelopmentFailureReasons().isEmpty());
+        result.setDevelopmentStatus(developmentInsufficient ? "INSUFFICIENT_DATA"
+                : Boolean.TRUE.equals(result.getDevelopmentQualified()) ? "COMPLETED" : "FAILED");
+
+        boolean insufficient = false;
+        if (partition.holdoutDates.size() < FIXED_HOLDOUT_DAYS) {
+            result.getFailureReasons().add("固定留出需要" + FIXED_HOLDOUT_DAYS
+                    + "个有效评分日，当前仅" + partition.holdoutDates.size() + "日");
+            insufficient = true;
+        }
+        if (developmentInsufficient) {
+            result.getFailureReasons().add("留出前开发区有效横截面日少于训练窗要求");
+            insufficient = true;
+        }
+
+        int qualifiedHorizonCount = 0;
+        FactorLayerValidationResultVO.FixedHoldoutHorizonVO primaryHorizon = null;
+        for (Map.Entry<Integer, List<Observation>> entry : observationsByHorizon.entrySet()) {
+            Metrics holdoutMetrics = metrics(
+                    partition.holdoutObservations(entry.getValue()), search.selected, form);
+            FactorLayerValidationResultVO.FixedHoldoutHorizonVO horizon =
+                    toFixedHoldoutHorizon(entry.getKey(), holdoutMetrics, minimumHoldout);
+            result.getHorizonResults().add(horizon);
+            if (Boolean.TRUE.equals(horizon.getQualified())) qualifiedHorizonCount++;
+            if (entry.getKey() == primaryHoldingDays) primaryHorizon = horizon;
+        }
+        if (primaryHorizon == null && !result.getHorizonResults().isEmpty()) {
+            primaryHorizon = result.getHorizonResults().get(0);
+        }
+        if (primaryHorizon != null) {
+            result.setHoldoutValidDateCount(primaryHorizon.getValidDateCount());
+            result.setHoldoutNetSpreadPct(primaryHorizon.getNetSpreadPct());
+            result.setHoldoutNetTopKReturnPct(primaryHorizon.getNetTopKReturnPct());
+            result.setHoldoutRankIc(primaryHorizon.getRankIc());
+            result.setHoldoutTurnoverPct(primaryHorizon.getTurnoverPct());
+            result.setHoldoutMaxDrawdownPct(primaryHorizon.getMaxDrawdownPct());
+            result.setHoldoutIndustryConcentrationPct(primaryHorizon.getIndustryConcentrationPct());
+        }
+        int requiredQualifiedHorizons = Math.min(2, result.getHorizonResults().size());
+        long validHorizonCount = result.getHorizonResults().stream()
+                .filter(item -> !"INSUFFICIENT_DATA".equals(item.getStatus())).count();
+        if (validHorizonCount < requiredQualifiedHorizons) {
+            result.getFailureReasons().add("固定留出至少需要" + requiredQualifiedHorizons
+                    + "个有效预测周期，当前仅" + validHorizonCount + "个");
+            insufficient = true;
+        } else {
+            if (primaryHorizon == null || "INSUFFICIENT_DATA".equals(primaryHorizon.getStatus())) {
+                result.getFailureReasons().add("主周期T+" + primaryHoldingDays + "固定留出数据不足");
+                insufficient = true;
+            } else if (!Boolean.TRUE.equals(primaryHorizon.getQualified())) {
+                result.getFailureReasons().add("主周期T+" + primaryHoldingDays + "固定留出未通过"
+                        + (primaryHorizon.getFailureReasons().isEmpty() ? ""
+                        : "：" + String.join("；", primaryHorizon.getFailureReasons())));
+            }
+            if (qualifiedHorizonCount < requiredQualifiedHorizons) {
+                result.getFailureReasons().add("固定留出至少需要" + requiredQualifiedHorizons
+                        + "个预测周期通过，当前仅" + qualifiedHorizonCount + "个");
+                for (FactorLayerValidationResultVO.FixedHoldoutHorizonVO horizon : result.getHorizonResults()) {
+                    if (!Boolean.TRUE.equals(horizon.getQualified())) {
+                        result.getFailureReasons().add("T+" + horizon.getHoldingDays() + "："
+                                + String.join("；", horizon.getFailureReasons()));
+                    }
+                }
+            }
+        }
+        result.setQualified(result.getFailureReasons().isEmpty());
+        result.setStatus(insufficient ? "INSUFFICIENT_DATA"
+                : Boolean.TRUE.equals(result.getQualified()) ? "COMPLETED" : "FAILED");
+        result.setStatusLabel(insufficient ? "数据不足"
+                : Boolean.TRUE.equals(result.getQualified()) ? "留出通过" : "留出未通过");
+        return result;
+    }
+
+    private FactorLayerValidationResultVO.FixedHoldoutHorizonVO toFixedHoldoutHorizon(
+            int holdingDays, Metrics metrics, int minimumHoldout) {
+        FactorLayerValidationResultVO.FixedHoldoutHorizonVO result =
+                new FactorLayerValidationResultVO.FixedHoldoutHorizonVO();
+        result.setHoldingDays(holdingDays);
+        result.setValidDateCount(metrics.validDateCount);
+        result.setNetSpreadPct(metrics.netSpreadPct);
+        result.setNetTopKReturnPct(metrics.netTopKReturnPct);
+        result.setRankIc(metrics.rankIc);
+        result.setTurnoverPct(metrics.turnoverPct);
+        result.setMaxDrawdownPct(metrics.maxDrawdownPct);
+        result.setIndustryConcentrationPct(metrics.industryConcentrationPct);
+        boolean insufficient = metrics.validDateCount < minimumHoldout;
+        if (insufficient) {
+            result.getFailureReasons().add("有效横截面日不足");
+        } else {
+            addPerformanceFailures(result.getFailureReasons(), metrics, "固定留出");
+        }
+        result.setQualified(result.getFailureReasons().isEmpty());
+        result.setStatus(insufficient ? "INSUFFICIENT_DATA"
+                : Boolean.TRUE.equals(result.getQualified()) ? "COMPLETED" : "FAILED");
+        return result;
+    }
+
+    private CandidateSearchResult searchCandidates(List<Observation> training,
+                                                   Map<String, Integer> baseWeights,
+                                                   List<ParameterCandidate> coarseCandidates,
+                                                   int fineStep,
+                                                   FactorLayerValidationForm form,
+                                                   boolean fundamentalWeightSearchEnabled) {
+        ParameterCandidate coarseBest = selectCandidate(training, coarseCandidates, form);
+        List<ParameterCandidate> fineCandidates = fineCandidates(
+                baseWeights, coarseBest, fineStep, fundamentalWeightSearchEnabled);
+        List<ParameterCandidate> localCandidates = new ArrayList<>();
+        localCandidates.add(coarseBest);
+        localCandidates.addAll(fineCandidates);
+        ParameterCandidate selected = selectCandidate(training, localCandidates, form);
+        return new CandidateSearchResult(selected, fineCandidates.size(),
+                coarseCandidates.size() + fineCandidates.size());
     }
 
     private ParameterCandidate selectCandidate(List<Observation> training,
@@ -183,6 +438,7 @@ class QuantWalkForwardValidationEngine {
         }
         Metrics result = new Metrics();
         result.validDateCount = value(evaluated.getValidDateCount());
+        result.netSpreadPct = evaluated.getNetSpreadPct();
         result.netTopKReturnPct = evaluated.getTopKNetReturnPct();
         result.rankIc = evaluated.getRankIcMean();
         result.turnoverPct = evaluated.getTopKTurnoverPct();
@@ -211,6 +467,7 @@ class QuantWalkForwardValidationEngine {
         result.setSelectedWeightSignature(selected.signature());
         result.setTrainingObjectiveScore(training.objective);
         result.setTrainingNetTopKReturnPct(training.netTopKReturnPct);
+        result.setValidationNetSpreadPct(validation.netSpreadPct);
         result.setValidationNetTopKReturnPct(validation.netTopKReturnPct);
         result.setValidationRankIc(validation.rankIc);
         result.setValidationTurnoverPct(validation.turnoverPct);
@@ -221,11 +478,7 @@ class QuantWalkForwardValidationEngine {
         int minimumValidation = Math.max(15, expectedValidationDays * 3 / 5);
         if (training.validDateCount < minimumTraining) result.getFailureReasons().add("训练窗有效横截面日不足");
         if (validation.validDateCount < minimumValidation) result.getFailureReasons().add("样本外有效横截面日不足");
-        if (value(validation.netTopKReturnPct).signum() <= 0) result.getFailureReasons().add("样本外Top-10扣费后相对收益未转正");
-        if (value(validation.rankIc).signum() <= 0) result.getFailureReasons().add("样本外RankIC未转正");
-        if (value(validation.maxDrawdownPct).abs().compareTo(new BigDecimal("15")) > 0) result.getFailureReasons().add("Top-10信号序列回撤超过15%");
-        if (value(validation.turnoverPct).compareTo(new BigDecimal("85")) > 0) result.getFailureReasons().add("样本外Top-10换手率超过85%");
-        if (value(validation.industryConcentrationPct).compareTo(new BigDecimal("50")) > 0) result.getFailureReasons().add("样本外单一行业平均集中度超过50%");
+        addPerformanceFailures(result.getFailureReasons(), validation, "样本外");
         result.setQualified(result.getFailureReasons().isEmpty());
         result.setStatus(result.getTrainingValidDateCount() < minimumTraining
                 || result.getValidationValidDateCount() < minimumValidation ? "INSUFFICIENT_DATA"
@@ -233,11 +486,23 @@ class QuantWalkForwardValidationEngine {
         return result;
     }
 
+    private void addPerformanceFailures(List<String> failures, Metrics metrics, String prefix) {
+        if (value(metrics.netSpreadPct).signum() <= 0) failures.add(prefix + "扣费后净高低差未转正");
+        if (value(metrics.netTopKReturnPct).signum() <= 0) failures.add(prefix + "Top-10扣费后相对收益未转正");
+        if (value(metrics.rankIc).signum() <= 0) failures.add(prefix + "RankIC未转正");
+        if (value(metrics.maxDrawdownPct).abs().compareTo(new BigDecimal("15")) > 0) failures.add(prefix + "Top-10信号序列回撤超过15%");
+        if (value(metrics.turnoverPct).compareTo(new BigDecimal("85")) > 0) failures.add(prefix + "Top-10换手率超过85%");
+        if (value(metrics.industryConcentrationPct).compareTo(new BigDecimal("50")) > 0) {
+            failures.add(prefix + "单一行业平均集中度超过50%");
+        }
+    }
+
     private void summarize(FactorLayerValidationResultVO.WalkForwardValidationVO result) {
         int evaluated = 0;
         int qualified = 0;
         int failed = 0;
         int changed = 0;
+        BigDecimal spread = BigDecimal.ZERO;
         BigDecimal net = BigDecimal.ZERO;
         BigDecimal rankIc = BigDecimal.ZERO;
         BigDecimal turnover = BigDecimal.ZERO;
@@ -251,6 +516,7 @@ class QuantWalkForwardValidationEngine {
             }
             evaluated++;
             if (Boolean.TRUE.equals(window.getQualified())) qualified++; else failed++;
+            spread = spread.add(value(window.getValidationNetSpreadPct()));
             net = net.add(value(window.getValidationNetTopKReturnPct()));
             rankIc = rankIc.add(value(window.getValidationRankIc()));
             turnover = turnover.add(value(window.getValidationTurnoverPct()));
@@ -264,16 +530,18 @@ class QuantWalkForwardValidationEngine {
         result.setParameterChangeCount(changed);
         result.setParameterChangeRatePct(result.getWindows().size() <= 1 ? BigDecimal.ZERO.setScale(2)
                 : BigDecimal.valueOf(changed * 100.0 / (result.getWindows().size() - 1)).setScale(2, RoundingMode.HALF_UP));
+        result.setAverageNetSpreadPct(average(spread, evaluated));
         result.setAverageNetTopKReturnPct(average(net, evaluated));
         result.setAverageRankIc(average(rankIc, evaluated, 4));
         result.setAverageTurnoverPct(average(turnover, evaluated));
         result.setAverageMaxDrawdownPct(average(drawdown, evaluated));
         result.setAverageIndustryConcentrationPct(average(concentration, evaluated));
 
+        FactorLayerValidationResultVO.FixedHoldoutValidationVO holdout = result.getFixedHoldoutValidation();
         if (evaluated < 3) {
             result.setConclusion("NEED_MORE_DATA");
             result.setConclusionLabel("窗口不足");
-            result.setNote("完整样本外窗口不足3个；缺数窗口已保留，不能据此启用新参数。");
+            result.setNote("固定留出已隔离，但完整Walk-forward样本外窗口不足3个；不能据此启用新参数。");
         } else if (qualified * 3 < evaluated * 2
                 || value(result.getAverageNetTopKReturnPct()).signum() <= 0
                 || value(result.getAverageRankIc()).signum() <= 0
@@ -281,33 +549,92 @@ class QuantWalkForwardValidationEngine {
             result.setConclusion("UNSTABLE");
             result.setConclusionLabel("样本外不稳定");
             result.setNote("少于三分之二窗口达标、平均扣费收益/RankIC不为正，或训练窗频繁切换参数；暂不进入前向观察。");
+        } else if (holdout == null || "INSUFFICIENT_DATA".equals(holdout.getStatus())) {
+            result.setConclusion("NEED_MORE_DATA");
+            result.setConclusionLabel("固定留出不足");
+            result.setNote("Walk-forward窗口满足基础要求，但最后126个有效评分日固定留出数据不足；不能据此启用新参数。");
+        } else if (!Boolean.TRUE.equals(holdout.getQualified())) {
+            result.setConclusion("UNSTABLE");
+            result.setConclusionLabel("固定留出未通过");
+            result.setNote("Walk-forward窗口满足基础要求，但冻结参数在最后126个有效评分日固定留出集未通过；暂不进入前向观察。");
         } else {
             result.setConclusion("READY_FOR_FORWARD");
             result.setConclusionLabel("可进入前向观察");
-            result.setNote("至少三分之二样本外窗口达标，平均扣费收益与RankIC为正且参数切换受控；仍需20至60个交易日前向观察。");
+            result.setNote("至少三分之二Walk-forward窗口达标，且冻结参数通过最后126个有效评分日固定留出集；仍需20至60个交易日前向观察。");
         }
     }
 
-    private List<ParameterCandidate> parameterCandidates(QuantFactorConfigEntity config, int step) {
-        Map<String, Integer> base = weights(config);
+    private List<ParameterCandidate> coarseCandidates(Map<String, Integer> base, int fineStep,
+                                                       boolean fundamentalWeightSearchEnabled) {
+        int coarseStep = Math.min(MAX_WEIGHT_DRIFT, Math.max(4, fineStep * 2));
         List<ParameterCandidate> result = new ArrayList<>();
         Set<String> signatures = new LinkedHashSet<>();
         addCandidate(result, signatures, new ParameterCandidate("BASE", "当前权重", base));
         for (String target : FACTOR_CODES) {
-            String donor = FACTOR_CODES.stream().filter(code -> !code.equals(target))
+            if (!isSearchableFactor(target, fundamentalWeightSearchEnabled)) continue;
+            String donor = FACTOR_CODES.stream()
+                    .filter(code -> !code.equals(target))
+                    .filter(code -> isSearchableFactor(code, fundamentalWeightSearchEnabled))
                     .max(Comparator.comparingInt(code -> base.get(code))).orElse(null);
             if (donor == null) continue;
-            int donorFloor = "FUNDAMENTAL".equals(donor) ? 0 : 5;
-            int amount = Math.min(step, Math.max(0, base.get(donor) - donorFloor));
+            int donorFloor = minimumWeight(donor);
+            int amount = Math.min(coarseStep, Math.max(0, base.get(donor) - donorFloor));
+            amount = Math.min(amount, Math.max(0, MAX_FACTOR_WEIGHT - base.get(target)));
             if (amount <= 0) continue;
             Map<String, Integer> shifted = new LinkedHashMap<>(base);
             shifted.put(target, shifted.get(target) + amount);
             shifted.put(donor, shifted.get(donor) - amount);
+            if (!validWeights(base, shifted)) continue;
             addCandidate(result, signatures, new ParameterCandidate(target + "_PLUS_" + amount,
                     factorName(target) + "+" + amount + " / " + factorName(donor) + "-" + amount, shifted));
         }
         result.sort(Comparator.comparing(item -> item.code));
         return result;
+    }
+
+    private List<ParameterCandidate> fineCandidates(Map<String, Integer> base,
+                                                     ParameterCandidate coarseBest,
+                                                     int fineStep,
+                                                     boolean fundamentalWeightSearchEnabled) {
+        List<ParameterCandidate> result = new ArrayList<>();
+        Set<String> signatures = new LinkedHashSet<>();
+        signatures.add(coarseBest.signature());
+        for (String donor : FACTOR_CODES) {
+            if (!isSearchableFactor(donor, fundamentalWeightSearchEnabled)) continue;
+            for (String target : FACTOR_CODES) {
+                if (donor.equals(target) || !isSearchableFactor(target, fundamentalWeightSearchEnabled)) continue;
+                Map<String, Integer> shifted = new LinkedHashMap<>(coarseBest.weights);
+                shifted.put(donor, shifted.get(donor) - fineStep);
+                shifted.put(target, shifted.get(target) + fineStep);
+                if (!validWeights(base, shifted)) continue;
+                addCandidate(result, signatures, new ParameterCandidate(
+                        "FINE_" + donor + "_TO_" + target,
+                        coarseBest.name + "；细调 " + factorName(target) + "+" + fineStep
+                                + " / " + factorName(donor) + "-" + fineStep,
+                        shifted));
+            }
+        }
+        result.sort(Comparator.comparing(item -> item.code));
+        return result;
+    }
+
+    private boolean isSearchableFactor(String code, boolean fundamentalWeightSearchEnabled) {
+        return fundamentalWeightSearchEnabled || !"FUNDAMENTAL".equals(code);
+    }
+
+    private boolean validWeights(Map<String, Integer> base, Map<String, Integer> candidate) {
+        int total = 0;
+        for (String code : FACTOR_CODES) {
+            int weight = candidate.getOrDefault(code, 0);
+            if (weight < minimumWeight(code) || weight > MAX_FACTOR_WEIGHT) return false;
+            if (Math.abs(weight - base.getOrDefault(code, 0)) > MAX_WEIGHT_DRIFT) return false;
+            total += weight;
+        }
+        return total == 100;
+    }
+
+    private int minimumWeight(String code) {
+        return "FUNDAMENTAL".equals(code) ? 0 : MIN_TECHNICAL_FACTOR_WEIGHT;
     }
 
     private void addCandidate(List<ParameterCandidate> target, Set<String> signatures, ParameterCandidate candidate) {
@@ -444,12 +771,55 @@ class QuantWalkForwardValidationEngine {
 
     private static class Metrics {
         private int validDateCount;
+        private BigDecimal netSpreadPct;
         private BigDecimal netTopKReturnPct;
         private BigDecimal rankIc;
         private BigDecimal turnoverPct;
         private BigDecimal maxDrawdownPct;
         private BigDecimal industryConcentrationPct;
         private BigDecimal objective;
+    }
+
+    private static class CandidateSearchResult {
+        private final ParameterCandidate selected;
+        private final int fineCandidateCount;
+        private final int totalCandidateCount;
+
+        private CandidateSearchResult(ParameterCandidate selected, int fineCandidateCount, int totalCandidateCount) {
+            this.selected = selected;
+            this.fineCandidateCount = fineCandidateCount;
+            this.totalCandidateCount = totalCandidateCount;
+        }
+    }
+
+    private static class HoldoutPartition {
+        private final List<LocalDate> developmentDates;
+        private final List<LocalDate> embargoDates;
+        private final List<LocalDate> holdoutDates;
+
+        private HoldoutPartition(List<LocalDate> developmentDates,
+                                 List<LocalDate> embargoDates,
+                                 List<LocalDate> holdoutDates) {
+            this.developmentDates = developmentDates;
+            this.embargoDates = embargoDates;
+            this.holdoutDates = holdoutDates;
+        }
+
+        private List<Observation> developmentObservations(List<Observation> source) {
+            if (developmentDates.isEmpty()) return Collections.emptyList();
+            LocalDate start = developmentDates.get(0);
+            LocalDate end = developmentDates.get(developmentDates.size() - 1);
+            return source.stream().filter(item -> !item.scoreDate.isBefore(start) && !item.scoreDate.isAfter(end))
+                    .collect(Collectors.toList());
+        }
+
+        private List<Observation> holdoutObservations(List<Observation> source) {
+            if (holdoutDates.isEmpty()) return Collections.emptyList();
+            LocalDate start = holdoutDates.get(0);
+            LocalDate end = holdoutDates.get(holdoutDates.size() - 1);
+            return source.stream().filter(item -> !item.scoreDate.isBefore(start) && !item.scoreDate.isAfter(end))
+                    .collect(Collectors.toList());
+        }
     }
 
     private static class WindowRange {

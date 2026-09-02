@@ -26,6 +26,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituBatchRef
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituStockDataVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantIndustryBackfillStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantSecurityEnrichmentStatusVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantFinancialCoverageBackfillStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantKlineDrawingService;
@@ -37,6 +38,7 @@ import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecuritySy
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityEnrichmentService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantIndustrySyncService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantIndustryHistoryBackfillService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantFinancialCoverageBackfillService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituBatchRefreshService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituDataService;
@@ -90,6 +92,8 @@ public class QuantMarketController {
     private QuantIndustryHistoryBackfillService quantIndustryHistoryBackfillService;
     @Resource
     private QuantSecurityEnrichmentService quantSecurityEnrichmentService;
+    @Resource
+    private QuantFinancialCoverageBackfillService quantFinancialCoverageBackfillService;
 
     @PostMapping("/query")
     @Operation(summary = "分页查询标的", description = "按代码、名称、证券类型和市场查询本地A股、ETF、可转债及指数主数据。")
@@ -195,6 +199,33 @@ public class QuantMarketController {
     @SaCheckPermission("quant:security:query")
     public ResponseDTO<QuantSecurityEnrichmentStatusVO> securityEnrichmentStatus() {
         return ResponseDTO.ok(quantSecurityEnrichmentService.getStatus());
+    }
+
+    @PostMapping("/masterData/financial/backfill/start")
+    @Operation(summary = "启动基本面覆盖补齐", description = "后台串行补齐缺失的标准财务指标，达到70%有效覆盖后自动停止；连续失败10只时保护性停止。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> startFinancialCoverageBackfill() {
+        if (!quantFinancialCoverageBackfillService.startAsync()) {
+            return ResponseDTO.userErrorParam("基本面覆盖补齐正在执行，请勿重复启动");
+        }
+        return ResponseDTO.okMsg(quantFinancialCoverageBackfillService.getStatus().getMessage());
+    }
+
+    @PostMapping("/masterData/financial/backfill/stop")
+    @Operation(summary = "停止基本面覆盖补齐")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> stopFinancialCoverageBackfill() {
+        if (!quantFinancialCoverageBackfillService.stop()) {
+            return ResponseDTO.userErrorParam("当前没有正在执行的基本面覆盖补齐任务");
+        }
+        return ResponseDTO.okMsg("停止请求已提交，将在当前请求完成后停止");
+    }
+
+    @GetMapping("/masterData/financial/backfill/status")
+    @Operation(summary = "查询基本面覆盖补齐状态")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantFinancialCoverageBackfillStatusVO> financialCoverageBackfillStatus() {
+        return ResponseDTO.ok(quantFinancialCoverageBackfillService.getStatus());
     }
 
     @PostMapping("/masterData/industry/history/backfill/start")

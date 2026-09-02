@@ -1,5 +1,6 @@
 package net.lab1024.sa.admin.module.business.quant.decision.domain.vo;
 
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantFinancialDataAuditVO;
 import lombok.Data;
 
 import java.math.BigDecimal;
@@ -47,11 +48,20 @@ public class FactorLayerValidationResultVO {
     private String leakageControlNote;
     private BigDecimal roundTripCostRate;
     private String costAssumptionNote;
+    private Integer listedStockCount;
+    private Integer financialCoveredStockCount;
+    private BigDecimal financialCoveragePct;
+    private BigDecimal minimumFinancialCoveragePct;
+    private Boolean fundamentalWeightSearchEnabled;
+    private String fundamentalWeightSearchNote;
+    private QuantFinancialDataAuditVO financialDataAudit;
     private String conclusion;
     private String note;
     /** 多持有周期验证结果，默认包含 5、10、20 个交易日。 */
     private List<HorizonValidationVO> horizonResults = new ArrayList<>();
     private List<FactorLayerItemVO> factors = new ArrayList<>();
+    /** 基本面总因子之外，金融行业与普通企业两套口径的独立诊断结果。 */
+    private List<FactorLayerItemVO> fundamentalSegmentValidations = new ArrayList<>();
     private List<FactorCorrelationVO> correlations = new ArrayList<>();
     /** 按行业、风格、流动性代理分组观察综合评分分层是否稳定。 */
     private List<GroupStabilityVO> groupStabilities = new ArrayList<>();
@@ -136,6 +146,7 @@ public class FactorLayerValidationResultVO {
         private BigDecimal topKTransactionCostPct;
         private String conclusion;
         private List<FactorLayerItemVO> factors = new ArrayList<>();
+        private List<FactorLayerItemVO> fundamentalSegmentValidations = new ArrayList<>();
     }
 
 
@@ -169,17 +180,22 @@ public class FactorLayerValidationResultVO {
     @Data
     public static class WalkForwardValidationVO {
         private String methodVersion;
+        private String searchMethodVersion;
         private Integer trainingTradingDays;
         private Integer labelEmbargoTradingDays;
         private Integer validationTradingDays;
         private Integer stepTradingDays;
         private Integer parameterCandidateCount;
+        private Integer coarseCandidateCount;
+        private Integer fineCandidateCount;
+        private Integer maximumWeightDrift;
         private Integer windowCount;
         private Integer completedWindowCount;
         private Integer qualifiedWindowCount;
         private Integer failedWindowCount;
         private Integer parameterChangeCount;
         private BigDecimal parameterChangeRatePct;
+        private BigDecimal averageNetSpreadPct;
         private BigDecimal averageNetTopKReturnPct;
         private BigDecimal averageRankIc;
         private BigDecimal averageTurnoverPct;
@@ -189,7 +205,63 @@ public class FactorLayerValidationResultVO {
         private String conclusion;
         private String conclusionLabel;
         private String note;
+        private FixedHoldoutValidationVO fixedHoldoutValidation;
         private List<WalkForwardWindowVO> windows = new ArrayList<>();
+    }
+
+    @Data
+    public static class FixedHoldoutValidationVO {
+        private Integer requiredTradingDays;
+        private Integer actualTradingDays;
+        private LocalDate developmentEndDate;
+        private LocalDate embargoStartDate;
+        private LocalDate embargoEndDate;
+        private LocalDate holdoutStartDate;
+        private LocalDate holdoutEndDate;
+        private Integer developmentValidDateCount;
+        private Integer holdoutValidDateCount;
+        private String selectedParameterCode;
+        private String selectedParameterName;
+        private String selectedWeightSignature;
+        private BigDecimal developmentObjectiveScore;
+        private BigDecimal developmentNetSpreadPct;
+        private BigDecimal developmentNetTopKReturnPct;
+        private BigDecimal developmentRankIc;
+        private BigDecimal developmentTurnoverPct;
+        private BigDecimal developmentMaxDrawdownPct;
+        private BigDecimal developmentIndustryConcentrationPct;
+        private Boolean developmentQualified;
+        /** COMPLETED / FAILED / INSUFFICIENT_DATA。 */
+        private String developmentStatus;
+        private List<String> developmentFailureReasons = new ArrayList<>();
+        private BigDecimal holdoutNetSpreadPct;
+        private BigDecimal holdoutNetTopKReturnPct;
+        private BigDecimal holdoutRankIc;
+        private BigDecimal holdoutTurnoverPct;
+        private BigDecimal holdoutMaxDrawdownPct;
+        private BigDecimal holdoutIndustryConcentrationPct;
+        private Boolean qualified;
+        /** COMPLETED / FAILED / INSUFFICIENT_DATA。 */
+        private String status;
+        private String statusLabel;
+        private List<String> failureReasons = new ArrayList<>();
+        private List<FixedHoldoutHorizonVO> horizonResults = new ArrayList<>();
+    }
+
+    @Data
+    public static class FixedHoldoutHorizonVO {
+        private Integer holdingDays;
+        private Integer validDateCount;
+        private BigDecimal netSpreadPct;
+        private BigDecimal netTopKReturnPct;
+        private BigDecimal rankIc;
+        private BigDecimal turnoverPct;
+        private BigDecimal maxDrawdownPct;
+        private BigDecimal industryConcentrationPct;
+        private Boolean qualified;
+        /** COMPLETED / FAILED / INSUFFICIENT_DATA。 */
+        private String status;
+        private List<String> failureReasons = new ArrayList<>();
     }
 
     @Data
@@ -208,6 +280,7 @@ public class FactorLayerValidationResultVO {
         private String selectedWeightSignature;
         private BigDecimal trainingObjectiveScore;
         private BigDecimal trainingNetTopKReturnPct;
+        private BigDecimal validationNetSpreadPct;
         private BigDecimal validationNetTopKReturnPct;
         private BigDecimal validationRankIc;
         private BigDecimal validationTurnoverPct;

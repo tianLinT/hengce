@@ -12,43 +12,76 @@ import java.util.List;
 @Component
 public class QuantFundamentalFactorScorer {
 
+    public static final String MODEL_FINANCIAL = "FINANCIAL";
+    public static final String MODEL_ORDINARY = "ORDINARY";
+
     public ScoreResult score(QuantFinancialMetricEntity metric) {
         ScoreResult result = new ScoreResult();
         if (metric == null) return result;
         boolean financialIndustry = isFinancialIndustry(metric.getIndustryName());
+        result.setFinancialIndustry(financialIndustry);
+        result.setModelCode(financialIndustry ? MODEL_FINANCIAL : MODEL_ORDINARY);
+        result.setModelName(financialIndustry ? "金融行业基本面" : "普通企业基本面");
+
         List<WeightedValue> values = new ArrayList<>();
-        add(values, metric.getRoePct(), financialIndustry ? 45 : 25, this::roeScore);
-        add(values, metric.getRevenueGrowthPct(), financialIndustry ? 20 : 15, this::growthScore);
-        add(values, metric.getNetProfitGrowthPct(), financialIndustry ? 35 : 20, this::growthScore);
-        if (!financialIndustry) {
+        if (financialIndustry) {
+            add(values, metric.getRoePct(), 50, this::roeScore);
+            add(values, metric.getRevenueGrowthPct(), 15, this::growthScore);
+            add(values, metric.getNetProfitGrowthPct(), 35, this::growthScore);
+        } else {
+            add(values, metric.getRoePct(), 25, this::roeScore);
+            add(values, metric.getRevenueGrowthPct(), 15, this::growthScore);
+            add(values, metric.getNetProfitGrowthPct(), 20, this::growthScore);
             add(values, metric.getOperatingCashRevenueRatio(), 15, this::cashRevenueScore);
             add(values, metric.getDebtRatioPct(), 10, this::debtScore);
             add(values, metric.getGrossMarginPct(), 8, this::marginScore);
             add(values, metric.getNetMarginPct(), 7, this::marginScore);
         }
-        if (values.size() < 2) return result;
+        result.setMetricCount(values.size());
+        result.setDescription(financialIndustry
+                ? "金融行业口径：ROE为核心，结合营收与净利润增长；不使用普通企业负债率和利润率阈值"
+                : "普通企业口径：ROE与成长性结合现金质量、负债率和利润率");
+
+        boolean sufficient = financialIndustry
+                ? metric.getRoePct() != null
+                    && (metric.getRevenueGrowthPct() != null || metric.getNetProfitGrowthPct() != null)
+                : values.size() >= 3 && hasOrdinaryCoreMetric(metric) && hasOrdinaryQualityMetric(metric);
+        if (!sufficient) {
+            result.setStatus("数据不足");
+            result.setDescription(result.getDescription() + (financialIndustry
+                    ? "；至少需要ROE和一项增长指标"
+                    : "；至少需要三项指标，且经营成长类和质量类均不可缺失"));
+            return result;
+        }
+
         int weightedTotal = values.stream().mapToInt(item -> item.score * item.weight).sum();
         int weightTotal = values.stream().mapToInt(item -> item.weight).sum();
         int rawScore = (int) Math.round((double) weightedTotal / weightTotal);
         result.setAvailable(true);
         result.setRawScore(rawScore);
-        result.setMetricCount(values.size());
-        result.setFinancialIndustry(financialIndustry);
         result.setStatus(rawScore >= 80 ? "优秀" : rawScore >= 65 ? "良好" : rawScore >= 50 ? "一般" : "偏弱");
-        result.setDescription(financialIndustry
-                ? "金融行业简化模型：ROE、营收增长和净利润增长"
-                : "ROE、成长性、现金质量、负债率和利润率");
         return result;
     }
 
     boolean isFinancialIndustry(String industryName) {
         String value = StringUtils.defaultString(industryName);
         return value.contains("银行") || value.contains("证券") || value.contains("券商")
-                || value.contains("保险") || value.contains("多元金融") || value.contains("金融服务");
+                || value.contains("保险") || value.contains("多元金融") || value.contains("非银金融")
+                || value.contains("金融服务") || value.contains("信托") || value.contains("期货");
     }
 
     private void add(List<WeightedValue> values, BigDecimal value, int weight, ValueScorer scorer) {
         if (value != null) values.add(new WeightedValue(weight, scorer.score(value.doubleValue())));
+    }
+
+    private boolean hasOrdinaryCoreMetric(QuantFinancialMetricEntity metric) {
+        return metric.getRoePct() != null || metric.getRevenueGrowthPct() != null
+                || metric.getNetProfitGrowthPct() != null;
+    }
+
+    private boolean hasOrdinaryQualityMetric(QuantFinancialMetricEntity metric) {
+        return metric.getOperatingCashRevenueRatio() != null || metric.getDebtRatioPct() != null
+                || metric.getGrossMarginPct() != null || metric.getNetMarginPct() != null;
     }
 
     private int roeScore(double value) {
@@ -113,6 +146,8 @@ public class QuantFundamentalFactorScorer {
         private int rawScore;
         private int metricCount;
         private boolean financialIndustry;
+        private String modelCode;
+        private String modelName;
         private String status;
         private String description;
     }

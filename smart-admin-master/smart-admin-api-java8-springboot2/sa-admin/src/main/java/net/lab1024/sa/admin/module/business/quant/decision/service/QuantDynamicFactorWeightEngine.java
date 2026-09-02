@@ -46,16 +46,34 @@ public class QuantDynamicFactorWeightEngine {
     public WeightResult calculate(QuantFactorConfigEntity baseConfig,
                                   FactorLayerValidationResultVO validation,
                                   Profile profile) {
+        return calculate(baseConfig, validation, profile, true);
+    }
+
+    public WeightResult calculate(QuantFactorConfigEntity baseConfig,
+                                  FactorLayerValidationResultVO validation,
+                                  Profile profile,
+                                  boolean fundamentalWeightSearchEnabled) {
         Profile safeProfile = profile == null ? Profile.BALANCED : profile;
         LinkedHashMap<String, Integer> baseWeights = readBaseWeights(baseConfig);
         normalizeBaseWeights(baseWeights);
         Map<String, FactorLayerValidationResultVO.FactorLayerItemVO> factorMap = factorMap(validation);
         LinkedHashMap<String, FactorEvidence> calculated = new LinkedHashMap<>();
-        for (String code : FACTOR_CODES) calculated.put(code, buildEvidence(code, factorMap.get(code)));
+        for (String code : FACTOR_CODES) {
+            FactorEvidence evidence = buildEvidence(code, factorMap.get(code));
+            if ("FUNDAMENTAL".equals(code) && !fundamentalWeightSearchEnabled) {
+                evidence.adjustable = false;
+                evidence.status = "FROZEN_COVERAGE";
+                for (FactorWeightEvidenceVO.WindowEvidenceVO window : evidence.windows) {
+                    window.setAdopted(false);
+                    window.setNote("基本面覆盖不足，未纳入动态权重");
+                }
+            }
+            calculated.put(code, evidence);
+        }
         applyCorrelationPenalty(calculated, validation == null ? null : validation.getCorrelations());
 
         List<FactorEvidence> available = new ArrayList<>();
-        for (FactorEvidence item : calculated.values()) if (item.available) available.add(item);
+        for (FactorEvidence item : calculated.values()) if (item.available && item.adjustable) available.add(item);
         BigDecimal meanSignal = available.isEmpty() ? BigDecimal.ZERO : available.stream()
                 .map(item -> item.signal).reduce(BigDecimal.ZERO, BigDecimal::add)
                 .divide(BigDecimal.valueOf(available.size()), 8, RoundingMode.HALF_UP);
@@ -63,7 +81,7 @@ public class QuantDynamicFactorWeightEngine {
         LinkedHashMap<String, Integer> weights = new LinkedHashMap<>(baseWeights);
         for (FactorEvidence item : calculated.values()) {
             int base = baseWeights.get(item.code);
-            if (!item.available) {
+            if (!item.available || !item.adjustable) {
                 item.targetWeight = base;
                 continue;
             }
@@ -154,7 +172,8 @@ public class QuantDynamicFactorWeightEngine {
             if (coefficient.compareTo(HIGH_CORRELATION) < 0) continue;
             FactorEvidence left = factors.get(normalizeCode(correlation.getFactorA()));
             FactorEvidence right = factors.get(normalizeCode(correlation.getFactorB()));
-            if (left == null || right == null || !left.available || !right.available) continue;
+            if (left == null || right == null || !left.available || !right.available
+                    || !left.adjustable || !right.adjustable) continue;
             FactorEvidence weaker = compareStrength(left, right) <= 0 ? left : right;
             BigDecimal penalty = coefficient.subtract(HIGH_CORRELATION)
                     .divide(BigDecimal.ONE.subtract(HIGH_CORRELATION), 8, RoundingMode.HALF_UP)
@@ -176,8 +195,10 @@ public class QuantDynamicFactorWeightEngine {
         int diff = 100 - weights.values().stream().mapToInt(Integer::intValue).sum();
         if (diff == 0) return;
         List<FactorEvidence> candidates = new ArrayList<>();
-        for (FactorEvidence factor : factors.values()) if (factor.available) candidates.add(factor);
-        if (candidates.isEmpty()) candidates.addAll(factors.values());
+        for (FactorEvidence factor : factors.values()) {
+            if (factor.available && factor.adjustable) candidates.add(factor);
+        }
+        if (candidates.isEmpty()) for (FactorEvidence factor : factors.values()) if (factor.adjustable) candidates.add(factor);
         final boolean addWeight = diff > 0;
         candidates.sort((left, right) -> {
             int compared = addWeight ? right.signal.compareTo(left.signal) : left.signal.compareTo(right.signal);
@@ -224,7 +245,9 @@ public class QuantDynamicFactorWeightEngine {
         vo.setCorrelationPenaltyPct(scale(source.correlationPenalty.multiply(BigDecimal.valueOf(100))));
         vo.setEvidenceStatus(source.status);
         vo.setWindowEvidences(source.windows);
-        if (!source.available) {
+        if (!source.adjustable) {
+            vo.setConclusion("最新有效财务覆盖率低于70%，保持基础权重，不参与自动调权。");
+        } else if (!source.available) {
             vo.setConclusion("MISSING".equals(source.status)
                     ? "未找到滚动RankIC证据，保持基础权重。"
                     : "有效交易日不足，保持基础权重，不使用短样本追涨杀跌。");
@@ -377,6 +400,7 @@ public class QuantDynamicFactorWeightEngine {
         private final String code;
         private final String name;
         private boolean available;
+        private boolean adjustable = true;
         private String status = "MISSING";
         private int validDateCount;
         private BigDecimal signal = BigDecimal.ZERO;

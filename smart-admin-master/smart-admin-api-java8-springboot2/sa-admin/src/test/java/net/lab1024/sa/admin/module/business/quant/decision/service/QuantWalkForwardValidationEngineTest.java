@@ -25,7 +25,7 @@ class QuantWalkForwardValidationEngineTest {
     void windowMustKeepTrainingEmbargoAndValidationSeparated() {
         LocalDate start = LocalDate.of(2025, 1, 1);
         FactorLayerValidationResultVO.WalkForwardValidationVO result = engine.evaluate(
-                observations(start, 215, false), config(), form(), 5);
+                observations(start, 350, false), config(), form(), 5);
 
         assertTrue(result.getWindowCount() >= 3);
         FactorLayerValidationResultVO.WalkForwardWindowVO first = result.getWindows().get(0);
@@ -43,9 +43,9 @@ class QuantWalkForwardValidationEngineTest {
     void validationOutcomeMustNotInfluenceParameterSelectedFromTrainingWindow() {
         LocalDate start = LocalDate.of(2025, 1, 1);
         FactorLayerValidationResultVO.WalkForwardValidationVO positive = engine.evaluate(
-                observations(start, 160, false), config(), form(), 5);
+                observations(start, 350, false), config(), form(), 5);
         FactorLayerValidationResultVO.WalkForwardValidationVO reversedValidation = engine.evaluate(
-                observations(start, 160, true), config(), form(), 5);
+                observations(start, 350, true), config(), form(), 5);
 
         assertEquals(positive.getWindows().get(0).getSelectedParameterCode(),
                 reversedValidation.getWindows().get(0).getSelectedParameterCode());
@@ -63,13 +63,14 @@ class QuantWalkForwardValidationEngineTest {
         assertEquals(1, result.getWindowCount());
         assertEquals("INSUFFICIENT_DATA", result.getWindows().get(0).getStatus());
         assertFalse(result.getWindows().get(0).getFailureReasons().isEmpty());
+        assertEquals("INSUFFICIENT_DATA", result.getFixedHoldoutValidation().getStatus());
         assertEquals("NEED_MORE_DATA", result.getConclusion());
     }
 
     @Test
     void sourceOrderMustNotChangeWalkForwardResult() {
         List<QuantWalkForwardValidationEngine.Observation> source = observations(
-                LocalDate.of(2025, 1, 1), 190, false);
+                LocalDate.of(2025, 1, 1), 400, false);
         FactorLayerValidationResultVO.WalkForwardValidationVO ordered = engine.evaluate(
                 source, config(), form(), 5);
         Collections.reverse(source);
@@ -79,10 +80,132 @@ class QuantWalkForwardValidationEngineTest {
         assertEquals(ordered.getWindowCount(), reversed.getWindowCount());
         assertEquals(ordered.getAverageNetTopKReturnPct(), reversed.getAverageNetTopKReturnPct());
         assertEquals(ordered.getAverageRankIc(), reversed.getAverageRankIc());
+        assertEquals(ordered.getFixedHoldoutValidation().getSelectedWeightSignature(),
+                reversed.getFixedHoldoutValidation().getSelectedWeightSignature());
+        assertEquals(ordered.getFixedHoldoutValidation().getHoldoutRankIc(),
+                reversed.getFixedHoldoutValidation().getHoldoutRankIc());
         for (int index = 0; index < ordered.getWindows().size(); index++) {
             assertEquals(ordered.getWindows().get(index).getSelectedWeightSignature(),
                     reversed.getWindows().get(index).getSelectedWeightSignature());
         }
+    }
+
+    @Test
+    void boundedCoarseAndFineSearchMustKeepWeightsValid() {
+        FactorLayerValidationResultVO.WalkForwardValidationVO result = engine.evaluate(
+                observations(LocalDate.of(2025, 1, 1), 400, false), config(), form(), 5);
+
+        assertEquals(QuantWalkForwardValidationEngine.SEARCH_METHOD_VERSION, result.getSearchMethodVersion());
+        assertTrue(result.getCoarseCandidateCount() > 0);
+        assertTrue(result.getFineCandidateCount() > 0);
+        assertEquals(8, result.getMaximumWeightDrift());
+        Map<String, Integer> base = signatureWeights("TREND=24,MOMENTUM=16,VOLUME=12,RISK=16,STABILITY=12,FUNDAMENTAL=20");
+        for (FactorLayerValidationResultVO.WalkForwardWindowVO window : result.getWindows()) {
+            Map<String, Integer> selected = signatureWeights(window.getSelectedWeightSignature());
+            assertEquals(100, selected.values().stream().mapToInt(Integer::intValue).sum());
+            for (Map.Entry<String, Integer> entry : selected.entrySet()) {
+                assertTrue(Math.abs(entry.getValue() - base.get(entry.getKey())) <= 8);
+                if (!"FUNDAMENTAL".equals(entry.getKey())) assertTrue(entry.getValue() >= 5);
+            }
+        }
+    }
+
+    @Test
+    void fixedHoldoutMustBeIsolatedFromDevelopmentSelection() {
+        LocalDate start = LocalDate.of(2025, 1, 1);
+        FactorLayerValidationResultVO.WalkForwardValidationVO positive = engine.evaluate(
+                observations(start, 400, false), config(), form(), 5);
+        FactorLayerValidationResultVO.WalkForwardValidationVO reversedHoldout = engine.evaluate(
+                observationsWithReverseFrom(start, 400, 274), config(), form(), 5);
+
+        FactorLayerValidationResultVO.FixedHoldoutValidationVO positiveHoldout =
+                positive.getFixedHoldoutValidation();
+        FactorLayerValidationResultVO.FixedHoldoutValidationVO negativeHoldout =
+                reversedHoldout.getFixedHoldoutValidation();
+        assertEquals(126, positiveHoldout.getRequiredTradingDays());
+        assertEquals(126, positiveHoldout.getActualTradingDays());
+        assertEquals(start.plusDays(268), positiveHoldout.getDevelopmentEndDate());
+        assertEquals(start.plusDays(269), positiveHoldout.getEmbargoStartDate());
+        assertEquals(start.plusDays(273), positiveHoldout.getEmbargoEndDate());
+        assertEquals(start.plusDays(274), positiveHoldout.getHoldoutStartDate());
+        assertEquals(start.plusDays(399), positiveHoldout.getHoldoutEndDate());
+        assertEquals(positiveHoldout.getSelectedWeightSignature(), negativeHoldout.getSelectedWeightSignature());
+        assertEquals("COMPLETED", positiveHoldout.getDevelopmentStatus());
+        assertTrue(positiveHoldout.getDevelopmentQualified());
+        assertTrue(positiveHoldout.getDevelopmentNetSpreadPct().compareTo(BigDecimal.ZERO) > 0);
+        assertTrue(positiveHoldout.getDevelopmentRankIc().compareTo(BigDecimal.ZERO) > 0);
+        assertTrue(positiveHoldout.getHoldoutRankIc().compareTo(BigDecimal.ZERO) > 0);
+        assertTrue(negativeHoldout.getHoldoutRankIc().compareTo(BigDecimal.ZERO) < 0);
+        assertEquals("COMPLETED", positiveHoldout.getStatus());
+        assertEquals("FAILED", negativeHoldout.getStatus());
+        assertEquals("UNSTABLE", reversedHoldout.getConclusion());
+        assertTrue(positive.getWindows().stream().allMatch(
+                window -> !window.getValidationEndDate().isAfter(positiveHoldout.getDevelopmentEndDate())));
+    }
+
+    @Test
+    void fixedHoldoutMustReportAndGateMultipleHorizons() {
+        LocalDate start = LocalDate.of(2025, 1, 1);
+        Map<Integer, List<QuantWalkForwardValidationEngine.Observation>> twoPassed = new LinkedHashMap<>();
+        twoPassed.put(5, observations(start, 400, false));
+        twoPassed.put(10, observations(start, 400, false));
+        twoPassed.put(20, observationsWithReverseFrom(start, 400, 274));
+        FactorLayerValidationResultVO.WalkForwardValidationVO accepted =
+                engine.evaluate(twoPassed, 5, config(), form(), 20);
+
+        assertEquals(3, accepted.getFixedHoldoutValidation().getHorizonResults().size());
+        assertTrue(accepted.getFixedHoldoutValidation().getQualified());
+        FactorLayerValidationResultVO.FixedHoldoutHorizonVO failedHorizon =
+                accepted.getFixedHoldoutValidation().getHorizonResults().stream()
+                        .filter(item -> item.getHoldingDays() == 20).findFirst().orElseThrow(AssertionError::new);
+        assertEquals("FAILED", failedHorizon.getStatus());
+        assertFalse(failedHorizon.getFailureReasons().isEmpty());
+        assertTrue(failedHorizon.getNetSpreadPct().compareTo(BigDecimal.ZERO) < 0);
+        assertTrue(failedHorizon.getRankIc().compareTo(BigDecimal.ZERO) < 0);
+        assertTrue(failedHorizon.getTurnoverPct() != null);
+        assertTrue(failedHorizon.getMaxDrawdownPct() != null);
+        assertTrue(failedHorizon.getIndustryConcentrationPct() != null);
+
+        Map<Integer, List<QuantWalkForwardValidationEngine.Observation>> primaryFailed = new LinkedHashMap<>();
+        primaryFailed.put(5, observationsWithReverseFrom(start, 400, 274));
+        primaryFailed.put(10, observations(start, 400, false));
+        primaryFailed.put(20, observations(start, 400, false));
+        FactorLayerValidationResultVO.WalkForwardValidationVO rejected =
+                engine.evaluate(primaryFailed, 5, config(), form(), 20);
+
+        assertFalse(rejected.getFixedHoldoutValidation().getQualified());
+        assertEquals("UNSTABLE", rejected.getConclusion());
+        assertTrue(rejected.getFixedHoldoutValidation().getFailureReasons().stream()
+                .anyMatch(item -> item.contains("主周期T+5")));
+    }
+
+    @Test
+    void frozenFundamentalSearchMustKeepBaseWeightInEverySelectedCandidate() {
+        LocalDate start = LocalDate.of(2025, 1, 1);
+        Map<Integer, List<QuantWalkForwardValidationEngine.Observation>> horizons = new LinkedHashMap<>();
+        horizons.put(5, observations(start, 400, false));
+        horizons.put(10, observations(start, 400, false));
+        horizons.put(20, observations(start, 400, false));
+
+        FactorLayerValidationResultVO.WalkForwardValidationVO result =
+                engine.evaluate(horizons, 5, config(), form(), 20, false);
+
+        for (FactorLayerValidationResultVO.WalkForwardWindowVO window : result.getWindows()) {
+            if (window.getSelectedWeightSignature() == null) continue;
+            assertEquals(Integer.valueOf(20),
+                    signatureWeights(window.getSelectedWeightSignature()).get("FUNDAMENTAL"));
+        }
+        assertEquals(Integer.valueOf(20), signatureWeights(result.getFixedHoldoutValidation()
+                .getSelectedWeightSignature()).get("FUNDAMENTAL"));
+    }
+
+    private Map<String, Integer> signatureWeights(String signature) {
+        Map<String, Integer> result = new LinkedHashMap<>();
+        for (String item : signature.split(",")) {
+            String[] pair = item.split("=");
+            result.put(pair[0], Integer.parseInt(pair[1]));
+        }
+        return result;
     }
 
     private FactorLayerValidationForm form() {
@@ -111,10 +234,15 @@ class QuantWalkForwardValidationEngineTest {
 
     private List<QuantWalkForwardValidationEngine.Observation> observations(
             LocalDate start, int dateCount, boolean reverseValidation) {
+        return observationsWithReverseFrom(start, dateCount, reverseValidation ? 131 : null);
+    }
+
+    private List<QuantWalkForwardValidationEngine.Observation> observationsWithReverseFrom(
+            LocalDate start, int dateCount, Integer reverseFromIndex) {
         List<QuantWalkForwardValidationEngine.Observation> result = new ArrayList<>();
         for (int dateIndex = 0; dateIndex < dateCount; dateIndex++) {
             LocalDate date = start.plusDays(dateIndex);
-            boolean reverse = reverseValidation && dateIndex >= 131;
+            boolean reverse = reverseFromIndex != null && dateIndex >= reverseFromIndex;
             for (int securityIndex = 0; securityIndex < 20; securityIndex++) {
                 int order = reverse ? 19 - securityIndex : securityIndex;
                 BigDecimal relativeReturn = BigDecimal.valueOf((order - 9.5) / 100.0);

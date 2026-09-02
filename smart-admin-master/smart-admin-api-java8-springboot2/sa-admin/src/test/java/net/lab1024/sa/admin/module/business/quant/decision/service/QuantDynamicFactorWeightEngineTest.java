@@ -115,6 +115,24 @@ class QuantDynamicFactorWeightEngineTest {
         assertNotNull(evidence.getConclusion());
     }
 
+    @Test
+    void frozenFundamentalWeightMustRemainAtZeroWhenCoverageIsInsufficient() {
+        QuantFactorConfigEntity config = baseConfig();
+        config.setStabilityWeight(35);
+        config.setFundamentalWeight(0);
+
+        QuantDynamicFactorWeightEngine.WeightResult result = engine.calculate(
+                config, validation(), QuantDynamicFactorWeightEngine.Profile.AGGRESSIVE, false);
+
+        assertEquals(Integer.valueOf(0), result.getWeights().get("FUNDAMENTAL"));
+        assertEquals("FROZEN_COVERAGE", evidence(result, "FUNDAMENTAL").getEvidenceStatus());
+        assertEquals(Integer.valueOf(0), evidence(result, "FUNDAMENTAL").getWeightChange());
+        assertTrue(evidence(result, "FUNDAMENTAL").getConclusion().contains("覆盖率低于70%"));
+        assertTrue(evidence(result, "FUNDAMENTAL").getWindowEvidences().stream()
+                .allMatch(item -> Boolean.FALSE.equals(item.getAdopted())));
+        assertEquals(100, total(result.getWeights()));
+    }
+
     private FactorLayerValidationResultVO validation() {
         return validation(252);
     }

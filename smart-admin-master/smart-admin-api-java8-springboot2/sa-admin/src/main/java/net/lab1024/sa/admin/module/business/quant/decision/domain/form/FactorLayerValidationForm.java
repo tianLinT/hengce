@@ -70,7 +70,7 @@ public class FactorLayerValidationForm {
     @Min(1)
     @Max(24)
     private Integer walkForwardMaxWindows = 12;
-    /** 因子权重局部搜索步长；只允许单因子小幅转移。 */
+    /** 因子权重细搜步长；先执行有界粗搜，再围绕训练窗粗搜最优解做守恒迁移。 */
     @Min(1)
     @Max(5)
     private Integer walkForwardWeightStep = 2;

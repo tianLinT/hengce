@@ -74,6 +74,10 @@ public class QuantDecisionEngine {
         if (fundamentalWeight > 0 && stockSecurity && financialMetricService != null) {
             financialMetric = financialMetricService.findLatestAvailable(quotes.get(index).getSecurityId(), quotes.get(index).getTradeDate());
             fundamental = fundamentalFactorScorer.score(financialMetric);
+            if (fundamental != null) {
+                metrics.setFundamentalModelCode(fundamental.getModelCode());
+                metrics.setFundamentalModelName(fundamental.getModelName());
+            }
         }
         boolean fundamentalAvailable = fundamental != null && fundamental.isAvailable();
         int[] effectiveTechnicalWeights = fundamentalAvailable
@@ -116,10 +120,15 @@ public class QuantDecisionEngine {
         int fundamentalScore = 0;
         if (fundamentalWeight > 0) {
             String status = fundamentalAvailable ? fundamental.getStatus()
+                    : fundamental != null && financialMetric != null ? fundamental.getStatus()
                     : stockSecurity ? "暂无可用财报" : "非股票不适用";
             String description = fundamentalAvailable
                     ? financialMetric.getReportDate() + "报告期，" + financialMetric.getDisclosureDate() + "披露；" + fundamental.getDescription()
-                    : stockSecurity ? "缺少在评分日前已披露且至少包含两项有效指标的财报，不作零分惩罚" : "ETF、可转债等非股票标的不强行使用财报基本面，基本面权重自动回配技术因子";
+                    : fundamental != null && financialMetric != null
+                    ? financialMetric.getReportDate() + "报告期，" + financialMetric.getDisclosureDate()
+                        + "披露；" + fundamental.getDescription() + "，基本面权重已回配技术因子"
+                    : stockSecurity ? "缺少在评分日前已披露的有效财报，不作零分惩罚"
+                    : "ETF、可转债等非股票标的不强行使用财报基本面，基本面权重自动回配技术因子";
             int maxScore = fundamentalAvailable ? fundamentalWeight : 0;
             fundamentalScore = fundamentalAvailable ? weightedScore(fundamental.getRawScore(), 100, fundamentalWeight) : 0;
             metrics.getFactors().add(new FactorScoreVO("FUNDAMENTAL", "基本面", fundamentalScore, maxScore, status,
@@ -334,6 +343,8 @@ public class QuantDecisionEngine {
         private boolean fundamentalAvailable;
         private java.time.LocalDate financialReportDate;
         private java.time.LocalDate financialDisclosureDate;
+        private String fundamentalModelCode;
+        private String fundamentalModelName;
         private List<FactorScoreVO> factors = new ArrayList<>();
     }
 }

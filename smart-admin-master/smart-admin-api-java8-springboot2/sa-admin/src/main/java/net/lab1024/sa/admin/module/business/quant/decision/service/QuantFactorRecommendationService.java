@@ -18,6 +18,8 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactor
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactorRecommendationResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactorRecommendationRunVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactorRecommendationVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantFinancialDataAuditVO;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantFinancialDataAuditService;
 import net.lab1024.sa.admin.util.AdminRequestUtil;
 import net.lab1024.sa.base.common.util.SmartBeanUtil;
 import org.springframework.stereotype.Service;
@@ -56,6 +58,10 @@ public class QuantFactorRecommendationService {
     private QuantFactorRecommendationRunDao recommendationRunDao;
     @Resource
     private QuantPortfolioBacktestService portfolioBacktestService;
+    @Resource
+    private QuantFactorRecommendationReadinessEvaluator readinessEvaluator;
+    @Resource
+    private QuantFinancialDataAuditService financialDataAuditService;
 
     public QuantFactorRecommendationResultVO recommend() {
         QuantFactorConfigEntity anchor = factorConfigService.getConfig();
@@ -77,10 +83,14 @@ public class QuantFactorRecommendationService {
             result.setTrainingStartDate(validation.getStartDate());
             result.setTrainingEndDate(validation.getEndDate());
         }
-        result.getRecommendations().add(buildRobust(anchor, summary, validation));
-        result.getRecommendations().add(buildBalanced(anchor, summary, validation));
-        result.getRecommendations().add(buildAggressive(anchor, summary, validation));
-        attachBacktestEvidence(result.getRecommendations());
+        decorateReadiness(result, anchor, validation);
+        if (canGenerateObservationCandidates(result)) {
+            boolean fundamentalWeightSearchEnabled = Boolean.TRUE.equals(result.getFundamentalWeightSearchEnabled());
+            result.getRecommendations().add(buildRobust(anchor, summary, validation, fundamentalWeightSearchEnabled));
+            result.getRecommendations().add(buildBalanced(anchor, summary, validation, fundamentalWeightSearchEnabled));
+            result.getRecommendations().add(buildAggressive(anchor, summary, validation, fundamentalWeightSearchEnabled));
+            attachBacktestEvidence(result.getRecommendations());
+        }
         result.setRecommendationRunId(persistRecommendationRun(anchor, active, summary, result));
         return result;
     }
@@ -106,10 +116,12 @@ public class QuantFactorRecommendationService {
     }
 
     private QuantFactorRecommendationVO buildRobust(QuantFactorConfigEntity anchor, EvidenceSummary evidence,
-                                                     FactorLayerValidationResultVO validation) {
+                                                     FactorLayerValidationResultVO validation,
+                                                     boolean fundamentalWeightSearchEnabled) {
         QuantFactorConfigEntity config = copy(anchor);
         QuantDynamicFactorWeightEngine.WeightResult weights = applyDynamicWeights(
-                config, anchor, validation, QuantDynamicFactorWeightEngine.Profile.ROBUST);
+                config, anchor, validation, QuantDynamicFactorWeightEngine.Profile.ROBUST,
+                fundamentalWeightSearchEnabled);
         config.setBuyScore(clamp(value(anchor.getBuyScore()) + 3, 60, 95));
         config.setHoldScore(clamp(value(anchor.getHoldScore()) + 2, 45, config.getBuyScore() - 5));
         config.setSellScore(clamp(value(anchor.getSellScore()) + 2, 25, config.getHoldScore() - 5));
@@ -131,10 +143,12 @@ public class QuantFactorRecommendationService {
     }
 
     private QuantFactorRecommendationVO buildBalanced(QuantFactorConfigEntity anchor, EvidenceSummary evidence,
-                                                       FactorLayerValidationResultVO validation) {
+                                                       FactorLayerValidationResultVO validation,
+                                                       boolean fundamentalWeightSearchEnabled) {
         QuantFactorConfigEntity config = copy(anchor);
         QuantDynamicFactorWeightEngine.WeightResult weights = applyDynamicWeights(
-                config, anchor, validation, QuantDynamicFactorWeightEngine.Profile.BALANCED);
+                config, anchor, validation, QuantDynamicFactorWeightEngine.Profile.BALANCED,
+                fundamentalWeightSearchEnabled);
         QuantFactorRecommendationVO vo = base("BALANCED", "均衡型",
                 "综合60/120/252日证据，在稳定性与适应近期市场之间保持平衡。", config, evidence, weights, validation);
         vo.setSuitableMarket("常规行情、参数证据不足但不希望大幅偏离当前策略时");
@@ -148,10 +162,12 @@ public class QuantFactorRecommendationService {
     }
 
     private QuantFactorRecommendationVO buildAggressive(QuantFactorConfigEntity anchor, EvidenceSummary evidence,
-                                                         FactorLayerValidationResultVO validation) {
+                                                         FactorLayerValidationResultVO validation,
+                                                         boolean fundamentalWeightSearchEnabled) {
         QuantFactorConfigEntity config = copy(anchor);
         QuantDynamicFactorWeightEngine.WeightResult weights = applyDynamicWeights(
-                config, anchor, validation, QuantDynamicFactorWeightEngine.Profile.AGGRESSIVE);
+                config, anchor, validation, QuantDynamicFactorWeightEngine.Profile.AGGRESSIVE,
+                fundamentalWeightSearchEnabled);
         config.setBuyScore(clamp(value(anchor.getBuyScore()) - 2, 55, 90));
         config.setHoldScore(clamp(value(anchor.getHoldScore()) - 1, 40, config.getBuyScore() - 5));
         config.setSellScore(clamp(value(anchor.getSellScore()) - 1, 20, config.getHoldScore() - 5));
@@ -215,8 +231,10 @@ public class QuantFactorRecommendationService {
             QuantFactorConfigEntity target,
             QuantFactorConfigEntity anchor,
             FactorLayerValidationResultVO validation,
-            QuantDynamicFactorWeightEngine.Profile profile) {
-        QuantDynamicFactorWeightEngine.WeightResult result = dynamicWeightEngine.calculate(anchor, validation, profile);
+            QuantDynamicFactorWeightEngine.Profile profile,
+            boolean fundamentalWeightSearchEnabled) {
+        QuantDynamicFactorWeightEngine.WeightResult result = dynamicWeightEngine.calculate(
+                anchor, validation, profile, fundamentalWeightSearchEnabled);
         Map<String, Integer> weights = result.getWeights();
         target.setTrendWeight(weights.get("TREND"));
         target.setMomentumWeight(weights.get("MOMENTUM"));
@@ -307,6 +325,68 @@ public class QuantFactorRecommendationService {
 
     private BigDecimal defaultDecimal(BigDecimal value, String fallback) {
         return value == null ? new BigDecimal(fallback) : value;
+    }
+
+    private void decorateReadiness(QuantFactorRecommendationResultVO result,
+                                   QuantFactorConfigEntity anchor,
+                                   FactorLayerValidationResultVO validation) {
+        LocalDate cutoffDate = result.getDataCutoffDate() == null
+                ? LocalDate.now() : result.getDataCutoffDate();
+        QuantFinancialDataAuditVO audit = financialDataAuditService.audit(cutoffDate);
+        result.setFinancialDataAudit(audit);
+        int listedStockCount = audit == null ? 0 : audit.getListedStockCount();
+        int financialCoveredStockCount = audit == null ? 0 : audit.getUsableStockCount();
+        readinessEvaluator.decorate(result, anchor, validation, listedStockCount, financialCoveredStockCount);
+        appendFinancialAuditWarnings(result, audit);
+    }
+
+    private void appendFinancialAuditWarnings(QuantFactorRecommendationResultVO result,
+                                              QuantFinancialDataAuditVO audit) {
+        if (audit == null || "ERROR".equals(audit.getStatus())) {
+            addUnique(result.getReadinessWarnings(), "财务质量审计失败，新鲜度、字段完整度和行业覆盖暂不可确认。");
+            addUnique(result.getNextActions(), "检查标准财务表与聚合查询后重新刷新参数推荐。");
+            return;
+        }
+        BigDecimal minimum = QuantFactorRecommendationReadinessEvaluator.MINIMUM_FINANCIAL_COVERAGE_PCT;
+        if (audit.getFreshCoveragePct().compareTo(minimum) < 0) {
+            addUnique(result.getReadinessWarnings(), "近" + audit.getFreshnessMaxAgeDays()
+                    + "天财报覆盖仅" + audit.getFreshCoveragePct() + "%，部分基本面证据已经陈旧。");
+        }
+        if (audit.getCompleteCoveragePct().compareTo(minimum) < 0) {
+            addUnique(result.getReadinessWarnings(), "最新财报至少" + audit.getMinimumCompleteFieldCount()
+                    + "/" + audit.getTotalFieldCount() + "项有效字段的覆盖仅"
+                    + audit.getCompleteCoveragePct() + "%，平均字段完整度"
+                    + audit.getAverageFieldCompletenessPct() + "%。");
+        }
+        if (audit.getClassifiedStockCoveragePct().compareTo(new BigDecimal("90.00")) < 0) {
+            addUnique(result.getReadinessWarnings(), "可审计行业的股票覆盖仅"
+                    + audit.getClassifiedStockCoveragePct() + "%，行业分布判断仍有缺口。");
+        }
+        if (audit.getQualifiedIndustryCoveragePct().compareTo(minimum) < 0) {
+            addUnique(result.getReadinessWarnings(), "仅" + audit.getQualifiedIndustryCount() + "/"
+                    + audit.getAuditedIndustryCount() + "个行业达到70%财务覆盖，基本面证据存在行业偏斜。");
+            if (audit.getWeakIndustries() != null && !audit.getWeakIndustries().isEmpty()) {
+                String names = audit.getWeakIndustries().stream()
+                        .map(QuantFinancialDataAuditVO.IndustryCoverageVO::getIndustryName)
+                        .filter(name -> name != null && !name.trim().isEmpty())
+                        .limit(5).collect(java.util.stream.Collectors.joining("、"));
+                if (!names.isEmpty()) addUnique(result.getNextActions(), "优先补齐低覆盖行业：" + names + "。");
+            }
+        }
+    }
+
+    private void addUnique(List<String> values, String value) {
+        if (values != null && value != null && !value.trim().isEmpty() && !values.contains(value)) {
+            values.add(value);
+        }
+    }
+
+    boolean canGenerateObservationCandidates(QuantFactorRecommendationResultVO result) {
+        return result != null
+                && Boolean.TRUE.equals(result.getRecommendationAvailable())
+                && Boolean.TRUE.equals(result.getTrainingQualified())
+                && Boolean.TRUE.equals(result.getFixedHoldoutQualified())
+                && Boolean.TRUE.equals(result.getWalkForwardQualified());
     }
 
     private void attachBacktestEvidence(List<QuantFactorRecommendationVO> recommendations) {
@@ -498,6 +578,9 @@ public class QuantFactorRecommendationService {
 
     private Set<String> collectRiskTags(QuantFactorRecommendationResultVO result) {
         Set<String> tags = new LinkedHashSet<>();
+        if (result != null && result.getBlockingReasons() != null) {
+            tags.addAll(result.getBlockingReasons());
+        }
         if (result != null && result.getRecommendations() != null) {
             for (QuantFactorRecommendationVO item : result.getRecommendations()) {
                 if (item != null && item.getRiskTags() != null) tags.addAll(item.getRiskTags());
