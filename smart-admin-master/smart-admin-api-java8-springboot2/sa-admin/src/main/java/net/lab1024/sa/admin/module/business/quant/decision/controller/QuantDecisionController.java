@@ -22,6 +22,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.StockDecisi
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactorScoreSnapshotVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayerValidationResultVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayerValidationTaskStatusVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RollingBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioBacktestRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRollingBacktestRunEntity;
@@ -29,6 +30,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFa
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantDecisionService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorScoreSnapshotService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorLayerValidationService;
+import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorLayerValidationTaskService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantBacktestUniverseService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantPortfolioBacktestService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantRollingBacktestService;
@@ -63,6 +65,8 @@ public class QuantDecisionController {
     private QuantFactorScoreSnapshotService factorScoreSnapshotService;
     @Resource
     private QuantFactorLayerValidationService factorLayerValidationService;
+    @Resource
+    private QuantFactorLayerValidationTaskService factorLayerValidationTaskService;
 
     @GetMapping("/overview")
     @Operation(summary = "查询当前用户持仓总览", description = "按最新可用行情计算持仓市值、累计浮盈亏和账户仓位；forceRefresh=true时优先刷新行情。")
@@ -126,6 +130,25 @@ public class QuantDecisionController {
         return factorLayerValidationService.validate(form);
     }
 
+    @PostMapping("/factor-layer/validation-task/start")
+    @Operation(summary = "启动因子分层收益验证任务", description = "在后台串行执行耗时验证，避免网关超时中断。")
+    @SaCheckPermission("quant:decision:analyze")
+    public ResponseDTO<FactorLayerValidationTaskStatusVO> startFactorLayerValidationTask(
+            @RequestBody @Valid FactorLayerValidationForm form) {
+        Long employeeId = AdminRequestUtil.getRequestUserId();
+        if (employeeId == null) return ResponseDTO.userErrorParam("无法获取当前登录用户");
+        if (!factorLayerValidationTaskService.startAsync(form, employeeId)) {
+            return ResponseDTO.userErrorParam("已有横截面因子验证正在运行，请等待当前任务完成");
+        }
+        return ResponseDTO.ok(factorLayerValidationTaskService.getStatus(employeeId));
+    }
+
+    @GetMapping("/factor-layer/validation-task/status")
+    @Operation(summary = "查询因子分层收益验证任务状态")
+    @SaCheckPermission("quant:decision:query")
+    public ResponseDTO<FactorLayerValidationTaskStatusVO> factorLayerValidationTaskStatus() {
+        return ResponseDTO.ok(factorLayerValidationTaskService.getStatus(AdminRequestUtil.getRequestUserId()));
+    }
     @PostMapping("/backtest")
     @Operation(summary = "执行个股历史回测", description = "使用指定标的的历史日K验证当前决策规则，返回收益、回撤和交易明细。")
     @SaCheckPermission("quant:decision:analyze")

@@ -74,4 +74,18 @@ public interface QuantCandidateRankSnapshotDao extends BaseMapper<QuantCandidate
             "ORDER BY COALESCE(outcome_update_time, '1970-01-01'), quote_date, snapshot_id LIMIT #{limit}")
     List<QuantCandidateRankSnapshotEntity> selectPendingOutcomes(@Param("latestDate") LocalDate latestDate,
                                                                   @Param("limit") int limit);
-}
+
+    @Select({
+            "<script>",
+            "SELECT * FROM t_quant_candidate_rank_snapshot",
+            "WHERE owner_id = 0 AND selected_flag = 1",
+            "  AND quote_date &gt;= #{startDate}",
+            "<if test=\"securityType != null and securityType != '' and securityType != 'ALL'\">",
+            "  AND security_type = #{securityType}",
+            "</if>",
+            "ORDER BY quote_date, rank_no, snapshot_id",
+            "</script>"
+    })
+    List<QuantCandidateRankSnapshotEntity> selectForwardValidationRows(
+            @Param("securityType") String securityType,
+            @Param("startDate") LocalDate startDate);}

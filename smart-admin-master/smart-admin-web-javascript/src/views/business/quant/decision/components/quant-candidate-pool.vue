@@ -11,6 +11,7 @@
       </a-tooltip>
       <a-button type="primary" :loading="loading" @click="scan"><ScanOutlined />{{ form.mode === 'INTRADAY' ? '盘中复评' : '扫描候选' }}</a-button>
       <a-button :disabled="!pool.candidates.length" @click="exportExcel"><DownloadOutlined />导出Excel</a-button>
+      <a-button @click="openForwardValidation"><BarChartOutlined />前向验证</a-button>
     </div>
 
     <a-alert :type="pool.generatedTime && pool.fullMarketComparable === false ? 'warning' : 'info'" show-icon :message="pool.dataNote || '收盘筛选使用正式日K；盘中判断只对收盘预选结果进行实时临时复评。'" />
@@ -137,12 +138,44 @@
       </template>
       <template #emptyText><a-empty :description="emptyDescription" /></template>
     </a-table>
+    <a-modal v-model:open="forwardVisible" width="900px" title="正式候选前向验证" :footer="null">
+      <a-spin :spinning="forwardLoading">
+        <a-alert :type="forwardAlertType" show-icon :message="forwardSummary.conclusion || '等待数据'"
+          :description="forwardSummary.note || '尚无可展示的正式候选前向结果。'" />
+        <div class="forward-overview">
+          <div><span>正式快照日</span><strong>{{ forwardSummary.snapshotDays || 0 }}</strong><small>{{ forwardSummary.startDate || '--' }} 至 {{ forwardSummary.endDate || '--' }}</small></div>
+          <div><span>入选记录</span><strong>{{ forwardSummary.selectedCount || 0 }}</strong><small>{{ forwardSummary.securityType || form.securityType }}</small></div>
+          <div><span>平均行业集中度</span><strong>{{ formatPct(forwardSummary.averageIndustryConcentrationPct) }}</strong><small>最高 {{ formatPct(forwardSummary.maximumIndustryConcentrationPct) }}</small></div>
+          <div><span>挑战者样本</span><strong>{{ forwardSummary.challenger?.sampleCount || 0 }}</strong><small>{{ forwardSummary.challenger?.modelVersion || '尚无线上观察样本' }}</small></div>
+        </div>
+        <div class="forward-horizons">
+          <div v-for="item in forwardSummary.horizons || []" :key="item.holdingDays">
+            <span>{{ item.holdingDays }}个交易日</span>
+            <strong :class="priceClass(item.averageExcessPct)">{{ signedPct(item.averageExcessPct) }}</strong>
+            <small>平均超额 · 命中 {{ formatPct(item.hitRatePct) }} · 样本 {{ item.sampleCount || 0 }}</small>
+          </div>
+        </div>
+        <a-table class="forward-table" size="small" row-key="quoteDate" :columns="forwardColumns"
+          :data-source="forwardSummary.dailyTrends || []" :pagination="{ pageSize: 10, showSizeChanger: false }" :scroll="{ x: 720 }">
+          <template #bodyCell="{ column, record }">
+            <template v-if="String(column.dataIndex).includes('Excess')"><span :class="priceClass(record[column.dataIndex])">{{ signedPct(record[column.dataIndex]) }}</span></template>
+            <template v-else-if="String(column.dataIndex).includes('HitRate') || column.dataIndex === 'industryConcentrationPct'">{{ formatPct(record[column.dataIndex]) }}</template>
+          </template>
+        </a-table>
+        <div class="forward-details">
+          <section><strong>行业分布</strong><div><a-tag v-for="item in forwardSummary.topIndustries || []" :key="item.name">{{ item.name }} · {{ item.count }}</a-tag><span v-if="!(forwardSummary.topIndustries || []).length">暂无样本</span></div></section>
+          <section><strong>失效原因</strong><div><a-tag v-for="item in forwardSummary.invalidationReasons || []" :key="item.name" color="orange">{{ item.name }} · {{ item.count }}</a-tag><span v-if="!(forwardSummary.invalidationReasons || []).length">暂无记录</span></div></section>
+        </div>
+        <a-alert class="challenger-note" type="info" show-icon message="挑战者旁路对照"
+          :description="forwardSummary.challenger?.note || '挑战者仅用于观察，不参与正式候选排序。'" />
+      </a-spin>
+    </a-modal>
   </div>
 </template>
 
 <script setup>
   import { computed, reactive, ref } from 'vue';
-  import { DownloadOutlined, LineChartOutlined, ScanOutlined } from '@ant-design/icons-vue';
+  import { BarChartOutlined, DownloadOutlined, LineChartOutlined, ScanOutlined } from '@ant-design/icons-vue';
   import { quantCandidateApi } from '/@/api/business/quant/quant-candidate-api';
   import { smartSentry } from '/@/lib/smart-sentry';
   import { message } from 'ant-design-vue';
@@ -152,7 +185,23 @@
   const minAverageAmountWan = ref(0);
   const form = reactive({ mode: 'CLOSE', securityType: 'STOCK', minScore: 50, limit: 20 });
   const pool = reactive({ mode: 'CLOSE', quoteDate: '', realtimeQuoteTime: '', generatedTime: '', totalUniverseCount: 0, localDataSecurityCount: 0, coveragePct: 0, fullMarketComparable: false, scannedCount: 0, qualifiedCount: 0, closeQualifiedCount: 0, realtimeRequestedCount: 0, realtimeAvailableCount: 0, realtimeDelayedCount: 0, intradayAvailable: false, insufficientHistoryCount: 0, staleQuoteCount: 0, excludedNameCount: 0, lowLiquidityCount: 0, insufficientMetricCount: 0, belowScoreCount: 0, highestScore: undefined, fundFlowAvailable: false, scanScope: '', dataNote: '', diagnostics: [], buyAllowed: true, buyBlockReason: '', candidates: [] });
-  const modeOptions = [{ label: '收盘筛选', value: 'CLOSE' }, { label: '盘中判断', value: 'INTRADAY' }];
+  const forwardVisible = ref(false);
+  const forwardLoading = ref(false);
+  const forwardSummary = ref({ horizons: [], dailyTrends: [], topIndustries: [], invalidationReasons: [], challenger: {} });
+  const forwardColumns = [
+    { title: '评分日', dataIndex: 'quoteDate', width: 105, fixed: 'left' },
+    { title: '候选', dataIndex: 'sampleCount', width: 65, align: 'right' },
+    { title: '5日命中', dataIndex: 'forward5HitRatePct', width: 90, align: 'right' },
+    { title: '5日超额', dataIndex: 'forward5AverageExcessPct', width: 90, align: 'right' },
+    { title: '10日命中', dataIndex: 'forward10HitRatePct', width: 95, align: 'right' },
+    { title: '10日超额', dataIndex: 'forward10AverageExcessPct', width: 95, align: 'right' },
+    { title: '20日命中', dataIndex: 'forward20HitRatePct', width: 95, align: 'right' },
+    { title: '20日超额', dataIndex: 'forward20AverageExcessPct', width: 95, align: 'right' },
+    { title: '行业集中', dataIndex: 'industryConcentrationPct', width: 95, align: 'right' },
+  ];
+  const forwardAlertType = computed(() => forwardSummary.value.storageAvailable === false ? 'error'
+    : forwardSummary.value.conclusion === '阶段表现为正' ? 'success'
+      : forwardSummary.value.conclusion === '阶段表现偏弱' ? 'warning' : 'info');  const modeOptions = [{ label: '收盘筛选', value: 'CLOSE' }, { label: '盘中判断', value: 'INTRADAY' }];
   const typeOptions = [{ label: 'A股', value: 'STOCK' }, { label: 'ETF', value: 'ETF' }, { label: '全部', value: 'ALL' }];
   const columns = [
     { title: '#', dataIndex: 'rank', width: 52, fixed: 'left' }, { title: '标的', dataIndex: 'security', width: 190, fixed: 'left' },
@@ -223,6 +272,19 @@
     return record.industryRank ? `${industry} · 行业内第${record.industryRank}/${record.industryCandidateCount || '--'}` : industry;
   }
 
+
+  async function openForwardValidation() {
+    forwardVisible.value = true;
+    forwardLoading.value = true;
+    try {
+      const response = await quantCandidateApi.forwardValidation({ securityType: form.securityType, lookbackDays: 180 });
+      forwardSummary.value = response.data || {};
+    } catch (error) {
+      smartSentry.captureError(error);
+    } finally {
+      forwardLoading.value = false;
+    }
+  }
   function exportExcel() {
     if (!pool.candidates.length) return message.warning('请先扫描出候选股票');
     const rows = pool.candidates.map((item) => ({
@@ -373,6 +435,23 @@
     .candidate-toolbar :deep(.ant-input-number-group-wrapper), .candidate-toolbar :deep(.ant-segmented), .candidate-toolbar :deep(.ant-btn) { width: 100%; }
     .industry-pill-grid { grid-template-columns: 1fr; }
   }
+
+  .forward-overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 16px 0; }
+  .forward-overview > div { min-width: 0; padding: 11px; border-left: 3px solid #1677ff; background: #f7f9fc; }
+  .forward-overview span, .forward-overview small { display: block; color: #7b8490; font-size: 12px; }
+  .forward-overview strong { display: block; margin: 3px 0; color: #1f2937; font-size: 21px; }
+  .forward-overview small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .forward-horizons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .forward-horizons > div { padding: 13px; border: 1px solid #e5eaf0; border-radius: 8px; background: #fff; }
+  .forward-horizons span, .forward-horizons small { display: block; color: #7b8490; font-size: 12px; }
+  .forward-horizons strong { display: block; margin: 7px 0 3px; font-size: 23px; }
+  .forward-table { margin-top: 6px; }
+  .forward-details { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 16px; }
+  .forward-details section { padding: 12px; background: #f7f9fc; }
+  .forward-details section > strong { display: block; margin-bottom: 9px; color: #263142; }
+  .forward-details section > div { display: flex; flex-wrap: wrap; gap: 6px; color: #8a929c; }
+  .forward-details :deep(.ant-tag) { margin: 0; white-space: normal; }
+  .challenger-note { margin-top: 14px; }
 </style>
 
 

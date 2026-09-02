@@ -4,12 +4,16 @@ import cn.dev33.satoken.annotation.SaCheckPermission;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.CandidateQueryForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidateForwardValidationVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidatePoolVO;
+import net.lab1024.sa.admin.module.business.quant.decision.service.QuantCandidateForwardValidationService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantCandidateService;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import javax.annotation.Resource;
@@ -23,10 +27,21 @@ public class QuantCandidateController {
     @Resource
     private QuantCandidateService quantCandidateService;
 
+    @Resource
+    private QuantCandidateForwardValidationService forwardValidationService;
+
     @PostMapping("/scan")
     @Operation(summary = "扫描量化候选池", description = "扫描本地已有的前复权日K，按技术评分、流动性和板块资金共振筛选A股或ETF。")
     @SaCheckPermission("quant:decision:analyze")
     public ResponseDTO<CandidatePoolVO> scan(@RequestBody @Valid CandidateQueryForm form) {
         return quantCandidateService.scan(form);
     }
-}
+
+    @GetMapping("/forward-validation")
+    @Operation(summary = "正式候选前向验证", description = "汇总系统每日正式候选的5/10/20交易日真实收益、行业基准、失效原因和挑战者旁路结果。")
+    @SaCheckPermission("quant:decision:analyze")
+    public ResponseDTO<CandidateForwardValidationVO> forwardValidation(
+            @RequestParam(defaultValue = "STOCK") String securityType,
+            @RequestParam(defaultValue = "180") Integer lookbackDays) {
+        return ResponseDTO.ok(forwardValidationService.summary(securityType, lookbackDays));
+    }}

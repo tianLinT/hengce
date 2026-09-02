@@ -258,7 +258,7 @@
           <template v-else-if="column.dataIndex === 'factorEvidence'">
             <div v-if="versionEvidence(record).length" class="version-evidence-list">
               <div v-for="item in versionEvidence(record)" :key="item.runId" class="version-evidence-item">
-                <a-tag :color="item.methodVersion === 'CROSS_SECTION_V2' ? 'blue' : 'orange'">{{ item.methodVersion === 'CROSS_SECTION_V2' ? 'V2' : '旧' }}</a-tag>
+                <a-tag :color="item.resultParseFailed ? 'red' : item.methodVersion === 'CROSS_SECTION_V2' ? 'blue' : 'orange'">{{ item.resultParseFailed ? '解析失败' : item.methodVersion === 'CROSS_SECTION_V2' ? 'V2' : '旧' }}</a-tag>
                 <a-tag :color="Number(item.totalSpreadPct || 0) > 0 ? 'green' : 'orange'">{{ signedPct(item.totalSpreadPct) }}</a-tag>
                 <span>{{ item.startDate }}~{{ item.endDate }} · {{ item.totalObservationCount || 0 }}条</span>
                 <a-tag v-for="risk in item.riskTags" :key="risk" :color="riskTagColor(risk)">{{ risk }}</a-tag>
@@ -296,13 +296,31 @@
         <a-select v-model:value="layerForm.benchmarkCode" class="layer-control" placeholder="宽基基准">
           <a-select-option value="000300.SH">沪深300</a-select-option>
           <a-select-option value="000905.SH">中证500</a-select-option>
+          <a-select-option value="000852.SH">中证1000</a-select-option>
+          <a-select-option value="000016.SH">上证50</a-select-option>
+          <a-select-option value="000010.SH">上证180</a-select-option>
+          <a-select-option value="399330.SZ">深证100</a-select-option>
+          <a-select-option value="000688.SH">科创50</a-select-option>
+          <a-select-option value="399006.SZ">创业板指</a-select-option>
+          <a-select-option value="399673.SZ">创业板50</a-select-option>
+          <a-select-option value="899050.BJ">北证50</a-select-option>
         </a-select>
         <a-range-picker v-model:value="layerDateRange" class="layer-date" />
         <a-input-number v-model:value="layerForm.sampleLimit" class="layer-control" :min="20" :max="1000" addon-before="样本" />
         <a-input-number v-model:value="layerForm.layerCount" class="layer-control" :min="3" :max="10" addon-before="分层" />
-        <a-input-number v-model:value="layerCostPct" class="layer-control" :min="0" :max="5" :step="0.05" :precision="2" addon-before="单组往返" addon-after="%" />
+        <a-tooltip title="单组从买入到卖出的预计总成本，包含佣金、印花税和滑点">
+          <a-input-number v-model:value="layerCostPct" class="layer-cost-control" :min="0" :max="5" :step="0.05" :precision="2" addon-before="往返成本" addon-after="%" />
+        </a-tooltip>
         <a-button type="primary" :loading="layerLoading" @click="runLayerValidation">开始验证</a-button>
       </div>
+      <a-alert
+        v-if="layerLoading"
+        class="layer-running-alert"
+        type="info"
+        show-icon
+        :message="layerTaskStatus.message || '横截面因子验证正在后台运行'"
+        description="页面可以停留或刷新，任务完成后会自动更新最近验证批次。"
+      />
       <a-alert
         v-if="layerResult"
         class="layer-alert"
@@ -508,7 +526,7 @@
             <template v-if="column.dataIndex === 'strategyVersionName'">
               <div class="history-method-row">
                 <strong>{{ record.strategyVersionName || '当前启用配置' }}</strong>
-                <a-tag :color="record.methodVersion === 'CROSS_SECTION_V2' ? 'blue' : 'orange'">{{ record.methodVersion === 'CROSS_SECTION_V2' ? '横截面V2' : '旧口径' }}</a-tag>
+                <a-tag :color="record.resultParseFailed ? 'red' : record.methodVersion === 'CROSS_SECTION_V2' ? 'blue' : 'orange'">{{ record.resultParseFailed ? '结果解析失败' : record.methodVersion === 'CROSS_SECTION_V2' ? '横截面V2' : '旧口径' }}</a-tag>
               </div>
               <div class="history-sub">{{ securityTypeLabel(record.securityType) }} · T+{{ record.holdingDays }} · {{ record.layerCount }}层 · {{ benchmarkName(record.benchmarkCode) }}</div>
             </template>
@@ -571,7 +589,7 @@
               <header>
                 <div><strong>{{ run.startDate }} 至 {{ run.endDate }}</strong><small>{{ securityTypeLabel(run.securityType) }} · T+{{ run.holdingDays }} · {{ run.layerCount }}层 · {{ run.sampleSecurityCount || 0 }}标的/{{ run.totalObservationCount || 0 }}观察</small></div>
                 <div class="evidence-run-tags">
-                  <a-tag :color="run.methodVersion === 'CROSS_SECTION_V2' ? 'blue' : 'orange'">{{ run.methodVersion === 'CROSS_SECTION_V2' ? '横截面V2' : '旧口径' }}</a-tag>
+                  <a-tag :color="run.resultParseFailed ? 'red' : run.methodVersion === 'CROSS_SECTION_V2' ? 'blue' : 'orange'">{{ run.resultParseFailed ? '结果解析失败' : run.methodVersion === 'CROSS_SECTION_V2' ? '横截面V2' : '旧口径' }}</a-tag>
                   <a-tag :color="Number(run.totalSpreadPct || 0) > 0 ? 'green' : 'orange'">高低差 {{ signedPct(run.totalSpreadPct) }}</a-tag>
                 </div>
               </header>
@@ -766,6 +784,7 @@
   const mlVersionsLoading = ref(false);
   const mlModelVersions = ref([]);
   let mlPollingTimer = null;
+  let layerPollingTimer = null;
   const evidenceVisible = ref(false);
   const evidenceRecord = ref(null);
   const versionSaving = ref(false);
@@ -773,6 +792,7 @@
   const versions = ref([]);
   const versionKeyword = ref('');
   const layerLoading = ref(false);
+  const layerTaskStatus = ref({ running: false, status: 'IDLE', message: '' });
   const layerHistoryLoading = ref(false);
   const layerResult = ref(null);
   const layerHistory = ref([]);
@@ -1082,7 +1102,20 @@
   function pctText(value) { return value === undefined || value === null ? '--' : Number(value).toFixed(2) + '%'; }
   function horizonTotal(horizon) { return (horizon?.factors || []).find((item) => item.factorCode === 'TOTAL'); }
   function effectiveSpread(item) { return item?.netSpreadPct ?? item?.spreadPct; }
-  function benchmarkName(value) { return ({ '000300.SH': '沪深300', '000905.SH': '中证500' })[value] || value || '未设置'; }
+  function benchmarkName(value) {
+    return ({
+      '000300.SH': '沪深300',
+      '000905.SH': '中证500',
+      '000852.SH': '中证1000',
+      '000016.SH': '上证50',
+      '000010.SH': '上证180',
+      '399330.SZ': '深证100',
+      '000688.SH': '科创50',
+      '399006.SZ': '创业板指',
+      '399673.SZ': '创业板50',
+      '899050.BJ': '北证50',
+    })[value] || value || '未设置';
+  }
   function benchmarkStatusLabel(value) { return ({ AVAILABLE: '真实指数覆盖充足', PARTIAL: '指数部分覆盖', MISSING: '指数缺失已降级' })[value] || '状态未知'; }
   function benchmarkStatusText(horizon) {
     const coverage = horizon?.benchmarkCoveragePct;
@@ -1106,8 +1139,10 @@
   }
   function decorateLayerRunEvidence(run) {
     const result = safeJson(run.resultJson);
+    const resultParseFailed = Boolean(run.resultJson) && !result;
     const totalItem = (result?.factors || []).find((item) => item.factorCode === 'TOTAL');
     const riskTags = [];
+    if (resultParseFailed) riskTags.push('结果解析失败');
     if (Number(run.totalObservationCount || 0) < 100) riskTags.push('样本不足');
     if (Number(run.totalSpreadPct || 0) <= 0) riskTags.push('高分未跑赢');
     if (result?.methodVersion === 'CROSS_SECTION_V2' && Number(totalItem?.rankIcMean || 0) <= 0) riskTags.push('RankIC为负');
@@ -1118,8 +1153,9 @@
     if (result?.walkForwardValidation?.conclusion === 'UNSTABLE') riskTags.push('Walk-forward未通过');
     return {
       ...run,
+      resultParseFailed,
       methodVersion: result?.methodVersion || null,
-      methodName: result?.methodName || '历史绝对收益口径',
+      methodName: resultParseFailed ? '结果解析失败' : result?.methodName || '历史绝对收益口径',
       benchmarkCode: result?.benchmarkCode,
       benchmarkStatus: result?.benchmarkStatus,
       totalRankIcMean: totalItem?.rankIcMean,
@@ -1133,7 +1169,7 @@
     if (!value) return null;
     try { return JSON.parse(value); } catch (e) { return null; }
   }
-  function riskTagColor(value) { return ({ 样本不足: 'orange', 高分未跑赢: 'red', RankIC为负: 'red', ICIR为负: 'volcano', 参数敏感: 'volcano', 分组不稳: 'purple', 'Walk-forward窗口不足': 'orange', 'Walk-forward未通过': 'red', 缺少滚动验证: 'orange', 滚动验证未通过: 'red', 滚动参数敏感: 'volcano', 超额收益不足: 'red', 缺少分层验证: 'orange', 分层样本不足: 'orange', 分层参数敏感: 'volcano', '环境/行业不稳': 'purple', 本地回测样本不足: 'orange', 回测验证失败: 'red', 回测标的样本偏少: 'orange', 回测天数偏少: 'orange', 交易样本偏少: 'orange', 收益依赖少数交易: 'volcano', 回撤偏大: 'red', 样本外回撤偏大: 'red', 盈亏结构偏弱: 'purple', 盈亏比样本偏少: 'volcano', 历史未跑赢基准: 'red', 样本外收益偏弱: 'red', 样本外未跑赢基准: 'red', 样本外交易偏少: 'orange', 更容易集中到热门行业: 'volcano' })[value] || 'default'; }
+  function riskTagColor(value) { return ({ 样本不足: 'orange', 高分未跑赢: 'red', 结果解析失败: 'red', RankIC为负: 'red', ICIR为负: 'volcano', 参数敏感: 'volcano', 分组不稳: 'purple', 'Walk-forward窗口不足': 'orange', 'Walk-forward未通过': 'red', 缺少滚动验证: 'orange', 滚动验证未通过: 'red', 滚动参数敏感: 'volcano', 超额收益不足: 'red', 缺少分层验证: 'orange', 分层样本不足: 'orange', 分层参数敏感: 'volcano', '环境/行业不稳': 'purple', 本地回测样本不足: 'orange', 回测验证失败: 'red', 回测标的样本偏少: 'orange', 回测天数偏少: 'orange', 交易样本偏少: 'orange', 收益依赖少数交易: 'volcano', 回撤偏大: 'red', 样本外回撤偏大: 'red', 盈亏结构偏弱: 'purple', 盈亏比样本偏少: 'volcano', 历史未跑赢基准: 'red', 样本外收益偏弱: 'red', 样本外未跑赢基准: 'red', 样本外交易偏少: 'orange', 更容易集中到热门行业: 'volcano' })[value] || 'default'; }
   async function loadVersions() {
     versions.value = (await quantDecisionApi.listStrategyVersions()).data || [];
     const maxPage = Math.max(1, Math.ceil(filteredVersions.value.length / versionPageSize.value));
@@ -1174,10 +1210,11 @@
     const riskCount = (runs || []).reduce((sum, run) => sum + (run.riskTags || []).length, 0);
     const positiveCount = (runs || []).filter((run) => Number(run.totalSpreadPct || 0) > 0).length;
     const crossSection = latest?.methodVersion === 'CROSS_SECTION_V2';
+    const parseFailed = Boolean(latest?.resultParseFailed);
     return [
       { label: '验证批次', value: `${runs?.length || 0} 次`, tip: latest ? `最近 ${latest.startDate} 至 ${latest.endDate}` : '暂无关联验证批次', level: runs?.length ? 'ok' : 'warn' },
-      { label: crossSection ? '相对高低差' : '旧口径高低差', value: latest ? signedPct(latest.totalSpreadPct) : '--', tip: crossSection ? '每日横截面高分组相对收益 - 低分组相对收益' : '历史绝对收益口径，不与V2直接比较', level: Number(latest?.totalSpreadPct || 0) > 0 ? 'ok' : 'warn' },
-      { label: '最近 RankIC', value: crossSection ? metricNumber(latest.totalRankIcMean) : '--', tip: crossSection ? `ICIR ${metricNumber(latest.totalIcir)} · 正IC ${pctText(latest.totalPositiveIcRatePct)}` : '旧批次未计算因子与未来收益的RankIC', level: crossSection && Number(latest.totalRankIcMean || 0) > 0 ? 'ok' : 'warn' },
+      { label: parseFailed ? '历史摘要高低差' : crossSection ? '相对高低差' : '旧口径高低差', value: latest ? signedPct(latest.totalSpreadPct) : '--', tip: parseFailed ? '完整结果解析失败，此处仅展示数据库摘要字段，不作为启用证据' : crossSection ? '每日横截面高分组相对收益 - 低分组相对收益' : '历史绝对收益口径，不与V2直接比较', level: !parseFailed && Number(latest?.totalSpreadPct || 0) > 0 ? 'ok' : 'warn' },
+      { label: '最近 RankIC', value: crossSection ? metricNumber(latest.totalRankIcMean) : '--', tip: parseFailed ? '结果JSON解析失败，无法读取RankIC明细' : crossSection ? `ICIR ${metricNumber(latest.totalIcir)} · 正IC ${pctText(latest.totalPositiveIcRatePct)}` : '旧批次未计算因子与未来收益的RankIC', level: crossSection && Number(latest.totalRankIcMean || 0) > 0 ? 'ok' : 'warn' },
       { label: '观察样本', value: latest ? `${latest.totalObservationCount || 0} 条` : '--', tip: latest ? `${latest.sampleSecurityCount || 0} 个标的参与` : '样本不足时不宜直接启用', level: Number(latest?.totalObservationCount || 0) >= 100 ? 'ok' : 'warn' },
       { label: '正向次数', value: `${positiveCount}/${runs?.length || 0}`, tip: '最近批次中高分组跑赢低分组的次数', level: positiveCount >= Math.max(1, Math.ceil((runs?.length || 0) / 2)) ? 'ok' : 'warn' },
       { label: '风险标签', value: `${riskCount} 个`, tip: riskCount ? '存在样本、收益或稳定性风险，需要人工复核' : '最近证据未发现明显风险标签', level: riskCount ? 'warn' : 'ok' },
@@ -1189,6 +1226,7 @@
     if (!runs?.length) return { type: 'warning', message: '证据不足，不建议直接启用', description: '该版本暂无因子分层验证批次。建议先执行分层收益验证，至少覆盖股票、ETF、可转债等目标范围和多个日期窗口。' };
     const latest = runs[0];
     const risks = runs.flatMap((run) => run.riskTags || []);
+    if (latest.resultParseFailed) return { type: 'error', message: '最近批次结果解析失败', description: '验证任务已经完成，但历史结果 JSON 损坏，不能作为策略启用证据。请更新后端后重新执行一次验证。' };
     if (latest.methodVersion !== 'CROSS_SECTION_V2') return { type: 'warning', message: '最近批次仍是历史旧口径', description: '旧批次把不同交易日的绝对收益混合分层，不能作为新策略启用的主要证据。请按横截面V2重新验证。' };
     if (Number(latest.totalRankIcMean || 0) <= 0) return { type: 'warning', message: '最近 RankIC 不支持直接启用', description: '综合评分与未来相对收益的每日横截面排序关系不为正，应先扩大样本或调整参数。' };
     if (Number(latest.totalSpreadPct || 0) <= 0) return { type: 'warning', message: '最近相对高低差不支持直接启用', description: '每日横截面高分组没有稳定跑赢低分组，应先调整参数或扩大样本。' };
@@ -1205,28 +1243,62 @@
     try { await quantDecisionApi.saveStrategyVersion({ ...form, ...versionForm }); message.success('策略版本已保存'); versionVisible.value = false; Object.assign(versionForm, { versionName: '', remark: '' }); await loadVersions(); }
     finally { versionSaving.value = false; }
   }
+  function applyLayerValidationResult(result) {
+    if (!result) return;
+    layerResult.value = result;
+    const horizons = result.horizonResults || [];
+    selectedHorizon.value = horizons.some((item) => Number(item.holdingDays) === Number(layerForm.holdingDays))
+      ? Number(layerForm.holdingDays)
+      : Number(horizons[0]?.holdingDays || layerForm.holdingDays);
+  }
+  function stopLayerPolling() {
+    if (layerPollingTimer) window.clearTimeout(layerPollingTimer);
+    layerPollingTimer = null;
+  }
+  function scheduleLayerPolling() {
+    stopLayerPolling();
+    layerPollingTimer = window.setTimeout(() => loadLayerValidationTaskStatus(true), 3000);
+  }
+  async function loadLayerValidationTaskStatus(notify = false) {
+    try {
+      const task = (await quantDecisionApi.getFactorLayerValidationTaskStatus()).data || {};
+      layerTaskStatus.value = task;
+      layerLoading.value = Boolean(task.running);
+      if (task.running) {
+        scheduleLayerPolling();
+        return;
+      }
+      stopLayerPolling();
+      if (task.status === 'SUCCESS' && task.result) {
+        applyLayerValidationResult(task.result);
+        await loadLayerHistory();
+        if (notify) message.success(task.message || '横截面因子验证完成');
+      } else if (task.status === 'FAILED' && notify) {
+        message.error(task.message || '横截面因子验证失败');
+      }
+    } catch (error) {
+      if (layerLoading.value) scheduleLayerPolling();
+    }
+  }
   async function runLayerValidation() {
     if (!validateConfigBeforeVersion()) return;
+    const [startDate, endDate] = layerDateRange.value || [];
+    const strategyVersionId = form.versionId || activeVersion.value?.versionId || null;
     layerLoading.value = true;
     try {
-      const [startDate, endDate] = layerDateRange.value || [];
-      const strategyVersionId = form.versionId || activeVersion.value?.versionId || null;
-      const response = await quantDecisionApi.validateFactorLayer({
+      const response = await quantDecisionApi.startFactorLayerValidation({
         ...layerForm,
         roundTripCostRate: Number(layerCostPct.value || 0) / 100,
         strategyVersionId,
         startDate: startDate ? startDate.format('YYYY-MM-DD') : undefined,
         endDate: endDate ? endDate.format('YYYY-MM-DD') : undefined,
       });
-      layerResult.value = response.data;
-      const horizons = response.data?.horizonResults || [];
-      selectedHorizon.value = horizons.some((item) => Number(item.holdingDays) === Number(layerForm.holdingDays))
-        ? Number(layerForm.holdingDays)
-        : Number(horizons[0]?.holdingDays || layerForm.holdingDays);
-      await loadLayerHistory();
-      message.success('横截面因子验证完成');
-    } finally {
+      layerTaskStatus.value = response.data || { running: true, status: 'RUNNING', message: '横截面因子验证正在后台运行' };
+      message.success('验证任务已提交，可在当前页面等待结果');
+      scheduleLayerPolling();
+    } catch (error) {
       layerLoading.value = false;
+      throw error;
     }
   }
   function groupDimensionColor(value) { return ({ MARKET_ENV: 'gold', INDUSTRY: 'blue', STYLE: 'purple', LIQUIDITY_PROXY: 'cyan' })[value] || 'default'; }
@@ -1263,12 +1335,16 @@
   onMounted(async () => {
     await load();
     await loadLayerHistory();
+    await loadLayerValidationTaskStatus(false);
     pageMounted.value = true;
   });
   onActivated(() => {
     if (pageMounted.value) loadVersions();
   });
-  onBeforeUnmount(stopMlPolling);
+  onBeforeUnmount(() => {
+    stopMlPolling();
+    stopLayerPolling();
+  });
 </script>
 
 <style scoped lang="less">
@@ -1448,7 +1524,9 @@
   .layer-panel { width: 100%; margin: 0 auto; padding: 16px; border: 1px solid #e4e8ed; border-radius: 6px; background: #fff; }
   .layer-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
   .layer-control { width: 150px; }
+  .layer-cost-control { width: 200px; }
   .layer-date { width: 260px; }
+  .layer-running-alert,
   .layer-alert { margin-top: 14px; }
   .layer-meta { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px 18px; color: #68717d; font-size: 12px; }
   .universe-audit { margin-top: 14px; padding: 14px; border: 1px solid #e5eaf0; border-radius: 6px; background: #fafcff; }
@@ -1617,7 +1695,7 @@
     .strategy-grid :deep(.ant-form-item) { grid-template-columns: 1fr; gap: 7px; }
     .rule-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .layer-form { display: grid; grid-template-columns: 1fr; }
-    .layer-control, .layer-date { width: 100%; }
+    .layer-control, .layer-cost-control, .layer-date { width: 100%; }
     .horizon-summary { grid-template-columns: 1fr; }
     .universe-audit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .factor-layer-list { grid-template-columns: 1fr; }

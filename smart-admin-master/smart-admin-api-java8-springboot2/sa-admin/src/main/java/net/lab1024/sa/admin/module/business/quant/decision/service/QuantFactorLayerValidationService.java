@@ -1,6 +1,9 @@
 package net.lab1024.sa.admin.module.business.quant.decision.service;
 
 import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.serializer.SerializerFeature;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 
 import net.lab1024.sa.admin.module.business.quant.analysis.client.QuantIndexClient;
@@ -52,6 +55,7 @@ public class QuantFactorLayerValidationService {
     private static final int MIN_OBSERVATIONS = 100;
     private static final int MIN_DAILY_CROSS_SECTION = 10;
     private static final int WARMUP_CALENDAR_DAYS = 180;
+    private static final ObjectMapper RESULT_JSON_VALIDATOR = new ObjectMapper();
 
     @Resource
     private QuantSecurityDao quantSecurityDao;
@@ -71,6 +75,10 @@ public class QuantFactorLayerValidationService {
     private final QuantWalkForwardValidationEngine walkForwardEngine = new QuantWalkForwardValidationEngine();
 
     public ResponseDTO<FactorLayerValidationResultVO> validate(FactorLayerValidationForm form) {
+        return validate(form, AdminRequestUtil.getRequestUserId());
+    }
+
+    public ResponseDTO<FactorLayerValidationResultVO> validate(FactorLayerValidationForm form, Long employeeId) {
         FactorLayerValidationForm normalized = normalize(form);
         int maxHorizon = normalized.getHorizons().stream().mapToInt(Integer::intValue).max()
                 .orElse(normalized.getHoldingDays());
@@ -169,7 +177,7 @@ public class QuantFactorLayerValidationService {
                 + normalized.getRoundTripCostRate().multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP)
                 + "%单组往返成本报告净收益。历史股票池按验证区间真实日K恢复，并执行上市日期、新股期、ST/退市状态和停牌过滤；"
                 + universeAudit.note() + "。评分只使用T日及以前数据，基本面按披露日生效；旧批次未带CROSS_SECTION_V2标识时属于历史绝对收益口径，不应与本结果直接混算。");
-        persistRun(normalized, result);
+        persistRun(normalized, result, employeeId);
         return ResponseDTO.ok(result);
     }
 
@@ -186,10 +194,10 @@ public class QuantFactorLayerValidationService {
         }
     }
 
-    private void persistRun(FactorLayerValidationForm form, FactorLayerValidationResultVO result) {
+    private void persistRun(FactorLayerValidationForm form, FactorLayerValidationResultVO result, Long employeeId) {
         try {
             QuantFactorLayerValidationRunEntity entity = new QuantFactorLayerValidationRunEntity();
-            entity.setEmployeeId(AdminRequestUtil.getRequestUserId());
+            entity.setEmployeeId(employeeId);
             entity.setStrategyVersionId(result.getStrategyVersionId());
             entity.setStrategyVersionName(result.getStrategyVersionName());
             entity.setSecurityType(result.getSecurityType());
@@ -211,13 +219,19 @@ public class QuantFactorLayerValidationService {
                         ? total.getBottomLayerReturnPct() : total.getBottomLayerCostAdjustedReturnPct());
             }
             entity.setRequestJson(JSON.toJSONString(form));
-            entity.setResultJson(JSON.toJSONString(result));
+            entity.setResultJson(serializeResultJson(result));
             entity.setCreateTime(LocalDateTime.now());
             validationRunDao.insert(entity);
         } catch (Exception e) {
             log.warn("保存因子验证批次失败，验证结果仍返回给前端", e);
-            result.setNote(result.getNote() + "；本次批次记录未落库，请检查是否已执行增量SQL。");
+            result.setNote(result.getNote() + "；本次批次记录未落库，请检查后台日志和数据库升级状态。");
         }
+    }
+
+    String serializeResultJson(FactorLayerValidationResultVO result) throws JsonProcessingException {
+        String json = JSON.toJSONString(result, SerializerFeature.DisableCircularReferenceDetect);
+        RESULT_JSON_VALIDATOR.readTree(json);
+        return json;
     }
 
     private FactorLayerValidationResultVO.FactorLayerItemVO findFactor(FactorLayerValidationResultVO result, String factorCode) {

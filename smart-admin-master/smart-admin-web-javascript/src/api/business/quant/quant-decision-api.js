@@ -9,6 +9,8 @@ export const quantDecisionApi = {
   analyze: (param) => postRequest('/quant/decision/analyze', param),
   getFactorSnapshots: (securityId, limit = 10) => getRequest(`/quant/decision/factor-snapshot/recent/${securityId}`, { limit }),
   validateFactorLayer: (param) => postRequest('/quant/decision/factor-layer/validate', param),
+  startFactorLayerValidation: (param) => postRequest('/quant/decision/factor-layer/validation-task/start', param),
+  getFactorLayerValidationTaskStatus: () => getRequest('/quant/decision/factor-layer/validation-task/status'),
   getFactorLayerHistory: (limit = 20) => getRequest('/quant/decision/factor-layer/history', { limit }),
   getIntradayDecision: (securityId, forceRefresh = false) => getRequest(`/quant/intraday/decision/${securityId}`, { forceRefresh }),
   getIntradayDecisionHistory: (securityId, limit = 30) => getRequest(`/quant/intraday/decision/history/${securityId}`, { limit }),
