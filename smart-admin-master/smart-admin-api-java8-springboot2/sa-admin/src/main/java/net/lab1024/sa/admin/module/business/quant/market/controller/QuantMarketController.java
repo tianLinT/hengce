@@ -25,6 +25,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityCover
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituBatchRefreshStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituStockDataVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantIndustryBackfillStatusVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantSecurityStatusHistoryCoverageVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantSecurityEnrichmentStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantFinancialCoverageBackfillStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
@@ -39,6 +40,7 @@ import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityEn
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantIndustrySyncService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantIndustryHistoryBackfillService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantFinancialCoverageBackfillService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityStatusHistoryService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituBatchRefreshService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituDataService;
@@ -94,6 +96,8 @@ public class QuantMarketController {
     private QuantSecurityEnrichmentService quantSecurityEnrichmentService;
     @Resource
     private QuantFinancialCoverageBackfillService quantFinancialCoverageBackfillService;
+    @Resource
+    private QuantSecurityStatusHistoryService securityStatusHistoryService;
 
     @PostMapping("/query")
     @Operation(summary = "分页查询标的", description = "按代码、名称、证券类型和市场查询本地A股、ETF、可转债及指数主数据。")
@@ -246,6 +250,25 @@ public class QuantMarketController {
     @SaCheckPermission("quant:security:query")
     public ResponseDTO<QuantIndustryBackfillStatusVO> industryHistoryBackfillStatus() {
         return ResponseDTO.ok(quantIndustryHistoryBackfillService.getStatus());
+    }
+
+    @GetMapping("/masterData/status/history/coverage")
+    @Operation(summary = "查询历史证券状态覆盖")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantSecurityStatusHistoryCoverageVO> securityStatusHistoryCoverage(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate) {
+        return ResponseDTO.ok(securityStatusHistoryService.coverage(startDate, endDate));
+    }
+
+    @PostMapping("/masterData/industry/history/backfill/stop")
+    @Operation(summary = "停止历史行业回填")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> stopIndustryHistoryBackfill() {
+        if (!quantIndustryHistoryBackfillService.stop()) {
+            return ResponseDTO.userErrorParam("当前没有正在执行的历史行业回填任务");
+        }
+        return ResponseDTO.okMsg("停止请求已提交，将在当前观察日完成后停止");
     }
     @PostMapping("/syncKlines")
     @Operation(summary = "同步指定标的日K", description = "AKShare优先、TickFlow降级拉取指定标的日K，并按复权方式和交易日幂等保存。")

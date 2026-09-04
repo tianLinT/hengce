@@ -2,6 +2,7 @@ package net.lab1024.sa.admin.module.business.quant.intraday.domain.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
@@ -28,5 +29,11 @@ public class QuantIntradayReplayDecisionEntity {
     private BigDecimal signalPrice;
     private BigDecimal fillPrice;
     private String reason;
+    @TableField(exist = false)
+    private String secondaryConfirmationStatus;
+    @TableField(exist = false)
+    private Integer secondaryConfirmationBars;
+    @TableField(exist = false)
+    private String secondaryConfirmationNote;
     private LocalDateTime createTime;
 }

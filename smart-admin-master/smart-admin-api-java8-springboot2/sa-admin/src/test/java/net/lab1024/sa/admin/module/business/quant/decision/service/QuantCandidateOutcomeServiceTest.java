@@ -7,12 +7,17 @@ import net.lab1024.sa.admin.module.business.quant.market.dao.QuantTradeCalendarD
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantForwardBenchmarkDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityStatusHistoryEntity;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityStatusHistoryService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
@@ -20,6 +25,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -28,6 +34,10 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -43,8 +53,16 @@ class QuantCandidateOutcomeServiceTest {
     private QuantDataQualityService dataQualityService;
     @Mock
     private QuantSecurityDao securityDao;
+    @Spy
+    private QuantSecurityStatusHistoryService securityStatusHistoryService = new QuantSecurityStatusHistoryService();
     @InjectMocks
     private QuantCandidateOutcomeService service;
+
+    @BeforeEach
+    void setUp() {
+        lenient().doReturn(Collections.emptyMap()).when(securityStatusHistoryService)
+                .load(anyList(), any(LocalDate.class), any(LocalDate.class));
+    }
 
     @Test
     void incompleteMarketDataMustPauseOutcomeFillWithoutTouchingSnapshots() {
@@ -130,6 +148,120 @@ class QuantCandidateOutcomeServiceTest {
         assertEquals("MARKET", captor.getValue().getForward5BenchmarkType());
         assertEquals(new BigDecimal("7.000000"), captor.getValue().getForward5ExcessPct());
         assertEquals("PARTIAL", captor.getValue().getOutcomeStatus());
+    }
+
+    @Test
+    void reliableDelistingMustUseSameZeroWriteOffRuleAsValidation() {
+        LocalDate start = LocalDate.of(2026, 7, 1);
+        List<LocalDate> dates = dates(start, 6);
+        QuantCandidateRankSnapshotEntity snapshot = snapshot(start, null);
+        QuantSecurityEntity security = new QuantSecurityEntity();
+        security.setSecurityId(9L);
+        security.setSecurityType("STOCK");
+        security.setListingDate(LocalDate.of(2020, 1, 1));
+        QuantSecurityStatusHistoryEntity delisted = new QuantSecurityStatusHistoryEntity();
+        delisted.setSecurityId(9L);
+        delisted.setEffectiveStartDate(dates.get(5));
+        delisted.setListedFlag(false);
+        delisted.setStFlag(false);
+        delisted.setReliableFlag(true);
+        doReturn(Collections.singletonMap(9L, Collections.singletonList(delisted)))
+                .when(securityStatusHistoryService).load(anyList(), eq(start), eq(dates.get(5)));
+        when(dataQualityService.latestCompletedTradingDate()).thenReturn(dates.get(5));
+        when(securityDao.countListedSecurities("STOCK")).thenReturn(100);
+        when(securityDao.selectBatchIds(anyList())).thenReturn(Collections.singletonList(security));
+        when(dailyQuoteDao.countQuotesOnDate(dates.get(5), "STOCK")).thenReturn(95);
+        when(tradeCalendarDao.selectTradingDates()).thenReturn(dates);
+        when(snapshotDao.selectPendingOutcomes(dates.get(5), 100)).thenReturn(Collections.singletonList(snapshot));
+        when(dailyQuoteDao.selectBySecurityIdsAndDateRange(anyList(), eq(start), eq(dates.get(5)), eq("forward")))
+                .thenReturn(Collections.singletonList(quote(start, "10")));
+        when(dailyQuoteDao.selectForwardBenchmark(start, dates.get(5), null))
+                .thenReturn(benchmark(100, "2.0"));
+
+        QuantCandidateOutcomeService.FillResult result = service.fillPending(100);
+
+        ArgumentCaptor<QuantCandidateRankSnapshotEntity> captor =
+                ArgumentCaptor.forClass(QuantCandidateRankSnapshotEntity.class);
+        verify(snapshotDao).updateById(captor.capture());
+        assertEquals(new BigDecimal("-100.000000"), captor.getValue().getForward5ReturnPct());
+        assertEquals(new BigDecimal("-102.000000"), captor.getValue().getForward5ExcessPct());
+        assertEquals(1, result.getDelistingWrittenOffCount());
+        assertEquals(0, result.getForwardPriceCarriedCount());
+        assertTrue(result.getMessage().contains("可靠退市零值核销1个标签"));
+    }
+
+    @Test
+    void outcomeQuoteLoadShouldBatchLargeCandidateSet() {
+        LocalDate start = LocalDate.of(2026, 1, 1);
+        LocalDate end = LocalDate.of(2026, 8, 1);
+        when(dailyQuoteDao.selectBySecurityIdsAndDateRange(anyList(), eq(start), eq(end), eq("forward")))
+                .thenReturn(Collections.singletonList(quote(start, "10")),
+                        Collections.singletonList(quote(end, "11")));
+
+        List<QuantDailyQuoteEntity> result = service.loadOutcomeQuotes(ids(501), start, end);
+
+        assertEquals(2, result.size());
+        verify(dailyQuoteDao, times(2))
+                .selectBySecurityIdsAndDateRange(anyList(), eq(start), eq(end), eq("forward"));
+    }
+
+    @Test
+    void outcomeQuoteLoadShouldDiscardPartialSamplesAfterBatchFailure() {
+        LocalDate start = LocalDate.of(2026, 1, 1);
+        LocalDate end = LocalDate.of(2026, 8, 1);
+        when(dailyQuoteDao.selectBySecurityIdsAndDateRange(anyList(), eq(start), eq(end), eq("forward")))
+                .thenReturn(Collections.singletonList(quote(start, "10")))
+                .thenThrow(new IllegalStateException("second batch unavailable"));
+
+        assertEquals(Collections.emptyList(), service.loadOutcomeQuotes(ids(501), start, end));
+    }
+
+    @Test
+    void outcomeSecurityLoadShouldBatchAndBuildCompleteMap() {
+        QuantSecurityEntity first = security(1L);
+        QuantSecurityEntity last = security(501L);
+        when(securityDao.selectBatchIds(anyList()))
+                .thenReturn(Collections.singletonList(first), Collections.singletonList(last));
+
+        Map<Long, QuantSecurityEntity> result = service.loadSecurityMap(ids(501));
+
+        assertEquals(2, result.size());
+        verify(securityDao, times(2)).selectBatchIds(anyList());
+    }
+
+    @Test
+    void missingSecurityMasterMustNotCarryForwardAQuoteIntoFutureLabel() {
+        LocalDate start = LocalDate.of(2026, 7, 1);
+        List<LocalDate> dates = dates(start, 6);
+        QuantCandidateRankSnapshotEntity snapshot = snapshot(start, null);
+        when(dataQualityService.latestCompletedTradingDate()).thenReturn(dates.get(5));
+        when(securityDao.countListedSecurities("STOCK")).thenReturn(100);
+        when(securityDao.selectBatchIds(anyList())).thenReturn(Collections.emptyList());
+        when(dailyQuoteDao.countQuotesOnDate(dates.get(5), "STOCK")).thenReturn(95);
+        when(tradeCalendarDao.selectTradingDates()).thenReturn(dates);
+        when(snapshotDao.selectPendingOutcomes(dates.get(5), 100)).thenReturn(Collections.singletonList(snapshot));
+        when(dailyQuoteDao.selectBySecurityIdsAndDateRange(anyList(), eq(start), eq(dates.get(5)), eq("forward")))
+                .thenReturn(Collections.singletonList(quote(start, "10")));
+
+        QuantCandidateOutcomeService.FillResult result = service.fillPending(100);
+
+        assertEquals(0, result.getUpdatedCount());
+        assertEquals(1, result.getPendingCount());
+        verify(snapshotDao, never()).updateById(any());
+    }
+
+    private List<Long> ids(int count) {
+        List<Long> result = new ArrayList<>();
+        for (long id = 1; id <= count; id++) result.add(id);
+        return result;
+    }
+
+    private QuantSecurityEntity security(Long securityId) {
+        QuantSecurityEntity result = new QuantSecurityEntity();
+        result.setSecurityId(securityId);
+        result.setSecurityType("STOCK");
+        result.setListingDate(LocalDate.of(2020, 1, 1));
+        return result;
     }
 
     private QuantCandidateRankSnapshotEntity snapshot(LocalDate date, String industry) {

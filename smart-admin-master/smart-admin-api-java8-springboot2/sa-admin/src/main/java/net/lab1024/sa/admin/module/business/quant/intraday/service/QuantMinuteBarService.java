@@ -16,7 +16,10 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** 分钟K标准化、PIT完成状态识别和幂等持久化。 */
 @Service
@@ -33,8 +36,9 @@ public class QuantMinuteBarService {
         LocalDateTime ingestedAt = LocalDateTime.now();
         for (MinuteKlineVO bar : snapshot.getMinuteBars()) {
             LocalDateTime barEnd = barEnd(bar);
-            if (bar == null || barEnd == null || !inTradingSession(barEnd.toLocalTime())) continue;
+            if (bar == null || barEnd == null) continue;
             LocalDateTime barStart = bar.getBarStart() == null ? barEnd.minusMinutes(period) : bar.getBarStart();
+            if (!inSameContinuousSession(barStart, barEnd)) continue;
             boolean completed = isCompleted(snapshot, bar);
             QuantMinuteBarEntity entity = new QuantMinuteBarEntity();
             entity.setSecurityId(snapshot.getSecurityId()); entity.setTradeDate(barEnd.toLocalDate());
@@ -49,20 +53,27 @@ public class QuantMinuteBarService {
             entity.setOfficialPrevClose(snapshot.getQuote() == null ? null : snapshot.getQuote().getPrevClose());
             entity.setPayloadHash(payloadHash(entity)); entity.setDataSource(snapshot.getSource());
             entity.setFetchedAt(snapshot.getFetchedAt()); entity.setCompletedFlag(completed);
-            entity.setQualityStatus(validPrice(bar) ? "VALID" : "INVALID_PRICE");
+            entity.setQualityStatus(qualityStatus(bar));
             count += quantMinuteBarDao.upsert(entity);
         }
         return count;
     }
 
     public List<MinuteKlineVO> completedBars(RealtimeMarketSnapshotVO snapshot) {
-        List<MinuteKlineVO> result = new ArrayList<>();
-        if (snapshot == null || snapshot.getMinuteBars() == null) return result;
+        if (snapshot == null || snapshot.getMinuteBars() == null) return new ArrayList<>();
+        int period = period(snapshot.getPeriod());
+        Map<LocalDateTime, MinuteKlineVO> deduplicated = new LinkedHashMap<>();
         for (MinuteKlineVO bar : snapshot.getMinuteBars()) {
             LocalDateTime barEnd = barEnd(bar);
-            if (bar != null && barEnd != null && inTradingSession(barEnd.toLocalTime())
-                    && validPrice(bar) && isCompleted(snapshot, bar)) result.add(bar);
+            LocalDateTime barStart = bar == null || barEnd == null ? null
+                    : (bar.getBarStart() == null ? barEnd.minusMinutes(period) : bar.getBarStart());
+            if (bar != null && barEnd != null && inSameContinuousSession(barStart, barEnd)
+                    && "VALID".equals(qualityStatus(bar)) && isCompleted(snapshot, bar)) {
+                deduplicated.put(barEnd, bar);
+            }
         }
+        List<MinuteKlineVO> result = new ArrayList<>(deduplicated.values());
+        result.sort(Comparator.comparing(this::barEnd));
         return result;
     }
 
@@ -74,23 +85,26 @@ public class QuantMinuteBarService {
                 .eq(QuantMinuteBarEntity::getCompletedFlag, true)
                 .eq(QuantMinuteBarEntity::getQualityStatus, "VALID")
                 .orderByAsc(QuantMinuteBarEntity::getBarTime));
-        List<MinuteKlineVO> result = new ArrayList<>();
+        Map<LocalDateTime, MinuteKlineVO> deduplicated = new LinkedHashMap<>();
         for (QuantMinuteBarEntity entity : entities) {
+            if (!inSameContinuousSession(entity.getBarStart(), entity.getBarEnd())) continue;
             MinuteKlineVO bar = new MinuteKlineVO();
             bar.setTime(entity.getBarEnd()); bar.setBarStart(entity.getBarStart()); bar.setBarEnd(entity.getBarEnd());
             bar.setEventTime(entity.getEventTime()); bar.setAvailableTime(entity.getAvailableTime());
             bar.setIngestedAt(entity.getIngestedAt()); bar.setCompletedAt(entity.getCompletedAt());
             bar.setOpenPrice(entity.getOpenPrice()); bar.setHighPrice(entity.getHighPrice());
             bar.setLowPrice(entity.getLowPrice()); bar.setClosePrice(entity.getClosePrice());
-            bar.setVolume(entity.getVolume()); bar.setAmount(entity.getAmount()); result.add(bar);
+            bar.setVolume(entity.getVolume()); bar.setAmount(entity.getAmount());
+            deduplicated.put(entity.getBarEnd(), bar);
         }
+        List<MinuteKlineVO> result = new ArrayList<>(deduplicated.values());
+        result.sort(Comparator.comparing(this::barEnd));
         return result;
     }
 
     private boolean isCompleted(RealtimeMarketSnapshotVO snapshot, MinuteKlineVO bar) {
         LocalDateTime end = barEnd(bar);
         if (end == null) return false;
-        if (!QuantMarketSession.isContinuousTrading(snapshot.getMarketStatus())) return true;
         LocalDateTime reference = snapshot.getFetchedAt() == null ? LocalDateTime.now() : snapshot.getFetchedAt();
         LocalDateTime available = defaultTime(bar.getAvailableTime(), end);
         return !end.isAfter(reference) && !available.isAfter(reference);
@@ -112,6 +126,22 @@ public class QuantMinuteBarService {
         boolean morning = !time.isBefore(LocalTime.of(9, 30)) && !time.isAfter(LocalTime.of(11, 30));
         boolean afternoon = !time.isBefore(LocalTime.of(13, 0)) && !time.isAfter(LocalTime.of(15, 0));
         return morning || afternoon;
+    }
+
+    private boolean inSameContinuousSession(LocalDateTime start, LocalDateTime end) {
+        if (start == null || end == null || !start.toLocalDate().equals(end.toLocalDate()) || !start.isBefore(end)) return false;
+        LocalTime startTime = start.toLocalTime();
+        LocalTime endTime = end.toLocalTime();
+        boolean morning = !startTime.isBefore(LocalTime.of(9, 30)) && !endTime.isAfter(LocalTime.of(11, 30));
+        boolean afternoon = !startTime.isBefore(LocalTime.of(13, 0)) && !endTime.isAfter(LocalTime.of(15, 0));
+        return (morning || afternoon) && inTradingSession(endTime);
+    }
+
+    private String qualityStatus(MinuteKlineVO bar) {
+        if (!validPrice(bar)) return "INVALID_PRICE";
+        if (bar.getVolume() != null && bar.getVolume() < 0) return "INVALID_VOLUME";
+        if (bar.getAmount() != null && bar.getAmount().signum() < 0) return "INVALID_VOLUME";
+        return "VALID";
     }
 
     private boolean validPrice(MinuteKlineVO bar) {

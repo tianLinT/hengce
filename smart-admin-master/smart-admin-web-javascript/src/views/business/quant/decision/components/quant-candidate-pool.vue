@@ -138,13 +138,13 @@
       </template>
       <template #emptyText><a-empty :description="emptyDescription" /></template>
     </a-table>
-    <a-modal v-model:open="forwardVisible" width="900px" title="正式候选前向验证" :footer="null">
+    <a-modal v-model:open="forwardVisible" width="1000px" title="正式候选前向验证" :footer="null">
       <a-spin :spinning="forwardLoading">
         <a-alert :type="forwardAlertType" show-icon :message="forwardSummary.conclusion || '等待数据'"
           :description="forwardSummary.note || '尚无可展示的正式候选前向结果。'" />
         <div class="forward-overview">
           <div><span>正式快照日</span><strong>{{ forwardSummary.snapshotDays || 0 }}</strong><small>{{ forwardSummary.startDate || '--' }} 至 {{ forwardSummary.endDate || '--' }}</small></div>
-          <div><span>入选记录</span><strong>{{ forwardSummary.selectedCount || 0 }}</strong><small>{{ forwardSummary.securityType || form.securityType }}</small></div>
+          <div><span>入选记录</span><strong>{{ forwardSummary.selectedCount || 0 }}</strong><small>版本 {{ forwardSummary.strategyVersionId || '历史' }} · 排除旧版 {{ forwardSummary.excludedOtherVersionCount || 0 }}</small></div>
           <div><span>平均行业集中度</span><strong>{{ formatPct(forwardSummary.averageIndustryConcentrationPct) }}</strong><small>最高 {{ formatPct(forwardSummary.maximumIndustryConcentrationPct) }}</small></div>
           <div><span>挑战者样本</span><strong>{{ forwardSummary.challenger?.sampleCount || 0 }}</strong><small>{{ forwardSummary.challenger?.modelVersion || '尚无线上观察样本' }}</small></div>
         </div>
@@ -155,6 +155,28 @@
             <small>平均超额 · 命中 {{ formatPct(item.hitRatePct) }} · 样本 {{ item.sampleCount || 0 }}</small>
           </div>
         </div>
+        <section v-if="forwardSummary.drift" :class="['drift-panel', String(forwardSummary.drift.status || '').toLowerCase()]">
+          <header>
+            <div><strong>推荐分布与因子漂移</strong><span>{{ driftWindowText(forwardSummary.drift) }}</span></div>
+            <a-tag :color="driftStatusColor(forwardSummary.drift.status)">{{ forwardSummary.drift.statusLabel || '样本不足' }}</a-tag>
+          </header>
+          <div class="drift-summary">
+            <div><span>基线推荐分</span><strong>{{ metricFour(forwardSummary.drift.baselineAverageScore) }}</strong><small>{{ forwardSummary.drift.baselineWindowDays || 0 }}个快照日</small></div>
+            <div><span>近期推荐分</span><strong>{{ metricFour(forwardSummary.drift.recentAverageScore) }}</strong><small>变化 {{ signedScoreDecimal(forwardSummary.drift.recommendationScoreShift) }}</small></div>
+            <div><span>标准化偏移</span><strong>{{ metricFour(forwardSummary.drift.scoreStandardizedShift) }}</strong><small>相对基线标准差</small></div>
+            <div><span>行业分布变化</span><strong>{{ formatPct(forwardSummary.drift.industryDistributionShiftPct) }}</strong><small>总变差距离</small></div>
+          </div>
+          <div v-if="(forwardSummary.drift.factors || []).length" class="factor-drift-grid">
+            <div v-for="item in forwardSummary.drift.factors" :key="item.factorCode" class="factor-drift-item">
+              <header><strong>{{ item.factorName }}</strong><a-tag :color="driftStatusColor(item.status)">{{ driftStatusText(item.status) }}</a-tag></header>
+              <span>暴露 {{ formatPct(item.baselineAverageScorePct) }} → {{ formatPct(item.recentAverageScorePct) }}</span>
+              <span>5日 RankIC {{ metricFour(item.baselineOutcomeRankIc) }} → {{ metricFour(item.recentOutcomeRankIc) }}</span>
+              <span>成熟样本 {{ item.baselineOutcomeSampleCount || 0 }} → {{ item.recentOutcomeSampleCount || 0 }}</span>
+              <small>{{ item.note }}</small>
+            </div>
+          </div>
+          <a-alert class="drift-note" :type="forwardSummary.drift.status === 'ALERT' ? 'warning' : 'info'" show-icon :message="forwardSummary.drift.note" />
+        </section>
         <a-table class="forward-table" size="small" row-key="quoteDate" :columns="forwardColumns"
           :data-source="forwardSummary.dailyTrends || []" :pagination="{ pageSize: 10, showSizeChanger: false }" :scroll="{ x: 720 }">
           <template #bodyCell="{ column, record }">
@@ -201,7 +223,8 @@
   ];
   const forwardAlertType = computed(() => forwardSummary.value.storageAvailable === false ? 'error'
     : forwardSummary.value.conclusion === '阶段表现为正' ? 'success'
-      : forwardSummary.value.conclusion === '阶段表现偏弱' ? 'warning' : 'info');  const modeOptions = [{ label: '收盘筛选', value: 'CLOSE' }, { label: '盘中判断', value: 'INTRADAY' }];
+      : ['阶段表现偏弱', '漂移预警'].includes(forwardSummary.value.conclusion) ? 'warning' : 'info');
+  const modeOptions = [{ label: '收盘筛选', value: 'CLOSE' }, { label: '盘中判断', value: 'INTRADAY' }];
   const typeOptions = [{ label: 'A股', value: 'STOCK' }, { label: 'ETF', value: 'ETF' }, { label: '全部', value: 'ALL' }];
   const columns = [
     { title: '#', dataIndex: 'rank', width: 52, fixed: 'left' }, { title: '标的', dataIndex: 'security', width: 190, fixed: 'left' },
@@ -361,6 +384,7 @@
   function formatPercentile(value) { return value == null ? '--' : `P${Number(value).toFixed(1)}`; }
   function formatDateTime(value) { return value ? String(value).replace('T', ' ').slice(5, 16) : '--'; }
   function signedScore(value) { const n = Number(value || 0); return (n > 0 ? '+' : '') + n + '分'; }
+  function signedScoreDecimal(value) { return value == null ? '--' : `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}分`; }
   function signedPct(value) { return value == null ? '--' : `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%`; }
   function formatAmount(value) { if (value == null) return '--'; const n = Math.abs(Number(value)); return n >= 1e8 ? `${(Number(value) / 1e8).toFixed(2)}亿` : `${(Number(value) / 1e4).toFixed(2)}万`; }
   function priceClass(value) { return Number(value) > 0 ? 'price-up' : Number(value) < 0 ? 'price-down' : ''; }
@@ -368,6 +392,12 @@
   function riskColor(level) { return level === '较低' ? 'green' : level === '较高' ? 'red' : 'orange'; }
   function crossSectionStatusText(status) { return ({ AVAILABLE: '全市场有效', LOCAL_SAMPLE: '本地样本', SMALL_SAMPLE: '小样本回退', INDUSTRY_MISSING: '行业缺失', TYPE_FALLBACK: '同类不足' })[status] || '待计算'; }
   function crossSectionStatusColor(status) { return status === 'AVAILABLE' ? 'green' : status === 'LOCAL_SAMPLE' ? 'blue' : status === 'SMALL_SAMPLE' ? 'orange' : 'default'; }
+  function driftStatusText(status) { return ({ STABLE: '稳定', WATCH: '观察', ALERT: '预警', INSUFFICIENT: '样本不足' })[status] || '待判断'; }
+  function driftStatusColor(status) { return ({ STABLE: 'green', WATCH: 'orange', ALERT: 'red', INSUFFICIENT: 'default' })[status] || 'default'; }
+  function driftWindowText(drift) {
+    if (!drift?.baselineStartDate || !drift?.recentStartDate) return '等待形成可比较的基线与近期窗口';
+    return `${drift.baselineStartDate} 至 ${drift.baselineEndDate} 对比 ${drift.recentStartDate} 至 ${drift.recentEndDate}`;
+  }
 </script>
 
 <style scoped lang="less">
@@ -445,6 +475,22 @@
   .forward-horizons > div { padding: 13px; border: 1px solid #e5eaf0; border-radius: 8px; background: #fff; }
   .forward-horizons span, .forward-horizons small { display: block; color: #7b8490; font-size: 12px; }
   .forward-horizons strong { display: block; margin: 7px 0 3px; font-size: 23px; }
+  .drift-panel { margin: 0 0 16px; padding: 14px; border: 1px solid #dce8e2; border-left: 3px solid #168f63; background: #f8fffb; }
+  .drift-panel.watch { border-color: #f1dfc5; border-left-color: #d46b08; background: #fffbf5; }
+  .drift-panel.alert { border-color: #f0d4d4; border-left-color: #cf1322; background: #fffafa; }
+  .drift-panel.insufficient { border-color: #e3e8ee; border-left-color: #87909b; background: #fafbfc; }
+  .drift-panel > header, .factor-drift-item > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .drift-panel > header > div { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .drift-panel > header span { color: #7b8490; font-size: 11px; }
+  .drift-summary { margin-top: 12px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .drift-summary > div { min-width: 0; padding: 9px 10px; border: 1px solid rgba(220, 226, 233, .9); background: rgba(255, 255, 255, .82); display: flex; flex-direction: column; }
+  .drift-summary span, .drift-summary small { color: #7b8490; font-size: 10px; }
+  .drift-summary strong { margin: 3px 0; color: #263142; font-size: 17px; }
+  .factor-drift-grid { margin-top: 10px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .factor-drift-item { min-width: 0; padding: 9px; border: 1px solid #e4e9ef; background: #fff; display: flex; flex-direction: column; gap: 4px; }
+  .factor-drift-item span, .factor-drift-item small { color: #66717e; font-size: 11px; line-height: 1.45; }
+  .factor-drift-item small { color: #87909b; }
+  .drift-note { margin-top: 10px; }
   .forward-table { margin-top: 6px; }
   .forward-details { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 16px; }
   .forward-details section { padding: 12px; background: #f7f9fc; }
@@ -452,6 +498,10 @@
   .forward-details section > div { display: flex; flex-wrap: wrap; gap: 6px; color: #8a929c; }
   .forward-details :deep(.ant-tag) { margin: 0; white-space: normal; }
   .challenger-note { margin-top: 14px; }
+  @media (max-width: 760px) {
+    .drift-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .factor-drift-grid { grid-template-columns: 1fr; }
+  }
 </style>
 
 

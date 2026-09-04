@@ -36,10 +36,9 @@ if errorlevel 1 (
 
 echo [1/4] Stopping the existing AKShare service...
 "%WINDOWS_POWERSHELL%" -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$python = $env:AKSHARE_PYTHON;" ^
-  "$targets = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.ExecutablePath -ieq $python -and $_.CommandLine -match '(?i)-m\s+app\.main' });" ^
-  "foreach ($item in $targets) { Stop-Process -Id $item.ProcessId -Force -ErrorAction Stop };" ^
-  "if ($targets.Count -gt 0) { Write-Host ('      Stopped PID: ' + (($targets | ForEach-Object ProcessId) -join ', ')) } else { Write-Host '      No running AKShare process was found.' }"
+  "$owners = @(Get-NetTCPConnection -LocalPort 18081 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique);" ^
+  "foreach ($ownerId in $owners) { Stop-Process -Id $ownerId -Force -ErrorAction Stop };" ^
+  "if ($owners.Count -gt 0) { Write-Host ('      Stopped PID: ' + ($owners -join ', ')) } else { Write-Host '      No running AKShare process was found.' }"
 if errorlevel 1 (
   echo [ERROR] Failed to stop the existing AKShare service.
   goto :failed
@@ -54,9 +53,7 @@ echo [2/4] Checking port 18081...
 if errorlevel 1 goto :failed
 
 echo [3/4] Starting AKShare in the background...
-"%WINDOWS_POWERSHELL%" -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$process = Start-Process -FilePath $env:AKSHARE_PYTHON -ArgumentList '-u','-m','app.main' -WorkingDirectory $env:AKSHARE_ROOT -WindowStyle Hidden -RedirectStandardOutput $env:AKSHARE_STDOUT -RedirectStandardError $env:AKSHARE_STDERR -PassThru;" ^
-  "Write-Host ('      Started PID: ' + $process.Id)"
+start "" /b "%AKSHARE_PYTHON%" -u -m app.main > "%AKSHARE_STDOUT%" 2> "%AKSHARE_STDERR%"
 if errorlevel 1 (
   echo [ERROR] Failed to start AKShare.
   goto :show_logs

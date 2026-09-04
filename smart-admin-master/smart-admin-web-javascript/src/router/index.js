@@ -96,6 +96,11 @@ router.afterEach(() => {
 const routerMap = new Map();
 
 export function buildRoutes(menuRouterList) {
+  // 登录重建菜单时先移除旧的动态根路由，避免同一页面被挂载多次。
+  const dynamicRootName = 'smart-dynamic-root';
+  if (router.hasRoute(dynamicRootName)) {
+    router.removeRoute(dynamicRootName);
+  }
   let menuList = menuRouterList ? menuRouterList : useUserStore().getMenuRouterList || [];
   /**
    * 1、构建整个路由信息
@@ -157,6 +162,7 @@ export function buildRoutes(menuRouterList) {
 
   //2、添加到路由里
   router.addRoute({
+    name: dynamicRootName,
     path: '/',
     meta: {},
     component: SmartLayout,

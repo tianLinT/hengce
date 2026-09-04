@@ -130,6 +130,59 @@ class QuantCrossSectionValidationEngineTest {
         assertEquals(left.getRankIcWindows(), right.getRankIcWindows());
     }
 
+    @Test
+    void extremeReturnIsWinsorizedWithoutRemovingObservation() {
+        LocalDate date = LocalDate.of(2026, 8, 3);
+        List<QuantCrossSectionValidationEngine.Point> source = points(date, 1L, 100, false);
+        source.set(99, point(date, 100L, 100, 100D));
+
+        FactorLayerValidationResultVO.FactorLayerItemVO result =
+                engine.evaluate("TOTAL", "综合评分", source, 5, 10);
+
+        assertEquals(100, result.getObservationCount());
+        assertEquals(1, result.getValidDateCount());
+        assertTrue(result.getTopKGrossReturnPct().compareTo(new BigDecimal("100")) < 0);
+        assertPositive(result.getRankIcMean());
+    }
+
+    @Test
+    void stockTopKMustUseProductionIndustryCap() {
+        LocalDate date = LocalDate.of(2026, 8, 3);
+        List<QuantCrossSectionValidationEngine.Point> source = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            source.add(new QuantCrossSectionValidationEngine.Point(date, (long) i + 1, "拥挤行业", true,
+                    100 - i, BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE));
+        }
+        for (int i = 0; i < 10; i++) {
+            BigDecimal zero = BigDecimal.ZERO;
+            source.add(new QuantCrossSectionValidationEngine.Point(date, (long) i + 11, "替代行业" + i / 2, true,
+                    80 - i, zero, zero, zero, zero));
+        }
+
+        FactorLayerValidationResultVO.FactorLayerItemVO result =
+                engine.evaluate("TOTAL", "综合评分", source, 5, 10);
+
+        assertDecimalEquals(new BigDecimal("20.00"), result.getTopKGrossReturnPct());
+    }
+
+    @Test
+    void industryCapMustSoftFillWhenAlternativesAreInsufficient() {
+        LocalDate date = LocalDate.of(2026, 8, 3);
+        List<QuantCrossSectionValidationEngine.Point> source = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            BigDecimal metric = BigDecimal.valueOf(i + 1).movePointLeft(2);
+            source.add(new QuantCrossSectionValidationEngine.Point(date, (long) i + 1, "同一行业", true,
+                    100 - i, metric, metric, metric, metric));
+        }
+
+        FactorLayerValidationResultVO.FactorLayerItemVO result =
+                engine.evaluate("TOTAL", "综合评分", source, 3, 10);
+
+        assertEquals(1, result.getTopKValidDateCount());
+        assertEquals(10, result.getTopKCount());
+        assertTrue(result.getTopKGrossReturnPct().compareTo(BigDecimal.ZERO) > 0);
+    }
+
     private List<QuantCrossSectionValidationEngine.Point> points(LocalDate date, long firstId,
                                                                  int count, boolean reverseReturn) {
         List<QuantCrossSectionValidationEngine.Point> result = new ArrayList<>();

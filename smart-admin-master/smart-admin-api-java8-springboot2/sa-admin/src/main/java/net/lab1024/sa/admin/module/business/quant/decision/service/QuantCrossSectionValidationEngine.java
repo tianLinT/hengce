@@ -11,6 +11,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.ToDoubleFunction;
@@ -20,6 +21,9 @@ import java.util.stream.Collectors;
  * 按交易日计算横截面分层和 RankIC，避免把不同市场环境的绝对分数混在一起排序。
  */
 class QuantCrossSectionValidationEngine {
+
+    private static final int MIN_WINSOR_SAMPLE = 50;
+    private static final double WINSOR_TAIL_RATE = 0.01D;
 
     FactorLayerValidationResultVO.FactorLayerItemVO evaluate(String factorCode,
                                                               String factorName,
@@ -68,13 +72,12 @@ class QuantCrossSectionValidationEngine {
         int validDateCount = 0;
 
         for (Map.Entry<LocalDate, List<Point>> dateEntry : byDate.entrySet()) {
-            List<Point> datePoints = dateEntry.getValue();
+            List<Point> datePoints = winsorizeReturns(dateEntry.getValue());
             if (datePoints.size() < safeMinimumSample) continue;
             List<Point> sorted = new ArrayList<>(datePoints);
             sorted.sort(Comparator.comparingInt((Point item) -> item.score).reversed()
                     .thenComparing(item -> item.securityId == null ? Long.MAX_VALUE : item.securityId));
-            int topKCount = Math.min(10, sorted.size());
-            List<Point> topK = sorted.subList(0, topKCount);
+            List<Point> topK = pickDiversifiedTopK(sorted, 10, 2);
             addMetric(dailyTopKReturns, average(topK, item -> item.relativeReturn));
             Set<Long> currentTopK = topK.stream().map(item -> item.securityId)
                     .filter(item -> item != null).collect(Collectors.toCollection(HashSet::new));
@@ -189,6 +192,56 @@ class QuantCrossSectionValidationEngine {
         }
         result.setConclusion(conclusion(result));
         return result;
+    }
+
+    private List<Point> pickDiversifiedTopK(List<Point> sorted, int limit, int industryCap) {
+        int safeLimit = Math.min(limit, sorted.size());
+        List<Point> selected = new ArrayList<>();
+        Set<Long> selectedIds = new HashSet<>();
+        Map<String, Integer> industryCounts = new LinkedHashMap<>();
+        for (Point point : sorted) {
+            if (selected.size() >= safeLimit) break;
+            if (point.industryDiversificationEnabled) {
+                int count = industryCounts.getOrDefault(point.industryKey(), 0);
+                if (count >= industryCap) continue;
+                industryCounts.put(point.industryKey(), count + 1);
+            }
+            selected.add(point);
+            if (point.securityId != null) selectedIds.add(point.securityId);
+        }
+        if (selected.size() < safeLimit) {
+            for (Point point : sorted) {
+                if (selected.size() >= safeLimit) break;
+                if (point.securityId != null && selectedIds.contains(point.securityId)) continue;
+                if (selected.contains(point)) continue;
+                selected.add(point);
+                if (point.securityId != null) selectedIds.add(point.securityId);
+            }
+        }
+        return selected;
+    }
+
+    /** 按评分日横截面缩尾，避免单只错误复权或异常标签主导分层平均收益。 */
+    private List<Point> winsorizeReturns(List<Point> source) {
+        if (source == null || source.size() < MIN_WINSOR_SAMPLE) return source;
+        MetricBounds raw = bounds(source.stream().map(item -> item.rawReturn).collect(Collectors.toList()));
+        MetricBounds relative = bounds(source.stream().map(item -> item.relativeReturn).collect(Collectors.toList()));
+        MetricBounds industry = bounds(source.stream().map(item -> item.industryExcessReturn).collect(Collectors.toList()));
+        MetricBounds benchmark = bounds(source.stream().map(item -> item.benchmarkExcessReturn).collect(Collectors.toList()));
+        return source.stream().map(item -> new Point(item.scoreDate, item.securityId, item.industryName,
+                item.industryDiversificationEnabled, item.score,
+                raw.clip(item.rawReturn), relative.clip(item.relativeReturn),
+                industry.clip(item.industryExcessReturn), benchmark.clip(item.benchmarkExcessReturn)))
+                .collect(Collectors.toList());
+    }
+
+    private MetricBounds bounds(List<BigDecimal> source) {
+        List<BigDecimal> values = source.stream().filter(item -> item != null)
+                .sorted().collect(Collectors.toList());
+        if (values.size() < MIN_WINSOR_SAMPLE) return MetricBounds.none();
+        int lowerIndex = Math.min(values.size() - 1, (int) Math.floor(values.size() * WINSOR_TAIL_RATE));
+        int upperIndex = Math.max(0, (int) Math.ceil(values.size() * (1D - WINSOR_TAIL_RATE)) - 1);
+        return new MetricBounds(values.get(lowerIndex), values.get(upperIndex));
     }
 
     private FactorLayerValidationResultVO.RankIcWindowVO buildRankIcWindow(List<Double> source, int windowDays) {
@@ -323,9 +376,30 @@ class QuantCrossSectionValidationEngine {
         BigDecimal value(Point point);
     }
 
+    private static final class MetricBounds {
+        private final BigDecimal lower;
+        private final BigDecimal upper;
+
+        private MetricBounds(BigDecimal lower, BigDecimal upper) {
+            this.lower = lower;
+            this.upper = upper;
+        }
+
+        private static MetricBounds none() {
+            return new MetricBounds(null, null);
+        }
+
+        private BigDecimal clip(BigDecimal value) {
+            if (value == null || lower == null || upper == null) return value;
+            return value.max(lower).min(upper);
+        }
+    }
+
     static final class Point {
         final LocalDate scoreDate;
         final Long securityId;
+        final String industryName;
+        final boolean industryDiversificationEnabled;
         final int score;
         final BigDecimal rawReturn;
         final BigDecimal relativeReturn;
@@ -335,13 +409,27 @@ class QuantCrossSectionValidationEngine {
         Point(LocalDate scoreDate, Long securityId, int score, BigDecimal rawReturn,
               BigDecimal relativeReturn, BigDecimal industryExcessReturn,
               BigDecimal benchmarkExcessReturn) {
+            this(scoreDate, securityId, null, false, score, rawReturn, relativeReturn,
+                    industryExcessReturn, benchmarkExcessReturn);
+        }
+
+        Point(LocalDate scoreDate, Long securityId, String industryName,
+              boolean industryDiversificationEnabled, int score, BigDecimal rawReturn,
+              BigDecimal relativeReturn, BigDecimal industryExcessReturn,
+              BigDecimal benchmarkExcessReturn) {
             this.scoreDate = scoreDate;
             this.securityId = securityId;
+            this.industryName = industryName;
+            this.industryDiversificationEnabled = industryDiversificationEnabled;
             this.score = score;
             this.rawReturn = rawReturn;
             this.relativeReturn = relativeReturn;
             this.industryExcessReturn = industryExcessReturn;
             this.benchmarkExcessReturn = benchmarkExcessReturn;
+        }
+
+        private String industryKey() {
+            return industryName == null || industryName.trim().isEmpty() ? "行业待补齐" : industryName.trim();
         }
     }
 }

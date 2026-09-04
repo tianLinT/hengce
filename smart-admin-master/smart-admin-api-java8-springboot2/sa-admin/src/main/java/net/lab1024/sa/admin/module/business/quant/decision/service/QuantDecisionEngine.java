@@ -53,7 +53,6 @@ public class QuantDecisionEngine {
             return metrics;
         }
 
-        metrics.setSufficient(true);
         metrics.setClose(close);
         metrics.setMa20(sma(quotes, index, 20));
         metrics.setMa60(sma(quotes, index, 60));
@@ -62,6 +61,10 @@ public class QuantDecisionEngine {
         metrics.setReturn20(returnPct(quotes, index, 20));
         metrics.setVolumeRatio(volumeRatio(quotes, index));
         metrics.setDrawdown20(drawdown(quotes, index, 20));
+        if (!hasCompleteTechnicalEvidence(quotes, index, metrics)) {
+            return metrics;
+        }
+        metrics.setSufficient(true);
 
         int[] configuredTechnicalWeights = {
                 weight(config.getTrendWeight()), weight(config.getMomentumWeight()), weight(config.getVolumeWeight()),
@@ -146,6 +149,41 @@ public class QuantDecisionEngine {
         return value == null ? 0 : Math.max(0, value);
     }
 
+    /** 缺失行情不能按数值零参与评分，否则空 ATR/回撤会被误判成最低风险。 */
+    private boolean hasCompleteTechnicalEvidence(List<QuantDailyQuoteEntity> quotes, int index, Metrics metrics) {
+        QuantDailyQuoteEntity quote = quotes.get(index);
+        if (quote == null || quote.getHighPrice() == null || quote.getLowPrice() == null
+                || quote.getOpenPrice() == null || quote.getVolume() == null || quote.getVolume() <= 0) {
+            return false;
+        }
+        if (quote.getOpenPrice().signum() <= 0 || quote.getHighPrice().signum() <= 0
+                || quote.getLowPrice().signum() <= 0 || quote.getHighPrice().compareTo(quote.getLowPrice()) < 0
+                || quote.getHighPrice().compareTo(metrics.getClose()) < 0
+                || quote.getLowPrice().compareTo(metrics.getClose()) > 0) {
+            return false;
+        }
+        for (int i = index - 59; i <= index; i++) {
+            BigDecimal historicalClose = quotes.get(i).getClosePrice();
+            if (historicalClose == null || historicalClose.signum() <= 0) return false;
+        }
+        for (int i = index - 19; i <= index; i++) {
+            Long historicalVolume = quotes.get(i).getVolume();
+            if (historicalVolume == null || historicalVolume <= 0) return false;
+        }
+        for (int i = index - 13; i <= index; i++) {
+            QuantDailyQuoteEntity historical = quotes.get(i);
+            BigDecimal high = historical.getHighPrice();
+            BigDecimal low = historical.getLowPrice();
+            BigDecimal historicalClose = historical.getClosePrice();
+            if (high == null || low == null || high.signum() <= 0 || low.signum() <= 0
+                    || high.compareTo(low) < 0 || high.compareTo(historicalClose) < 0
+                    || low.compareTo(historicalClose) > 0) return false;
+        }
+        return metrics.getMa20() != null && metrics.getMa60() != null && metrics.getRsi14() != null
+                && metrics.getAtr14() != null && metrics.getReturn20() != null
+                && metrics.getVolumeRatio() != null && metrics.getDrawdown20() != null;
+    }
+
     private int[] normalizeWeights(int[] source, int target) {
         int[] result = new int[source.length];
         double[] fractions = new double[source.length];
@@ -192,8 +230,10 @@ public class QuantDecisionEngine {
 
     private int volumeScore(BigDecimal volumeRatio, BigDecimal return20) {
         double ratio = value(volumeRatio);
+        double change = value(return20);
+        if (change < 0 && ratio >= 1) return ratio > 2 ? 1 : 3;
         int score = ratio >= 1 && ratio <= 2 ? 10 : ratio > 2 ? 6 : ratio >= 0.7 ? 6 : 3;
-        if (value(return20) > 0 && ratio >= 1) score += 5;
+        if (change > 0 && ratio >= 1) score += 5;
         return Math.min(score, 15);
     }
 
@@ -283,7 +323,7 @@ public class QuantDecisionEngine {
             if (i > index - 5) sum5 = sum5.add(value);
         }
         BigDecimal avg20 = sum20.divide(BigDecimal.valueOf(20), 8, RoundingMode.HALF_UP);
-        return avg20.signum() == 0 ? BigDecimal.ONE : sum5.divide(BigDecimal.valueOf(5), 8, RoundingMode.HALF_UP)
+        return avg20.signum() == 0 ? null : sum5.divide(BigDecimal.valueOf(5), 8, RoundingMode.HALF_UP)
                 .divide(avg20, 4, RoundingMode.HALF_UP);
     }
 

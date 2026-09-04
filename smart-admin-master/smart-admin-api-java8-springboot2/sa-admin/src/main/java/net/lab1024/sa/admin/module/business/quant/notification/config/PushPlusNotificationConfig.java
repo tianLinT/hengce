@@ -25,6 +25,8 @@ public class PushPlusNotificationConfig {
     private int duplicateWindowMinutes = 30;
     private int maxPerSecurityPerDay = 5;
     private int maxPerUserPerDay = 50;
+    /** 每个用户单轮最多扫描的正式候选数，防止行情请求随候选池异常膨胀。 */
+    private int maxCandidateScanPerUser = 40;
     private int memberDailyLimit = 2000;
     private int freeDailyLimit = 200;
     private int maxAttempts = 3;

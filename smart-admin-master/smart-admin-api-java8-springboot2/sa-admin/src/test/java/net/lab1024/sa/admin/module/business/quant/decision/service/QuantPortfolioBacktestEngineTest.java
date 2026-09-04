@@ -89,6 +89,42 @@ class QuantPortfolioBacktestEngineTest {
         assertTrue(checkedReentry);
     }
 
+    @Test
+    void historicalStStatusShouldForceExitAndBlockReentry() {
+        List<QuantPortfolioBacktestEngine.SecurityData> inputs = data(1);
+        LocalDate statusDate = LocalDate.of(2025, 3, 15);
+        for (QuantDailyQuoteEntity quote : inputs.get(0).getQuotes()) {
+            if (!quote.getTradeDate().isBefore(statusDate)) {
+                inputs.get(0).getEligibilityCodes().put(quote.getTradeDate(), "ST_OR_DELISTING");
+            }
+        }
+
+        PortfolioBacktestResultVO result = engine.run(inputs, config(), form(), benchmark());
+
+        assertTrue(result.getOrders().stream().anyMatch(item -> "SELL".equals(item.getSide())
+                && "FILLED".equals(item.getStatus()) && item.getReason().contains("ST或退市")));
+        assertTrue(result.getOrders().stream().filter(item -> "BUY".equals(item.getSide())
+                && "FILLED".equals(item.getStatus())).noneMatch(item -> !item.getTradeDate().isBefore(statusDate)));
+    }
+
+    @Test
+    void delistedHoldingWithoutQuoteShouldBeWrittenOffInsteadOfUsingStalePrice() {
+        List<QuantPortfolioBacktestEngine.SecurityData> inputs = data(1, 2);
+        LocalDate delistDate = LocalDate.of(2025, 3, 15);
+        QuantPortfolioBacktestEngine.SecurityData delisted = inputs.get(0);
+        delisted.getQuotes().removeIf(item -> !item.getTradeDate().isBefore(delistDate));
+        for (LocalDate date = delistDate; !date.isAfter(form().getEndDate()); date = date.plusDays(1)) {
+            delisted.getEligibilityCodes().put(date, "NOT_LISTED");
+        }
+
+        PortfolioBacktestResultVO result = engine.run(inputs, config(), form(), benchmark());
+
+        assertTrue(result.getOrders().stream().anyMatch(item -> Long.valueOf(1L).equals(item.getSecurityId())
+                && "WRITTEN_OFF".equals(item.getStatus()) && item.getReason().contains("零值保守核销")));
+        assertTrue(result.getHoldings().stream().filter(item -> Long.valueOf(1L).equals(item.getSecurityId()))
+                .noneMatch(item -> !item.getTradeDate().isBefore(delistDate)));
+    }
+
     private List<String> filledBuys(PortfolioBacktestResultVO result) {
         return result.getOrders().stream().filter(item -> "BUY".equals(item.getSide()) && "FILLED".equals(item.getStatus()))
                 .map(item -> item.getTradeDate() + ":" + item.getSecurityId()).collect(Collectors.toList());

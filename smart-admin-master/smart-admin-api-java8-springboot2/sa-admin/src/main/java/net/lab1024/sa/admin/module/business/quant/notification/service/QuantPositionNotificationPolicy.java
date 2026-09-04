@@ -38,6 +38,15 @@ public final class QuantPositionNotificationPolicy {
         return null;
     }
 
+    /** 正式候选与自选一样只推送买入观察，不产生无持仓的卖出类提醒。 */
+    public static Event classifyCandidate(QuantIntradayDecisionVO decision) {
+        Event event = classify(decision);
+        if (event == null) return null;
+        if ("BUY_PROBE".equals(event.getType())) return new Event(event.getType(), "候选试探观察", event.getSeverity());
+        if ("ADD_POSITION".equals(event.getType())) return new Event(event.getType(), "候选加仓观察", event.getSeverity());
+        return null;
+    }
+
     public static String displayLabel(Event event, QuantIntradayDecisionVO decision) {
         return StringUtils.defaultIfBlank(decision.getActionLabel(), event.getLabel());
     }

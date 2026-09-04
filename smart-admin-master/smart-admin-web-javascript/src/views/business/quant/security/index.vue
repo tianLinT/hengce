@@ -61,14 +61,14 @@
             <template #icon><CloudSyncOutlined /></template>更新标的与行业
           </a-button>
         </a-tooltip>
-        <a-dropdown :trigger="['click']" placement="bottomLeft" v-privilege="'quant:security:sync'">
+        <a-dropdown v-model:open="masterDataMenuOpen" :trigger="['click']" placement="bottomLeft" v-privilege="'quant:security:sync'">
           <a-button><template #icon><DatabaseOutlined /></template>资料维护<DownOutlined class="dropdown-arrow" /></a-button>
           <template #overlay>
             <a-menu class="security-action-menu" @click="handleMasterDataAction">
               <a-menu-item key="refreshMasterData" :disabled="masterDataRefreshing"><FundProjectionScreenOutlined /><span>从已有数据补齐行业/风格</span></a-menu-item>
               <a-menu-item key="syncCurrentIndustry" :disabled="currentIndustrySyncStatus.running"><SyncOutlined /><span>重新同步当前行业</span></a-menu-item>
               <a-menu-item key="officialEnrichment"><SafetyCertificateOutlined /><span>官方资料补全</span></a-menu-item>
-              <a-menu-item key="financialBackfill" :disabled="financialBackfillStatus.running"><FundProjectionScreenOutlined /><span>基本面补齐至70%</span></a-menu-item>
+              <a-menu-item key="financialBackfill"><FundProjectionScreenOutlined /><span>财务指标补齐至70%</span></a-menu-item>
               <a-menu-item key="industryBackfill" :disabled="industryBackfillStatus.running"><HistoryOutlined /><span>历史行业回填</span></a-menu-item>
               <a-menu-divider />
               <a-menu-item key="syncStockList" :disabled="syncingZhitu"><StockOutlined /><span>同步外部A股清单</span></a-menu-item>
@@ -80,7 +80,7 @@
         <a-button :loading="batchSyncStatus.running" v-privilege="'quant:security:sync'" @click="startBatchKlineSync">
           <template #icon><CloudDownloadOutlined /></template>增量同步日K
         </a-button>
-        <a-dropdown :trigger="['click']" placement="bottomLeft" v-privilege="'quant:security:sync'">
+        <a-dropdown v-model:open="klineMenuOpen" :trigger="['click']" placement="bottomLeft" v-privilege="'quant:security:sync'">
           <a-button :disabled="batchSyncStatus.running"><template #icon><LineChartOutlined /></template>日K维护<DownOutlined class="dropdown-arrow" /></a-button>
           <template #overlay>
             <a-menu class="security-action-menu" @click="handleKlineAction">
@@ -255,7 +255,7 @@
     </section>
   </a-modal>
 
-  <a-modal v-model:open="financialBackfillVisible" title="基本面覆盖补齐" width="720px">
+  <a-modal v-model:open="financialBackfillVisible" title="财务指标覆盖补齐" width="720px" :z-index="2000" get-container="body" :destroy-on-close="false" :force-render="true">
     <template #footer>
       <a-button @click="financialBackfillVisible = false">关闭</a-button>
       <a-button
@@ -267,6 +267,7 @@
       <a-button
         v-else
         type="primary"
+        :disabled="financialBackfillStatus.targetReached"
         :loading="financialBackfillAction === 'start'"
         @click="startFinancialBackfill"
       >补齐至 70%</a-button>
@@ -295,6 +296,8 @@
         <span>目标数量<strong>{{ financialBackfillStatus.targetCoveredStockCount || 0 }}</strong></span>
         <span>本轮处理<strong>{{ financialBackfillStatus.processedCount || 0 }}/{{ financialBackfillStatus.totalCount || 0 }}</strong></span>
         <span>成功 / 失败<strong>{{ financialBackfillStatus.successCount || 0 }} / {{ financialBackfillStatus.failedCount || 0 }}</strong></span>
+        <span>剩余<strong>{{ financialBackfillStatus.remainingCount || 0 }}</strong></span>
+        <span v-if="financialBackfillStatus.estimatedRemainingSeconds">预计剩余<strong>{{ formatDuration(financialBackfillStatus.estimatedRemainingSeconds) }}</strong></span>
       </div>
       <p>{{ financialBackfillStatus.message || '尚未执行基本面覆盖补齐' }}</p>
       <p v-if="financialBackfillStatus.currentSymbol">当前标的：{{ financialBackfillStatus.currentSecurityName || '--' }} {{ financialBackfillStatus.currentSymbol }}</p>
@@ -566,7 +569,8 @@
 </template>
 
 <script setup>
-  import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+  import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+  import { onBeforeRouteLeave } from 'vue-router';
   import { message, Modal } from 'ant-design-vue';
   import dayjs from 'dayjs';
   import {
@@ -608,6 +612,8 @@
   ];
   const queryForm = reactive({ searchWord: '', securityType: undefined, market: undefined, industryName: '', styleTag: undefined, qualityStatus: undefined, includeInactive: false, pageNum: 1, pageSize: 20 });
   const loading = ref(false);
+  const masterDataMenuOpen = ref(false);
+  const klineMenuOpen = ref(false);
   const syncing = ref(false);
   const syncingZhitu = ref(false);
   const masterDataRefreshing = ref(false);
@@ -625,6 +631,7 @@
     running: false, stopRequested: false, listedStockCount: 0, initialCoveredStockCount: 0,
     coveredStockCount: 0, targetCoveredStockCount: 0, coveragePct: 0, targetCoveragePct: 70,
     totalCount: 0, processedCount: 0, successCount: 0, failedCount: 0, consecutiveFailureCount: 0,
+    progressPct: 0, remainingCount: 0, estimatedRemainingSeconds: null, phase: 'NOT_STARTED', targetReached: false,
     currentSymbol: '', currentSecurityName: '', message: '', lastError: '', startTime: undefined, finishTime: undefined,
   });
   let financialBackfillStatusTimer;
@@ -858,6 +865,10 @@
     if (seconds < 3600) return `${Math.ceil(seconds / 60)}分钟`;
     return `${Math.floor(seconds / 3600)}小时${Math.ceil((seconds % 3600) / 60)}分钟`;
   }
+  function metricNumber(value) {
+    const number = Number(value);
+    return value == null || Number.isNaN(number) ? '--' : number.toFixed(2);
+  }
 
 
   async function loadCoverage() {
@@ -866,11 +877,14 @@
     } catch (error) { smartSentry.captureError(error); }
   }
   async function loadData() {
+    if (loading.value) return;
     loading.value = true;
     try {
       const result = await quantApi.querySecurities(queryForm);
-      tableData.value = sortSecurityRows(result.data.list || []);
-      total.value = result.data.total;
+      const payload = result?.data || {};
+      const rows = Array.isArray(payload.list) ? payload.list : Array.isArray(payload.records) ? payload.records : [];
+      tableData.value = sortSecurityRows(rows);
+      total.value = Number(payload.total || rows.length || 0);
       await loadCoverage();
     } catch (error) { smartSentry.captureError(error); }
     finally { loading.value = false; }
@@ -900,6 +914,7 @@
   }
 
   function handleMasterDataAction({ key }) {
+    masterDataMenuOpen.value = false;
     const actions = {
       refreshMasterData,
       syncCurrentIndustry: startCurrentIndustrySync,
@@ -913,6 +928,7 @@
   }
 
   function handleKlineAction({ key }) {
+    klineMenuOpen.value = false;
     if (key === 'fullSync') {
       Modal.confirm({
         title: '确认完整同步日K？',
@@ -1031,7 +1047,8 @@
 
   async function openFinancialBackfill() {
     financialBackfillVisible.value = true;
-    await loadFinancialBackfillStatus();
+    await nextTick();
+    loadFinancialBackfillStatus();
   }
 
   async function runFinancialBackfillAction(action, request, successText) {
@@ -1326,6 +1343,9 @@
 
   function openKline(record) { klineDrawer.value.show(record); }
   onMounted(() => { loadData(); loadBatchSyncStatus(); loadZhituBatchStatus(); loadSecuritySyncStatus(); loadSecurityEnrichmentStatus(); loadFinancialBackfillStatus(); loadCurrentIndustrySyncStatus(); loadIndustryBackfillStatus(); });
+  onActivated(() => {
+    if (!tableData.value.length && !loading.value) loadData();
+  });
   onBeforeUnmount(() => {
     if (batchStatusTimer) clearInterval(batchStatusTimer);
     if (securitySyncStatusTimer) clearInterval(securitySyncStatusTimer);
@@ -1334,6 +1354,16 @@
     if (securityEnrichmentStatusTimer) clearInterval(securityEnrichmentStatusTimer);
     if (financialBackfillStatusTimer) clearInterval(financialBackfillStatusTimer);
     if (currentIndustrySyncStatusTimer) clearInterval(currentIndustrySyncStatusTimer);
+  });
+  onBeforeRouteLeave(() => {
+    masterDataMenuOpen.value = false;
+    klineMenuOpen.value = false;
+    addVisible.value = false;
+    securityEnrichmentVisible.value = false;
+    financialBackfillVisible.value = false;
+    industryBackfillVisible.value = false;
+    taskHistoryVisible.value = false;
+    zhituVisible.value = false;
   });
 </script>
 

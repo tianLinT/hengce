@@ -3,6 +3,8 @@ package net.lab1024.sa.admin.module.business.quant.monitor.service;
 import com.alibaba.fastjson.JSON;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantStrategyVersionDao;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidateForwardValidationVO;
+import net.lab1024.sa.admin.module.business.quant.decision.service.QuantCandidateForwardValidationService;
 import net.lab1024.sa.admin.module.business.quant.market.client.AkshareMarketDataClient;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceHealthService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceRepresentativeProbeService;
@@ -60,6 +62,7 @@ public class QuantMonitorService {
     @Resource private QuantOpsHealthService opsHealthService;
     @Resource private QuantSyncDashboardService syncDashboardService;
     @Resource private QuantDataHealthSnapshotService dataHealthSnapshotService;
+    @Resource private QuantCandidateForwardValidationService candidateForwardValidationService;
 
     public ResponseDTO<QuantMonitorOverviewVO> overview() {
         Long employeeId = currentEmployeeId();
@@ -135,6 +138,7 @@ public class QuantMonitorService {
         String type = form.getReportType().toUpperCase();
         if (!Arrays.asList("WEEKLY", "MONTHLY").contains(type)) return ResponseDTO.userErrorParam("报告类型只支持周报或月报");
         QuantMonitorOverviewVO overview = buildOverview(employeeId, true);
+        Map<String, CandidateForwardValidationVO> forwardReviews = forwardReviews();
         LocalDate end = form.getPeriodEnd() == null ? LocalDate.now() : form.getPeriodEnd();
         LocalDate start = "WEEKLY".equals(type)
                 ? end.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
@@ -145,8 +149,8 @@ public class QuantMonitorService {
         report.setPeriodStart(start);
         report.setPeriodEnd(end);
         report.setOverallStatus(overview.getRiskGate().getGateStatus());
-        report.setSummary(buildReportSummary(overview));
-        report.setSnapshotJson(JSON.toJSONString(reportSnapshot(overview)));
+        report.setSummary(buildReportSummary(overview, forwardReviews));
+        report.setSnapshotJson(JSON.toJSONString(reportSnapshot(overview, forwardReviews)));
         report.setCreateTime(LocalDateTime.now());
         reportDao.insert(report);
         audit(employeeId, "REPORT_GENERATE", "MONITOR_REPORT", report.getReportId(), null,
@@ -204,7 +208,21 @@ public class QuantMonitorService {
         return overview;
     }
 
-    private Map<String, Object> reportSnapshot(QuantMonitorOverviewVO overview) {
+    private Map<String, CandidateForwardValidationVO> forwardReviews() {
+        Map<String, CandidateForwardValidationVO> reviews = new LinkedHashMap<>();
+        for (String securityType : Arrays.asList("STOCK", "ETF")) {
+            try {
+                reviews.put(securityType, candidateForwardValidationService.summary(securityType, 180));
+            } catch (RuntimeException exception) {
+                // 前向验证是报告补充证据，存储未升级或数据异常时不能阻断监控报告。
+                reviews.put(securityType, null);
+            }
+        }
+        return reviews;
+    }
+
+    private Map<String, Object> reportSnapshot(QuantMonitorOverviewVO overview,
+                                                Map<String, CandidateForwardValidationVO> forwardReviews) {
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("riskGate", overview.getRiskGate());
         snapshot.put("policy", overview.getPolicy());
@@ -220,6 +238,7 @@ public class QuantMonitorService {
         snapshot.put("syncDashboard", overview.getSyncDashboard());
         snapshot.put("strategies", overview.getStrategies());
         snapshot.put("alerts", overview.getAlerts());
+        snapshot.put("candidateForwardValidation", forwardReviews);
         return snapshot;
     }
 
@@ -258,12 +277,27 @@ public class QuantMonitorService {
         lifecycleDao.insert(lifecycle);
     }
 
-    private String buildReportSummary(QuantMonitorOverviewVO overview) {
+    private String buildReportSummary(QuantMonitorOverviewVO overview,
+                                      Map<String, CandidateForwardValidationVO> forwardReviews) {
         String gate = overview.getRiskGate().isBuyAllowed() ? "允许新增买入" : "暂停新增买入";
         String reasons = overview.getRiskGate().getReasons().isEmpty() ? "无拦截项" : overview.getRiskGate().reasonText();
         return gate + "；数据完整率" + overview.getDataHealth().getCompleteRatioPct() + "%；连续任务失败"
                 + overview.getTaskHealth().getConsecutiveFailures() + "次；模拟账户最大回撤"
-                + overview.getAccountHealth().getMaxDrawdownPct() + "%；" + reasons;
+                + overview.getAccountHealth().getMaxDrawdownPct() + "%；" + reasons
+                + "；" + forwardReviewText("股票", forwardReviews.get("STOCK"))
+                + "；" + forwardReviewText("ETF", forwardReviews.get("ETF"));
+    }
+
+    private String forwardReviewText(String label, CandidateForwardValidationVO review) {
+        if (review == null || Boolean.FALSE.equals(review.getStorageAvailable())) return label + "前向验证不可用";
+        CandidateForwardValidationVO.HorizonSummaryVO h20 = review.getHorizons().size() > 2
+                ? review.getHorizons().get(2) : null;
+        String sample = h20 == null || h20.getSampleCount() == null ? "--" : String.valueOf(h20.getSampleCount());
+        String excess = h20 == null || h20.getAverageExcessPct() == null ? "--" : h20.getAverageExcessPct() + "%";
+        String drift = review.getDrift() == null ? "--" : review.getDrift().getStatus();
+        String version = review.getStrategyVersionId() == null ? "历史" : String.valueOf(review.getStrategyVersionId());
+        return label + "前向" + (review.getConclusion() == null ? "待判断" : review.getConclusion())
+                + "，20日样本" + sample + "，超额" + excess + "，版本" + version + "，漂移" + drift;
     }
 
     private void audit(Long employeeId, String operation, String targetType, Long targetId,

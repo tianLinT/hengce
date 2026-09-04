@@ -58,6 +58,9 @@ class QuantFinancialCoverageBackfillServiceTest {
         assertFalse(status.isRunning());
         assertEquals(7, status.getTargetCoveredStockCount());
         assertEquals(new BigDecimal("70.00"), status.getCoveragePct());
+        assertEquals("TARGET_REACHED", status.getPhase());
+        assertTrue(status.isTargetReached());
+        assertEquals(0, status.getRemainingCount());
         assertTrue(status.getMessage().contains("无需继续补齐"));
     }
 

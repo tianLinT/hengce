@@ -31,4 +31,9 @@ class PushPlusNotificationConfigTest {
         config.setMode("FREE"); config.setMemberToken("member-token");
         assertEquals("FREE", config.primaryProfile());
     }
+
+    @Test
+    void candidateScanMustHaveConservativeDefaultCapacity() {
+        assertEquals(40, new PushPlusNotificationConfig().getMaxCandidateScanPerUser());
+    }
 }

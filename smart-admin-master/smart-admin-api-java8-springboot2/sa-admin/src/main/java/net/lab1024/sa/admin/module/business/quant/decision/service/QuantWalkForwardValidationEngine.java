@@ -23,8 +23,9 @@ import java.util.stream.Collectors;
 /** 严格按训练、标签隔离和样本外区间执行横截面 Walk-forward。 */
 class QuantWalkForwardValidationEngine {
 
-    static final String METHOD_VERSION = "WALK_FORWARD_CROSS_SECTION_V3";
-    static final String SEARCH_METHOD_VERSION = "BOUNDED_COARSE_FINE_V1";
+    static final String METHOD_VERSION = "WALK_FORWARD_CROSS_SECTION_V4";
+    static final String SEARCH_METHOD_VERSION = "BOUNDED_COARSE_FINE_V2";
+    private static final double HIGH_FACTOR_CORRELATION = 0.75D;
     private static final int MIN_DAILY_SAMPLE = 10;
     private static final int FIXED_HOLDOUT_DAYS = 126;
     private static final int TOP_K = 10;
@@ -287,7 +288,7 @@ class QuantWalkForwardValidationEngine {
         FactorLayerValidationResultVO.FixedHoldoutHorizonVO primaryHorizon = null;
         for (Map.Entry<Integer, List<Observation>> entry : observationsByHorizon.entrySet()) {
             Metrics holdoutMetrics = metrics(
-                    partition.holdoutObservations(entry.getValue()), search.selected, form);
+                    partition.holdoutObservations(entry.getValue()), search.selected, form, entry.getKey());
             FactorLayerValidationResultVO.FixedHoldoutHorizonVO horizon =
                     toFixedHoldoutHorizon(entry.getKey(), holdoutMetrics, minimumHoldout);
             result.getHorizonResults().add(horizon);
@@ -401,9 +402,16 @@ class QuantWalkForwardValidationEngine {
 
     private Metrics metrics(List<Observation> observations, ParameterCandidate candidate,
                             FactorLayerValidationForm form) {
+        int holdingDays = form == null || form.getHoldingDays() == null ? 5 : form.getHoldingDays();
+        return metrics(observations, candidate, form, holdingDays);
+    }
+
+    private Metrics metrics(List<Observation> observations, ParameterCandidate candidate,
+                            FactorLayerValidationForm form, int holdingDays) {
         List<QuantCrossSectionValidationEngine.Point> points = observations.stream()
                 .map(item -> new QuantCrossSectionValidationEngine.Point(
-                        item.scoreDate, item.securityId, score(item, candidate), item.rawReturn,
+                        item.scoreDate, item.securityId, item.industryName, item.industryDiversificationEnabled,
+                        score(item, candidate), item.rawReturn,
                         item.relativeReturn, item.industryExcessReturn, item.benchmarkExcessReturn))
                 .collect(Collectors.toList());
         FactorLayerValidationResultVO.FactorLayerItemVO evaluated = crossSectionEngine.evaluate(
@@ -411,9 +419,7 @@ class QuantWalkForwardValidationEngine {
 
         Map<LocalDate, List<Observation>> byDate = observations.stream().collect(Collectors.groupingBy(
                 item -> item.scoreDate, TreeMap::new, Collectors.toList()));
-        BigDecimal equity = BigDecimal.ONE;
-        BigDecimal peak = BigDecimal.ONE;
-        BigDecimal maxDrawdown = BigDecimal.ZERO;
+        List<BigDecimal> orderedTopKReturns = new ArrayList<>();
         BigDecimal concentrationTotal = BigDecimal.ZERO;
         int concentrationDays = 0;
         for (List<Observation> daily : byDate.values()) {
@@ -421,18 +427,9 @@ class QuantWalkForwardValidationEngine {
             List<Observation> sorted = new ArrayList<>(daily);
             sorted.sort(Comparator.comparingInt((Observation item) -> score(item, candidate)).reversed()
                     .thenComparing(item -> item.securityId == null ? Long.MAX_VALUE : item.securityId));
-            List<Observation> top = sorted.subList(0, Math.min(TOP_K, sorted.size()));
+            List<Observation> top = pickDiversifiedTopK(sorted);
             BigDecimal averageReturn = averageReturn(top);
-            if (averageReturn != null) {
-                BigDecimal net = averageReturn.subtract(value(form.getRoundTripCostRate()));
-                equity = equity.multiply(BigDecimal.ONE.add(net));
-                if (equity.compareTo(peak) > 0) peak = equity;
-                if (peak.signum() > 0) {
-                    BigDecimal drawdown = equity.divide(peak, 10, RoundingMode.HALF_UP)
-                            .subtract(BigDecimal.ONE).multiply(BigDecimal.valueOf(100));
-                    if (drawdown.compareTo(maxDrawdown) < 0) maxDrawdown = drawdown;
-                }
-            }
+            if (averageReturn != null) orderedTopKReturns.add(averageReturn);
             concentrationTotal = concentrationTotal.add(maxIndustryShare(top));
             concentrationDays++;
         }
@@ -442,11 +439,124 @@ class QuantWalkForwardValidationEngine {
         result.netTopKReturnPct = evaluated.getTopKNetReturnPct();
         result.rankIc = evaluated.getRankIcMean();
         result.turnoverPct = evaluated.getTopKTurnoverPct();
-        result.maxDrawdownPct = maxDrawdown.setScale(2, RoundingMode.HALF_UP);
+        result.maxDrawdownPct = nonOverlappingMaxDrawdown(orderedTopKReturns, holdingDays,
+                value(form.getRoundTripCostRate()));
         result.industryConcentrationPct = concentrationDays == 0 ? null : concentrationTotal
                 .divide(BigDecimal.valueOf(concentrationDays), 2, RoundingMode.HALF_UP);
+        result.factorCorrelationPenalty = correlationPenalty(observations, candidate.weights);
         result.objective = objective(result);
         return result;
+    }
+
+    BigDecimal nonOverlappingMaxDrawdown(List<BigDecimal> orderedReturns, int holdingDays,
+                                         BigDecimal roundTripCostRate) {
+        if (orderedReturns == null || orderedReturns.isEmpty()) return BigDecimal.ZERO.setScale(2);
+        int step = Math.max(1, holdingDays);
+        BigDecimal worst = BigDecimal.ZERO;
+        BigDecimal cost = value(roundTripCostRate);
+        for (int offset = 0; offset < Math.min(step, orderedReturns.size()); offset++) {
+            BigDecimal equity = BigDecimal.ONE;
+            BigDecimal peak = BigDecimal.ONE;
+            for (int index = offset; index < orderedReturns.size(); index += step) {
+                BigDecimal netReturn = orderedReturns.get(index).subtract(cost);
+                equity = equity.multiply(BigDecimal.ONE.add(netReturn));
+                if (equity.compareTo(peak) > 0) peak = equity;
+                if (peak.signum() <= 0) continue;
+                BigDecimal drawdown = equity.divide(peak, 10, RoundingMode.HALF_UP)
+                        .subtract(BigDecimal.ONE).multiply(BigDecimal.valueOf(100));
+                if (drawdown.compareTo(worst) < 0) worst = drawdown;
+            }
+        }
+        return worst.setScale(2, RoundingMode.HALF_UP);
+    }
+
+    BigDecimal correlationPenalty(List<Observation> observations, Map<String, Integer> weights) {
+        if (observations == null || observations.isEmpty() || weights == null) return BigDecimal.ZERO.setScale(4);
+        Map<LocalDate, List<Observation>> byDate = observations.stream().collect(Collectors.groupingBy(
+                item -> item.scoreDate, TreeMap::new, Collectors.toList()));
+        BigDecimal penalty = BigDecimal.ZERO;
+        for (int leftIndex = 0; leftIndex < FACTOR_CODES.size(); leftIndex++) {
+            String left = FACTOR_CODES.get(leftIndex);
+            for (int rightIndex = leftIndex + 1; rightIndex < FACTOR_CODES.size(); rightIndex++) {
+                String right = FACTOR_CODES.get(rightIndex);
+                List<Double> dailyCorrelations = new ArrayList<>();
+                for (List<Observation> daily : byDate.values()) {
+                    Double correlation = factorCorrelation(daily, left, right);
+                    if (correlation != null) dailyCorrelations.add(Math.abs(correlation));
+                }
+                double averageCorrelation = dailyCorrelations.stream().mapToDouble(Double::doubleValue)
+                        .average().orElse(0D);
+                if (averageCorrelation < HIGH_FACTOR_CORRELATION) continue;
+                double excess = (averageCorrelation - HIGH_FACTOR_CORRELATION)
+                        / (1D - HIGH_FACTOR_CORRELATION);
+                int sharedWeight = Math.min(weights.getOrDefault(left, 0), weights.getOrDefault(right, 0));
+                penalty = penalty.add(BigDecimal.valueOf(excess * sharedWeight / 100D));
+            }
+        }
+        return penalty.setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private Double factorCorrelation(List<Observation> observations, String left, String right) {
+        List<Double> leftValues = new ArrayList<>();
+        List<Double> rightValues = new ArrayList<>();
+        for (Observation item : observations) {
+            Integer leftScore = item.factorScores.get(left);
+            Integer rightScore = item.factorScores.get(right);
+            Integer leftMax = item.factorMaxScores.get(left);
+            Integer rightMax = item.factorMaxScores.get(right);
+            if (leftScore == null || rightScore == null || leftMax == null || rightMax == null
+                    || leftMax <= 0 || rightMax <= 0) continue;
+            leftValues.add(leftScore.doubleValue() / leftMax);
+            rightValues.add(rightScore.doubleValue() / rightMax);
+        }
+        if (leftValues.size() < 3) return null;
+        double leftMean = leftValues.stream().mapToDouble(Double::doubleValue).average().orElse(0D);
+        double rightMean = rightValues.stream().mapToDouble(Double::doubleValue).average().orElse(0D);
+        double numerator = 0D;
+        double leftSquare = 0D;
+        double rightSquare = 0D;
+        for (int index = 0; index < leftValues.size(); index++) {
+            double leftDelta = leftValues.get(index) - leftMean;
+            double rightDelta = rightValues.get(index) - rightMean;
+            numerator += leftDelta * rightDelta;
+            leftSquare += leftDelta * leftDelta;
+            rightSquare += rightDelta * rightDelta;
+        }
+        double denominator = Math.sqrt(leftSquare * rightSquare);
+        return denominator == 0D ? null : numerator / denominator;
+    }
+
+    private List<Observation> pickDiversifiedTopK(List<Observation> sorted) {
+        int limit = Math.min(TOP_K, sorted.size());
+        List<Observation> selected = new ArrayList<>();
+        Set<Long> selectedIds = new LinkedHashSet<>();
+        Map<String, Integer> industryCounts = new LinkedHashMap<>();
+        for (Observation item : sorted) {
+            if (selected.size() >= limit) break;
+            if (item.industryDiversificationEnabled) {
+                String industry = industryKey(item);
+                int count = industryCounts.getOrDefault(industry, 0);
+                if (count >= 2) continue;
+                industryCounts.put(industry, count + 1);
+            }
+            selected.add(item);
+            if (item.securityId != null) selectedIds.add(item.securityId);
+        }
+        if (selected.size() < limit) {
+            for (Observation item : sorted) {
+                if (selected.size() >= limit) break;
+                if (item.securityId != null && selectedIds.contains(item.securityId)) continue;
+                if (selected.contains(item)) continue;
+                selected.add(item);
+                if (item.securityId != null) selectedIds.add(item.securityId);
+            }
+        }
+        return selected;
+    }
+
+    private String industryKey(Observation item) {
+        return item.industryName == null || item.industryName.trim().isEmpty()
+                ? "行业待补齐" : item.industryName.trim();
     }
 
     private FactorLayerValidationResultVO.WalkForwardWindowVO toWindow(
@@ -662,6 +772,7 @@ class QuantWalkForwardValidationEngine {
                 .subtract(value(metrics.turnoverPct).multiply(new BigDecimal("0.005")))
                 .subtract(value(metrics.maxDrawdownPct).abs().multiply(new BigDecimal("0.05")))
                 .subtract(value(metrics.industryConcentrationPct).multiply(new BigDecimal("0.002")))
+                .subtract(value(metrics.factorCorrelationPenalty))
                 .setScale(4, RoundingMode.HALF_UP);
     }
 
@@ -728,6 +839,7 @@ class QuantWalkForwardValidationEngine {
         final LocalDate scoreDate;
         final Long securityId;
         final String industryName;
+        final boolean industryDiversificationEnabled;
         final int totalScore;
         final Map<String, Integer> factorScores;
         final Map<String, Integer> factorMaxScores;
@@ -740,9 +852,19 @@ class QuantWalkForwardValidationEngine {
                     Map<String, Integer> factorScores, Map<String, Integer> factorMaxScores,
                     BigDecimal rawReturn, BigDecimal relativeReturn,
                     BigDecimal industryExcessReturn, BigDecimal benchmarkExcessReturn) {
+            this(scoreDate, securityId, industryName, true, totalScore, factorScores, factorMaxScores,
+                    rawReturn, relativeReturn, industryExcessReturn, benchmarkExcessReturn);
+        }
+
+        Observation(LocalDate scoreDate, Long securityId, String industryName,
+                    boolean industryDiversificationEnabled, int totalScore,
+                    Map<String, Integer> factorScores, Map<String, Integer> factorMaxScores,
+                    BigDecimal rawReturn, BigDecimal relativeReturn,
+                    BigDecimal industryExcessReturn, BigDecimal benchmarkExcessReturn) {
             this.scoreDate = scoreDate;
             this.securityId = securityId;
             this.industryName = industryName;
+            this.industryDiversificationEnabled = industryDiversificationEnabled;
             this.totalScore = totalScore;
             this.factorScores = factorScores == null ? Collections.emptyMap() : factorScores;
             this.factorMaxScores = factorMaxScores == null ? Collections.emptyMap() : factorMaxScores;
@@ -777,6 +899,7 @@ class QuantWalkForwardValidationEngine {
         private BigDecimal turnoverPct;
         private BigDecimal maxDrawdownPct;
         private BigDecimal industryConcentrationPct;
+        private BigDecimal factorCorrelationPenalty;
         private BigDecimal objective;
     }
 

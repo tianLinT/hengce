@@ -9,7 +9,10 @@ import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantTradeCalendarDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantForwardBenchmarkDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityStatusHistoryEntity;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityStatusHistoryService;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
@@ -27,6 +30,7 @@ import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 /** 回填正式候选在未来5/10/20个交易日的实际收益及可复现基准。 */
 @Slf4j
@@ -34,6 +38,7 @@ import java.util.TreeMap;
 public class QuantCandidateOutcomeService {
 
     private static final int MIN_INDUSTRY_SAMPLE = 3;
+    private static final int OUTCOME_QUERY_BATCH_SIZE = 500;
 
     @Resource
     private QuantCandidateRankSnapshotDao snapshotDao;
@@ -45,6 +50,8 @@ public class QuantCandidateOutcomeService {
     private QuantDataQualityService dataQualityService;
     @Resource
     private QuantSecurityDao securityDao;
+    @Resource
+    private QuantSecurityStatusHistoryService securityStatusHistoryService;
 
     public FillResult fillPending(int requestedLimit) {
         int limit = Math.max(100, Math.min(requestedLimit, 5000));
@@ -70,36 +77,93 @@ public class QuantCandidateOutcomeService {
             securityIds.add(row.getSecurityId());
             if (row.getQuoteDate().isBefore(minDate)) minDate = row.getQuoteDate();
         }
-        List<QuantDailyQuoteEntity> quotes = dailyQuoteDao.selectBySecurityIdsAndDateRange(
-                new ArrayList<>(securityIds), minDate, latestDate, "forward");
+        List<Long> securityIdList = new ArrayList<>(securityIds);
+        List<QuantDailyQuoteEntity> quotes = loadOutcomeQuotes(securityIdList, minDate, latestDate);
         Map<Long, NavigableMap<LocalDate, BigDecimal>> priceMap = buildPriceMap(quotes);
+        Map<Long, QuantSecurityEntity> securityMap = loadSecurityMap(securityIdList);
+        Map<Long, List<QuantSecurityStatusHistoryEntity>> statusHistories =
+                securityStatusHistoryService.load(securityIdList, minDate, latestDate);
+        if (statusHistories == null) statusHistories = Collections.emptyMap();
         Map<String, Benchmark> benchmarkCache = new LinkedHashMap<>();
+        ForwardLabelAudit forwardLabelAudit = new ForwardLabelAudit();
 
         FillResult result = new FillResult();
         result.setScannedCount(pending.size());
         result.setLatestTradeDate(latestDate);
         for (QuantCandidateRankSnapshotEntity row : pending) {
             try {
-                boolean changed = fillOne(row, tradingDates, tradingIndexes, priceMap, benchmarkCache, latestDate);
+                boolean changed = fillOne(row, tradingDates, tradingIndexes, priceMap, securityMap,
+                        statusHistories, benchmarkCache, forwardLabelAudit, latestDate);
                 if (changed) result.updatedCount++;
                 if ("COMPLETE".equals(row.getOutcomeStatus())) result.completedCount++;
                 else if ("PARTIAL".equals(row.getOutcomeStatus())) result.partialCount++;
                 else result.pendingCount++;
             } catch (RuntimeException exception) {
                 result.failedCount++;
+                result.failureReasons.merge(classifyFailure(exception), 1, Integer::sum);
                 log.warn("candidate outcome fill failed, snapshotId={}", row.getSnapshotId(), exception);
             }
         }
         result.setMessage("真实结果回填：扫描" + result.scannedCount + "条，更新" + result.updatedCount
                 + "条，完整" + result.completedCount + "条，部分" + result.partialCount
-                + "条，待成熟" + result.pendingCount + "条，失败" + result.failedCount + "条");
+                + "条，待成熟" + result.pendingCount + "条，失败" + result.failedCount
+                + "条；停牌沿用最近价" + forwardLabelAudit.carriedForwardCount
+                + "个标签，可靠退市零值核销" + forwardLabelAudit.writtenOffCount + "个标签"
+                + (result.failureReasons.isEmpty() ? "" : "；失败原因" + result.failureReasons));
+        result.setForwardPriceCarriedCount(forwardLabelAudit.carriedForwardCount);
+        result.setDelistingWrittenOffCount(forwardLabelAudit.writtenOffCount);
         return result;
     }
 
+    private String classifyFailure(RuntimeException exception) {
+        String text = StringUtils.defaultString(exception == null ? null : exception.getMessage()).toLowerCase();
+        if (text.contains("quote") || text.contains("行情") || text.contains("daily")) return "行情读取或标签计算";
+        if (text.contains("security") || text.contains("证券") || text.contains("master")) return "证券主数据";
+        if (text.contains("status") || text.contains("状态") || text.contains("delist")) return "历史状态";
+        return "其他异常";
+    }
+
+    List<QuantDailyQuoteEntity> loadOutcomeQuotes(List<Long> securityIds, LocalDate startDate, LocalDate endDate) {
+        if (securityIds == null || securityIds.isEmpty()) return Collections.emptyList();
+        List<QuantDailyQuoteEntity> rows = new ArrayList<>();
+        for (int from = 0; from < securityIds.size(); from += OUTCOME_QUERY_BATCH_SIZE) {
+            int to = Math.min(securityIds.size(), from + OUTCOME_QUERY_BATCH_SIZE);
+            try {
+                List<QuantDailyQuoteEntity> batch = dailyQuoteDao.selectBySecurityIdsAndDateRange(
+                        securityIds.subList(from, to), startDate, endDate, "forward");
+                if (batch != null) rows.addAll(batch);
+            } catch (RuntimeException exception) {
+                log.warn("candidate outcome quote batch failed; partial quote samples are discarded", exception);
+                return Collections.emptyList();
+            }
+        }
+        return rows;
+    }
+
+    Map<Long, QuantSecurityEntity> loadSecurityMap(List<Long> securityIds) {
+        if (securityIds == null || securityIds.isEmpty()) return Collections.emptyMap();
+        List<QuantSecurityEntity> rows = new ArrayList<>();
+        for (int from = 0; from < securityIds.size(); from += OUTCOME_QUERY_BATCH_SIZE) {
+            int to = Math.min(securityIds.size(), from + OUTCOME_QUERY_BATCH_SIZE);
+            try {
+                List<QuantSecurityEntity> batch = securityDao.selectBatchIds(securityIds.subList(from, to));
+                if (batch != null) rows.addAll(batch);
+            } catch (RuntimeException exception) {
+                log.warn("candidate outcome security batch failed; labels remain pending", exception);
+                return Collections.emptyMap();
+            }
+        }
+        return rows.stream().filter(item -> item != null && item.getSecurityId() != null)
+                .collect(Collectors.toMap(QuantSecurityEntity::getSecurityId, item -> item, (left, right) -> left));
+    }
+
     private boolean fillOne(QuantCandidateRankSnapshotEntity row, List<LocalDate> tradingDates,
-                            Map<LocalDate, Integer> tradingIndexes,
-                            Map<Long, NavigableMap<LocalDate, BigDecimal>> priceMap,
-                            Map<String, Benchmark> benchmarkCache, LocalDate latestDate) {
+                             Map<LocalDate, Integer> tradingIndexes,
+                             Map<Long, NavigableMap<LocalDate, BigDecimal>> priceMap,
+                             Map<Long, QuantSecurityEntity> securityMap,
+                             Map<Long, List<QuantSecurityStatusHistoryEntity>> statusHistories,
+                             Map<String, Benchmark> benchmarkCache, ForwardLabelAudit forwardLabelAudit,
+                             LocalDate latestDate) {
         Integer startIndex = tradingIndexes.get(row.getQuoteDate());
         NavigableMap<LocalDate, BigDecimal> prices = priceMap.get(row.getSecurityId());
         BigDecimal startPrice = prices == null ? null : prices.get(row.getQuoteDate());
@@ -108,10 +172,15 @@ public class QuantCandidateOutcomeService {
             row.setQuoteClose(startPrice);
         }
         boolean changed = false;
+        QuantSecurityEntity security = securityMap.get(row.getSecurityId());
         if (startIndex != null && positive(startPrice) && prices != null) {
-            changed |= fillHorizon(row, 5, startIndex, tradingDates, latestDate, startPrice, prices, benchmarkCache);
-            changed |= fillHorizon(row, 10, startIndex, tradingDates, latestDate, startPrice, prices, benchmarkCache);
-            changed |= fillHorizon(row, 20, startIndex, tradingDates, latestDate, startPrice, prices, benchmarkCache);
+            List<QuantSecurityStatusHistoryEntity> histories = statusHistories.get(row.getSecurityId());
+            changed |= fillHorizon(row, 5, startIndex, tradingDates, latestDate, startPrice, prices,
+                    security, histories, benchmarkCache, forwardLabelAudit);
+            changed |= fillHorizon(row, 10, startIndex, tradingDates, latestDate, startPrice, prices,
+                    security, histories, benchmarkCache, forwardLabelAudit);
+            changed |= fillHorizon(row, 20, startIndex, tradingDates, latestDate, startPrice, prices,
+                    security, histories, benchmarkCache, forwardLabelAudit);
         }
         String status = row.getForward20ReturnPct() != null ? "COMPLETE"
                 : (row.getForward5ReturnPct() != null || row.getForward10ReturnPct() != null ? "PARTIAL" : "PENDING");
@@ -127,17 +196,24 @@ public class QuantCandidateOutcomeService {
     }
 
     private boolean fillHorizon(QuantCandidateRankSnapshotEntity row, int horizon, int startIndex,
-                                List<LocalDate> tradingDates, LocalDate latestDate, BigDecimal startPrice,
-                                NavigableMap<LocalDate, BigDecimal> prices,
-                                Map<String, Benchmark> benchmarkCache) {
+                                 List<LocalDate> tradingDates, LocalDate latestDate, BigDecimal startPrice,
+                                 NavigableMap<LocalDate, BigDecimal> prices,
+                                 QuantSecurityEntity security,
+                                 List<QuantSecurityStatusHistoryEntity> statusHistories,
+                                 Map<String, Benchmark> benchmarkCache,
+                                 ForwardLabelAudit forwardLabelAudit) {
         if (returnValue(row, horizon) != null || startIndex + horizon >= tradingDates.size()) return false;
         LocalDate targetDate = tradingDates.get(startIndex + horizon);
         if (targetDate.isAfter(latestDate)) return false;
-        Map.Entry<LocalDate, BigDecimal> end = prices.floorEntry(targetDate);
-        if (end == null || end.getKey().isBefore(row.getQuoteDate()) || !positive(end.getValue())) return false;
-        BigDecimal actual = pct(end.getValue(), startPrice);
+        if (security == null && !positive(prices.get(targetDate))) return false;
+        QuantSecurityStatusHistoryService.ForwardPriceEvaluation forwardPrice =
+                securityStatusHistoryService.evaluateForwardPrice(
+                        security, row.getQuoteDate(), targetDate, prices, statusHistories);
+        if (forwardPrice == null || !forwardPrice.isAvailable()) return false;
+        BigDecimal actual = pct(forwardPrice.getPrice(), startPrice);
         Benchmark benchmark = benchmark(row.getQuoteDate(), targetDate, row.getIndustryName(), benchmarkCache);
         applyHorizon(row, horizon, targetDate, actual, benchmark);
+        forwardLabelAudit.record(forwardPrice);
         return true;
     }
 
@@ -236,6 +312,16 @@ public class QuantCandidateOutcomeService {
         }
     }
 
+    private static class ForwardLabelAudit {
+        private int carriedForwardCount;
+        private int writtenOffCount;
+
+        private void record(QuantSecurityStatusHistoryService.ForwardPriceEvaluation evaluation) {
+            if (evaluation.isCarriedForward()) carriedForwardCount++;
+            if (evaluation.isWrittenOff()) writtenOffCount++;
+        }
+    }
+
     @Data
     public static class FillResult {
         private LocalDate latestTradeDate;
@@ -245,6 +331,9 @@ public class QuantCandidateOutcomeService {
         private int partialCount;
         private int pendingCount;
         private int failedCount;
+        private int forwardPriceCarriedCount;
+        private int delistingWrittenOffCount;
+        private Map<String, Integer> failureReasons = new LinkedHashMap<>();
         private String message;
 
         static FillResult empty(String message) {

@@ -26,6 +26,7 @@ const routes = [
       { path: 'paper', component: () => import('@/views/PaperView.vue'), meta: { title: '模拟盘' } },
       { path: 'strategies', component: () => import('@/views/StrategiesView.vue'), meta: { title: '策略与因子' } },
       { path: 'signals', component: () => import('@/views/SignalsView.vue'), meta: { title: '信号中心' } },
+      { path: 'intraday-replay', component: () => import('@/views/IntradayReplayView.vue'), meta: { title: '分钟回放' } },
       { path: 'monitor', component: () => import('@/views/MonitorView.vue'), meta: { title: '运行监控' } },
       { path: 'validation', component: () => import('@/views/ValidationView.vue'), meta: { title: '小资金验证' } },
       { path: 'notifications', component: () => import('@/views/NotificationView.vue'), meta: { title: '持仓提醒' } },

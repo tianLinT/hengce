@@ -36,4 +36,10 @@ class QuantIndustryHistoryBackfillServiceTest {
         assertThrows(BusinessException.class, () -> service.buildSnapshotDates(
                 LocalDate.of(2022, 1, 1), LocalDate.of(2022, 2, 1), 0, today));
     }
+
+    @Test
+    void stopWithoutRunningTaskIsSafe() {
+        assertEquals(false, service.stop());
+        assertEquals(false, service.getStatus().isStopRequested());
+    }
 }

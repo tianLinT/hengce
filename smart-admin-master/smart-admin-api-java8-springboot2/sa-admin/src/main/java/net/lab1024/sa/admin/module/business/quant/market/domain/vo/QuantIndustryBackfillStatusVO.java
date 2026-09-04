@@ -9,6 +9,7 @@ import java.time.LocalDateTime;
 @Data
 public class QuantIndustryBackfillStatusVO {
     private boolean running;
+    private boolean stopRequested;
     private LocalDate rangeStart;
     private LocalDate rangeEnd;
     private int stepMonths;
@@ -16,6 +17,7 @@ public class QuantIndustryBackfillStatusVO {
     private int processedSnapshots;
     private int successSnapshots;
     private int failedSnapshots;
+    private int progressPct;
     private int writtenRows;
     private LocalDate currentSnapshotDate;
     private String lastError;

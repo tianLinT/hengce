@@ -89,8 +89,34 @@ class QuantCandidateRankSnapshotServiceTest {
         assertEquals(new BigDecimal("84.0"), rows.get(0).getStableRecommendationScore());
         assertEquals("银行", rows.get(0).getIndustryName());
         assertEquals(new BigDecimal("10.25"), rows.get(0).getQuoteClose());
+        assertEquals("{\"TREND\":80,\"MOMENTUM\":50,\"VOLUME\":50,\"RISK\":50,\"STABILITY\":50}",
+                rows.get(0).getFactorScoreJson());
         assertEquals("ridge-observe-1", rows.get(0).getChallengerModelVersion());
         assertEquals("PENDING", rows.get(0).getOutcomeStatus());
+    }
+
+    @Test
+    void latestSystemCandidatesMustBeReturnedForActiveMonitoring() {
+        QuantCandidateRankSnapshotEntity stock = new QuantCandidateRankSnapshotEntity();
+        stock.setSecurityId(1L);
+        QuantCandidateRankSnapshotEntity etf = new QuantCandidateRankSnapshotEntity();
+        etf.setSecurityId(2L);
+        when(snapshotDao.selectLatestSystemSelected()).thenReturn(Arrays.asList(stock, etf));
+
+        QuantCandidateRankSnapshotService.LatestSelectedResult result = service.loadLatestSystemSelected();
+
+        assertTrue(result.isStorageAvailable());
+        assertEquals(Arrays.asList(stock, etf), result.getCandidates());
+    }
+
+    @Test
+    void missingSnapshotTableMustOnlyDisableCandidateMonitoring() {
+        when(snapshotDao.selectLatestSystemSelected()).thenThrow(new IllegalStateException("table does not exist"));
+
+        QuantCandidateRankSnapshotService.LatestSelectedResult result = service.loadLatestSystemSelected();
+
+        assertFalse(result.isStorageAvailable());
+        assertTrue(result.getCandidates().isEmpty());
     }
 
     private QuantCandidateVO candidate(Long securityId, int rank, String raw, String multi, String stable) {
@@ -105,6 +131,16 @@ class QuantCandidateRankSnapshotServiceTest {
         candidate.setStabilityStatus("STABLE");
         candidate.setIndustryName("银行");
         candidate.setClosePrice(new BigDecimal("10.25"));
+        candidate.setTrendScore(16);
+        candidate.setTrendMaxScore(20);
+        candidate.setMomentumScore(10);
+        candidate.setMomentumMaxScore(20);
+        candidate.setVolumeScore(10);
+        candidate.setVolumeMaxScore(20);
+        candidate.setRiskScore(10);
+        candidate.setRiskMaxScore(20);
+        candidate.setStabilityScore(10);
+        candidate.setStabilityMaxScore(20);
         candidate.setChallengerModelVersion("ridge-observe-1");
         candidate.setChallengerPredictionPct(new BigDecimal("1.20"));
         candidate.setChallengerConfidence(new BigDecimal("62.0"));

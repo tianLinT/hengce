@@ -96,6 +96,16 @@ class QuantCandidateRankingStabilityEngineTest {
         assertEquals(ids(left), ids(right));
     }
 
+    @Test
+    void redistributedTechnicalWeightsMustNormalizeByActualFactorMaximum() {
+        QuantCandidateVO redistributed = candidate(2L, 80, 15, 0);
+        redistributed.setTrendMaxScore(30);
+
+        BigDecimal normalized = engine.normalizedFactorScore(redistributed, config(), "TREND");
+
+        assertEquals(0, new BigDecimal("50.00000000").compareTo(normalized));
+    }
+
     private FactorLayerValidationResultVO validation(boolean weak) {
         FactorLayerValidationResultVO result = new FactorLayerValidationResultVO();
         result.setRoundTripCostRate(new BigDecimal("0.003"));
@@ -139,11 +149,17 @@ class QuantCandidateRankingStabilityEngineTest {
         candidate.setRecommendationScore(BigDecimal.valueOf(rawScore));
         candidate.setCrossSectionStatus("AVAILABLE");
         candidate.setTrendScore(trendScore);
+        candidate.setTrendMaxScore(20);
         candidate.setMomentumScore(10);
+        candidate.setMomentumMaxScore(15);
         candidate.setVolumeScore(8);
+        candidate.setVolumeMaxScore(15);
         candidate.setRiskScore(8);
+        candidate.setRiskMaxScore(15);
         candidate.setStabilityScore(12);
+        candidate.setStabilityMaxScore(25);
         candidate.setFundamentalScore(fundamentalScore);
+        candidate.setFundamentalMaxScore(10);
         return candidate;
     }
 

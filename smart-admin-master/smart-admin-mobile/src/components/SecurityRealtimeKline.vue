@@ -58,6 +58,17 @@
           <span>{{ minuteFromCache ? (loading ? '已先展示最近缓存，正在刷新' : '最新请求暂无新数据，当前显示缓存') : `行情时间 ${quote?.quoteTime || fetchedAt || '--'}` }}</span>
           <a-segmented v-model:value="volumeMode" size="small" :options="volumeModeOptions" @change="changeVolumeMode" />
         </div>
+        <div v-if="chartDecision && bars.length" class="decision-overlay-note">
+          <span>决策点 <strong>{{ chartDecision.actionLabel || chartDecision.action || '观望' }}</strong></span>
+          <span v-if="chartDecision.stopLoss">止损 {{ formatPrice(chartDecision.stopLoss) }}</span>
+          <span v-if="chartDecision.targetPrice">目标 {{ formatPrice(chartDecision.targetPrice) }}</span>
+        </div>
+        <div v-if="bars.length" class="minute-evidence-strip">
+          <span>VWAP <strong>{{ formatPrice(minuteEvidence.vwap) }}</strong></span>
+          <span v-if="minuteEvidence.openingHigh">开盘区间 <strong>{{ formatPrice(minuteEvidence.openingLow) }} - {{ formatPrice(minuteEvidence.openingHigh) }}</strong></span>
+          <span :class="minuteEvidence.volumeClass">量能 <strong>{{ minuteEvidence.volumeLabel }}</strong></span>
+          <span :class="minuteEvidence.freshnessClass">数据 <strong>{{ minuteEvidence.freshnessLabel }}</strong></span>
+        </div>
         <div v-if="selectedMinuteRow" class="selected-point-card">
           <div class="selected-point-head">
             <strong>{{ selectedMinuteTitle }}</strong>
@@ -177,6 +188,8 @@ const period = ref('1');
 const chartType = ref('candlestick');
 const bars = ref([]);
 const quote = ref();
+const chartDecision = ref();
+const chartDecisions = ref([]);
 const marketStatus = ref('NO_DATA');
 const historyPeriod = ref('day');
 const historyChartType = ref('candlestick');
@@ -287,6 +300,35 @@ const statusMeta = computed(() => ({
   NO_DATA: { label: '暂无数据', color: 'default' },
 }[marketStatus.value] || { label: '暂无数据', color: 'default' }));
 
+const minuteEvidence = computed(() => {
+  const rows = minuteMetricRows.value;
+  const latest = rows[rows.length - 1];
+  const openingRows = rows.filter((row) => String(row.barEnd || row.time || '').slice(11, 16) <= '10:00');
+  const openingHigh = openingRows.reduce((value, row) => Math.max(value, Number(row.highPrice)), Number.NEGATIVE_INFINITY);
+  const openingLow = openingRows.reduce((value, row) => Math.min(value, Number(row.lowPrice)), Number.POSITIVE_INFINITY);
+  const previous = rows.slice(Math.max(0, rows.length - 21), Math.max(0, rows.length - 1)).map((row) => Number(row.volume)).filter((value) => Number.isFinite(value) && value > 0);
+  const averageVolume = previous.length ? previous.reduce((sum, value) => sum + value, 0) / previous.length : 0;
+  const latestVolume = Number(latest?.volume);
+  const volumeRatio = averageVolume > 0 && Number.isFinite(latestVolume) ? latestVolume / averageVolume : undefined;
+  let freshnessLabel = fetchedAt.value || quote.value?.quoteTime || '--';
+  let freshnessClass = '';
+  const fetchedTime = fetchedAt.value ? Date.parse(String(fetchedAt.value)) : NaN;
+  if (Number.isFinite(fetchedTime)) {
+    const ageSeconds = Math.max(0, (Date.now() - fetchedTime) / 1000);
+    freshnessLabel = ageSeconds < 60 ? '刚刚' : Math.round(ageSeconds / 60) + '分钟前';
+    freshnessClass = ageSeconds > 300 ? 'evidence-warn' : '';
+  }
+  return {
+    vwap: latest?.averagePrice,
+    openingHigh: Number.isFinite(openingHigh) ? openingHigh : undefined,
+    openingLow: Number.isFinite(openingLow) ? openingLow : undefined,
+    volumeLabel: volumeRatio == null ? '样本不足' : (volumeRatio >= 2 ? '异常放大 ' + volumeRatio.toFixed(1) + 'x' : volumeRatio <= 0.5 ? '明显萎缩 ' + volumeRatio.toFixed(1) + 'x' : '正常 ' + volumeRatio.toFixed(1) + 'x'),
+    volumeClass: volumeRatio != null && (volumeRatio >= 2 || volumeRatio <= 0.5) ? 'evidence-warn' : '',
+    freshnessLabel,
+    freshnessClass,
+  };
+});
+
 function masterStatusName(status) { return { AVAILABLE: '已覆盖', PARTIAL: '部分覆盖', NO_COVERAGE: '未覆盖', PENDING: '待补齐' }[status] || status || '待补齐'; }
 function open(item) {
   if (!['STOCK', 'ETF', 'CONVERTIBLE_BOND', 'INDEX'].includes(item?.securityType)) {
@@ -299,6 +341,8 @@ function open(item) {
   chartType.value = 'candlestick';
   bars.value = [];
   quote.value = undefined;
+  chartDecision.value = undefined;
+  chartDecisions.value = [];
   historyPeriod.value = 'day';
   historyChartType.value = 'candlestick';
   historyData.value = [];
@@ -343,6 +387,7 @@ async function loadData(forceRefresh = false) {
         fetchedAt: snapshot.fetchedAt,
       });
     }
+    if (bars.value.length || quote.value) loadChartDecision(requestSecurityId);
     await nextTick();
     renderChart();
     return hasSnapshotData;
@@ -380,6 +425,23 @@ async function refresh() {
   } finally {
     refreshing.value = false;
   }
+}
+
+async function loadChartDecision(securityId) {
+  try {
+    const response = await quantApi.intradayDecision(securityId, false);
+    if (visible.value && security.value?.securityId === securityId) chartDecision.value = response.data || undefined;
+  } catch (e) {
+    if (visible.value && security.value?.securityId === securityId) chartDecision.value = undefined;
+  }
+  try {
+    const historyResponse = await quantApi.intradayDecisionHistory(securityId, 30);
+    if (visible.value && security.value?.securityId === securityId) chartDecisions.value = Array.isArray(historyResponse?.data) ? historyResponse.data : [];
+  } catch (e) {
+    if (visible.value && security.value?.securityId === securityId) chartDecisions.value = [];
+  }
+  await nextTick();
+  if (visible.value && security.value?.securityId === securityId) renderChart();
 }
 
 async function changePeriod() {
@@ -453,7 +515,7 @@ function renderChart() {
     chart = echarts.init(chartRef.value);
   }
   const metricRows = addLineMetrics(bars.value, quote.value?.prevClose);
-  const rows = metricRows;
+  const rows = withMinuteIndicators(metricRows);
   const labels = formatAxisLabels(rows);
   const labelInterval = period.value === '60' ? 0 : 'auto';
   const candles = rows.map((item) => [item.openPrice, item.closePrice, item.lowPrice, item.highPrice]);
@@ -476,7 +538,7 @@ function renderChart() {
       itemStyle: { color: '#cf1322', color0: '#07885a', borderColor: '#cf1322', borderColor0: '#07885a' },
     };
   const averageSeries = {
-    name: '均价',
+    name: 'VWAP',
     type: 'line',
     data: rows.map((item) => item.averagePrice),
     showSymbol: false,
@@ -484,6 +546,22 @@ function renderChart() {
     lineStyle: { width: 1.5, color: '#d48806' },
     itemStyle: { color: '#d48806' },
   };
+  const ema5Series = {
+    name: 'EMA5', type: 'line', data: rows.map((item) => item.ema5), showSymbol: false,
+    connectNulls: false, lineStyle: { width: 1.2, color: '#1677ff' }, itemStyle: { color: '#1677ff' },
+  };
+  const ema10Series = {
+    name: 'EMA10', type: 'line', data: rows.map((item) => item.ema10), showSymbol: false,
+    connectNulls: false, lineStyle: { width: 1.2, color: '#7b61ff' }, itemStyle: { color: '#7b61ff' },
+  };
+  const decisionPoints = buildDecisionPoints(rows, labels);
+  const decisionLines = [];
+  if (Number(chartDecision.value?.stopLoss) > 0) decisionLines.push({ yAxis: Number(chartDecision.value.stopLoss), name: '止损', lineStyle: { color: '#cf1322', type: 'dashed' }, label: { formatter: '止损' } });
+  if (Number(chartDecision.value?.targetPrice) > 0) decisionLines.push({ yAxis: Number(chartDecision.value.targetPrice), name: '目标', lineStyle: { color: '#07885a', type: 'dashed' }, label: { formatter: '目标' } });
+  if (Number(minuteEvidence.value.openingHigh) > 0) decisionLines.push({ yAxis: Number(minuteEvidence.value.openingHigh), name: '开盘高', lineStyle: { color: '#d48806', type: 'dotted' }, label: { formatter: '开盘高' } });
+  if (Number(minuteEvidence.value.openingLow) > 0) decisionLines.push({ yAxis: Number(minuteEvidence.value.openingLow), name: '开盘低', lineStyle: { color: '#d48806', type: 'dotted' }, label: { formatter: '开盘低' } });
+  const overlay = decisionLines.length || decisionPoints.length ? { markLine: decisionLines.length ? { symbol: ['none', 'none'], silent: true, data: decisionLines } : undefined, markPoint: decisionPoints.length ? { data: decisionPoints, silent: true } : undefined } : {};
+  Object.assign(priceSeries, overlay);
   const start = period.value === '60' || lineMode ? 0 : rows.length > 80 ? Math.max(0, (rows.length - 80) / rows.length * 100) : 0;
   const isLarge = largeChart.value;
   const chartTextColor = '#666';
@@ -507,7 +585,7 @@ function renderChart() {
       formatter: (params) => formatTooltip(params, rows),
     },
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
-    legend: { data: lineMode ? ['价格', '均价', '成交量'] : [priceName, '成交量'], top: 0, itemWidth: isLarge ? 12 : 14, textStyle: { fontSize: isLarge ? 9 : 10, color: chartLegendColor } },
+    legend: { data: lineMode ? ['价格', 'VWAP', 'EMA5', 'EMA10', '成交量'] : [priceName, 'VWAP', 'EMA5', 'EMA10', '成交量'], top: 0, itemWidth: isLarge ? 12 : 14, textStyle: { fontSize: isLarge ? 9 : 10, color: chartLegendColor } },
     grid: [priceGrid, volumeGrid],
     xAxis: [
       {
@@ -538,7 +616,9 @@ function renderChart() {
       ],
     series: [
       priceSeries,
-      ...(lineMode ? [averageSeries] : []),
+      averageSeries,
+      ema5Series,
+      ema10Series,
       {
         name: '成交量',
         type: 'bar',
@@ -553,6 +633,33 @@ function renderChart() {
   if (selectedMinuteIndex.value >= rows.length) selectedMinuteIndex.value = rows.length - 1;
   bindChartSelection();
   chart.resize();
+}
+
+function buildDecisionPoints(rows, labels) {
+  const decisions = Array.isArray(chartDecisions.value) ? chartDecisions.value : [];
+  const points = decisions.filter((item) => item && item.action && item.action !== 'WAIT').slice(-30).map((item) => {
+    const timestamp = Date.parse(String(item.signalTime || item.decisionTime || item.quoteTime || ''));
+    let index = rows.length - 1;
+    if (Number.isFinite(timestamp)) {
+      let distance = Number.POSITIVE_INFINITY;
+      rows.forEach((row, rowIndex) => {
+        const rowTime = Date.parse(String(row.barEnd || row.time || ''));
+        if (Number.isFinite(rowTime) && Math.abs(rowTime - timestamp) < distance) {
+          distance = Math.abs(rowTime - timestamp);
+          index = rowIndex;
+        }
+      });
+    }
+    const action = String(item.action).toUpperCase();
+    const color = action === 'BUY' ? '#cf1322' : action === 'SELL' || action === 'EXIT' ? '#07885a' : '#d48806';
+    return { coord: [Math.min(index, labels.length - 1), rows[Math.min(index, rows.length - 1)].closePrice], value: item.actionLabel || item.action, itemStyle: { color }, label: { show: true, color: '#fff', backgroundColor: color, padding: [2, 4], borderRadius: 3, fontSize: 8 } };
+  });
+  if (!points.length && chartDecision.value?.action && chartDecision.value.action !== 'WAIT' && rows.length) {
+    const action = String(chartDecision.value.action).toUpperCase();
+    const color = action === 'BUY' ? '#cf1322' : '#07885a';
+    points.push({ coord: [labels.length - 1, rows[rows.length - 1].closePrice], value: chartDecision.value.actionLabel || action, itemStyle: { color }, label: { show: true, color: '#fff', backgroundColor: color, padding: [3, 5], borderRadius: 3, fontSize: 9 } });
+  }
+  return points;
 }
 
 function handleChartClick(params) {
@@ -597,6 +704,20 @@ function addLineMetrics(rows, previousCloseValue) {
       changeAmount,
       changePct: Number.isFinite(changeAmount) && previousClose ? changeAmount / previousClose * 100 : undefined,
     };
+  });
+}
+
+function withMinuteIndicators(rows) {
+  let ema5;
+  let ema10;
+  const factor5 = 2 / 6;
+  const factor10 = 2 / 11;
+  return rows.map((row) => {
+    const close = Number(row.closePrice);
+    if (!Number.isFinite(close)) return { ...row, ema5: undefined, ema10: undefined };
+    ema5 = ema5 == null ? close : close * factor5 + ema5 * (1 - factor5);
+    ema10 = ema10 == null ? close : close * factor10 + ema10 * (1 - factor10);
+    return { ...row, ema5, ema10 };
   });
 }
 
@@ -770,6 +891,7 @@ function formatTooltip(params, rows) {
       tooltipRow('均价', formatPrice(row.averagePrice)),
       tooltipRow('涨跌额', formatSigned(row.changeAmount), changeColor(row.changeAmount)),
       tooltipRow('涨跌幅', formatPercent(row.changePct), changeColor(row.changeAmount)),
+      tooltipRow('VWAP', formatPrice(row.averagePrice)),
       tooltipRow('成交量', formatLots(row.volume)),
     ].join('');
   }
@@ -779,6 +901,7 @@ function formatTooltip(params, rows) {
     tooltipRow('价格', formatPrice(row.closePrice)),
     tooltipRow('最低', formatPrice(row.lowPrice)),
     tooltipRow('最高', formatPrice(row.highPrice)),
+    tooltipRow('VWAP', formatPrice(row.averagePrice)),
     tooltipRow('成交量', formatVolume(row.volume)),
     tooltipRow('成交额', formatAmount(row.amount)),
   ].join('');
@@ -1118,6 +1241,13 @@ defineExpose({ open });
   :global(.mobile-kline-drawer.is-large-chart .ant-drawer-content) { inset: 0 !important; width: 100vw !important; height: 100vh !important; width: 100dvw !important; height: 100dvh !important; min-width: 0 !important; min-height: 0 !important; transform: none !important; }
   :global(.mobile-kline-drawer.is-large-chart .minute-chart) { height: 100% !important; min-height: 0; }
 }
+.decision-overlay-note { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 6px 0 2px; color: #7d8690; font-size: 10px; }
+.decision-overlay-note strong { color: #172b3a; }
+.decision-overlay-note span:nth-child(2) { color: #cf1322; }
+.decision-overlay-note span:nth-child(3) { color: #07885a; }
+.minute-evidence-strip { display: flex; flex-wrap: wrap; gap: 5px 12px; margin: 5px 0 3px; color: #7d8690; font-size: 10px; }
+.minute-evidence-strip strong { color: #344054; font-weight: 600; }
+.minute-evidence-strip .evidence-warn, .minute-evidence-strip .evidence-warn strong { color: #cf1322; }
 .data-note { margin: 8px 0 0; color: #8a929b; font-size: 10px; line-height: 1.5; text-align: center; }
 .price-up { color: #cf1322; }
 .price-down { color: #07885a; }

@@ -28,7 +28,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class QuantCandidateRankingStabilityEngine {
 
-    static final String METHOD_VERSION = "MULTI_HORIZON_STABILITY_V1";
+    static final String METHOD_VERSION = "MULTI_HORIZON_STABILITY_V2";
     private static final List<Integer> HORIZONS = Arrays.asList(5, 10, 20);
     private static final Map<Integer, BigDecimal> HORIZON_WEIGHTS = new HashMap<>();
     private static final List<String> FACTOR_CODES = Arrays.asList(
@@ -124,13 +124,10 @@ public class QuantCandidateRankingStabilityEngine {
             BigDecimal weighted = BigDecimal.ZERO;
             BigDecimal totalWeight = BigDecimal.ZERO;
             for (FactorQuality quality : horizon.qualities.values()) {
-                int baseWeight = factorWeight(config, quality.code);
-                if (baseWeight <= 0) continue;
-                int factorScore = factorScore(candidate, quality.code);
-                BigDecimal normalizedScore = BigDecimal.valueOf(factorScore)
-                        .multiply(BigDecimal.valueOf(100))
-                        .divide(BigDecimal.valueOf(baseWeight), 8, RoundingMode.HALF_UP);
-                BigDecimal effectiveWeight = BigDecimal.valueOf(baseWeight).multiply(quality.quality);
+                int actualMaxScore = factorMaxScore(candidate, config, quality.code);
+                if (actualMaxScore <= 0) continue;
+                BigDecimal normalizedScore = normalizedFactorScore(candidate, config, quality.code);
+                BigDecimal effectiveWeight = BigDecimal.valueOf(actualMaxScore).multiply(quality.quality);
                 weighted = weighted.add(normalizedScore.multiply(effectiveWeight));
                 totalWeight = totalWeight.add(effectiveWeight);
             }
@@ -144,6 +141,14 @@ public class QuantCandidateRankingStabilityEngine {
             result.add(score);
         }
         return result;
+    }
+
+    BigDecimal normalizedFactorScore(QuantCandidateVO candidate, QuantFactorConfigEntity config, String code) {
+        int maximum = factorMaxScore(candidate, config, code);
+        if (maximum <= 0) return BigDecimal.ZERO;
+        return BigDecimal.valueOf(factorScore(candidate, code)).multiply(BigDecimal.valueOf(100))
+                .divide(BigDecimal.valueOf(maximum), 8, RoundingMode.HALF_UP)
+                .max(BigDecimal.ZERO).min(BigDecimal.valueOf(100));
     }
 
     private BigDecimal integrate(List<QuantCandidateHorizonScoreVO> scores) {
@@ -321,6 +326,17 @@ public class QuantCandidateRankingStabilityEngine {
         if ("RISK".equals(code)) return value(config.getRiskWeight());
         if ("STABILITY".equals(code)) return value(config.getStabilityWeight());
         return value(config.getFundamentalWeight());
+    }
+
+    private int factorMaxScore(QuantCandidateVO candidate, QuantFactorConfigEntity config, String code) {
+        Integer actual = null;
+        if ("TREND".equals(code)) actual = candidate.getTrendMaxScore();
+        else if ("MOMENTUM".equals(code)) actual = candidate.getMomentumMaxScore();
+        else if ("VOLUME".equals(code)) actual = candidate.getVolumeMaxScore();
+        else if ("RISK".equals(code)) actual = candidate.getRiskMaxScore();
+        else if ("STABILITY".equals(code)) actual = candidate.getStabilityMaxScore();
+        else if ("FUNDAMENTAL".equals(code)) actual = candidate.getFundamentalMaxScore();
+        return actual == null ? factorWeight(config, code) : Math.max(0, actual);
     }
 
     private String normalize(String value) {

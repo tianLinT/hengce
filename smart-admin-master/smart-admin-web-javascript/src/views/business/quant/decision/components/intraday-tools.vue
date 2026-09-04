@@ -66,6 +66,8 @@
           <div><span>有效K线</span><strong>{{ replayResult.barCount }}</strong></div><div><span>买入信号</span><strong>{{ replayResult.buySignalCount }}</strong></div>
           <div><span>减仓信号</span><strong>{{ replayResult.reduceSignalCount }}</strong></div><div><span>退出信号</span><strong>{{ replayResult.exitSignalCount }}</strong></div>
           <div><span>首次观察价</span><strong>{{ formatPrice(replayResult.firstBuyPrice) }}</strong></div><div><span>至收盘收益</span><strong>{{ signedPct(replayResult.closeReturnPct) }}</strong></div>
+          <div><span>1分钟通过</span><strong>{{ replayResult.secondaryConfirmationCount || 0 }}</strong></div><div><span>1分钟未通过</span><strong>{{ replayResult.secondaryConfirmationRejectedCount || 0 }}</strong></div>
+          <div><span>1分钟数据不足</span><strong>{{ replayResult.secondaryConfirmationUnavailableCount || 0 }}</strong></div>
           <p>{{ replayResult.message }}</p>
         </template>
         <template v-else>

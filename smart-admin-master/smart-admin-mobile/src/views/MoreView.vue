@@ -12,7 +12,7 @@
 import { useRouter } from 'vue-router';
 import {
   BarChartOutlined, BellOutlined, DatabaseOutlined, ExperimentOutlined, FileSearchOutlined,
-  FireOutlined, FundOutlined, LineChartOutlined, LogoutOutlined, MonitorOutlined,
+  FieldTimeOutlined, FireOutlined, FundOutlined, LineChartOutlined, LogoutOutlined, MonitorOutlined,
   NotificationOutlined, ReadOutlined, RightOutlined, RiseOutlined,
   SafetyCertificateOutlined, SettingOutlined, ThunderboltOutlined,
 } from '@ant-design/icons-vue';
@@ -53,6 +53,7 @@ const groups = [
     title: '验证与运行', note: '策略上线前后闭环',
     items: [
       { title: '模拟盘', note: '次日计划与撮合', path: '/paper', icon: FundOutlined },
+      { title: '分钟回放', note: '验证盘中信号和成本', path: '/intraday-replay', icon: FieldTimeOutlined },
       { title: '小资金验证', note: '实盘对照台账', path: '/validation', icon: SafetyCertificateOutlined },
       { title: '运行监控', note: '风险门禁与告警', path: '/monitor', icon: MonitorOutlined },
       { title: '持仓提醒', note: '微信接收研究与风险提示', path: '/notifications', icon: BellOutlined },

@@ -1,5 +1,6 @@
 package net.lab1024.sa.admin.module.business.quant.decision.service;
 
+import com.alibaba.fastjson.JSON;
 import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantCandidateRankSnapshotDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantCandidateRankSnapshotEntity;
@@ -79,6 +80,7 @@ public class QuantCandidateRankSnapshotService {
             row.setRankNo(candidate.getStabilityRank());
             row.setSelectedFlag(selectedIds.contains(candidate.getSecurityId()));
             row.setConfidenceScore(candidate.getRecommendationConfidence());
+            row.setFactorScoreJson(factorScoreJson(candidate));
             row.setObservationDays(candidate.getObservationDays());
             row.setStabilityStatus(candidate.getStabilityStatus());
             row.setInvalidationNote(candidate.getInvalidationReasons() == null ? null
@@ -106,6 +108,34 @@ public class QuantCandidateRankSnapshotService {
         return ownerId == null ? 0L : ownerId;
     }
 
+    /** 最新一批系统正式候选，供盘中主动监控复用；快照表不可用时明确降级。 */
+    public LatestSelectedResult loadLatestSystemSelected() {
+        try {
+            List<QuantCandidateRankSnapshotEntity> rows = snapshotDao.selectLatestSystemSelected();
+            return new LatestSelectedResult(rows == null ? Collections.emptyList() : rows, true);
+        } catch (Exception e) {
+            log.warn("load latest system candidates failed, active candidate monitoring degraded", e);
+            return new LatestSelectedResult(Collections.emptyList(), false);
+        }
+    }
+
+    private String factorScoreJson(QuantCandidateVO candidate) {
+        Map<String, Integer> normalized = new LinkedHashMap<>();
+        putNormalized(normalized, "TREND", candidate.getTrendScore(), candidate.getTrendMaxScore());
+        putNormalized(normalized, "MOMENTUM", candidate.getMomentumScore(), candidate.getMomentumMaxScore());
+        putNormalized(normalized, "VOLUME", candidate.getVolumeScore(), candidate.getVolumeMaxScore());
+        putNormalized(normalized, "RISK", candidate.getRiskScore(), candidate.getRiskMaxScore());
+        putNormalized(normalized, "STABILITY", candidate.getStabilityScore(), candidate.getStabilityMaxScore());
+        putNormalized(normalized, "FUNDAMENTAL", candidate.getFundamentalScore(), candidate.getFundamentalMaxScore());
+        return normalized.isEmpty() ? null : JSON.toJSONString(normalized);
+    }
+
+    private void putNormalized(Map<String, Integer> target, String code, Integer score, Integer maximum) {
+        if (score == null || maximum == null || maximum <= 0) return;
+        int value = (int) Math.round(score * 100D / maximum);
+        target.put(code, Math.max(0, Math.min(100, value)));
+    }
+
     public static class HistoryResult {
         private final Map<Long, List<QuantCandidateRankSnapshotEntity>> histories;
         private final boolean storageAvailable;
@@ -117,6 +147,25 @@ public class QuantCandidateRankSnapshotService {
 
         public Map<Long, List<QuantCandidateRankSnapshotEntity>> getHistories() {
             return histories;
+        }
+
+        public boolean isStorageAvailable() {
+            return storageAvailable;
+        }
+    }
+
+
+    public static class LatestSelectedResult {
+        private final List<QuantCandidateRankSnapshotEntity> candidates;
+        private final boolean storageAvailable;
+
+        LatestSelectedResult(List<QuantCandidateRankSnapshotEntity> candidates, boolean storageAvailable) {
+            this.candidates = candidates;
+            this.storageAvailable = storageAvailable;
+        }
+
+        public List<QuantCandidateRankSnapshotEntity> getCandidates() {
+            return candidates;
         }
 
         public boolean isStorageAvailable() {

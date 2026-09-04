@@ -23,6 +23,15 @@ public class QuantIntradayReplayVO {
     private BigDecimal firstBuyPrice;
     private BigDecimal closePrice;
     private BigDecimal closeReturnPct;
+    private BigDecimal grossReturnPct;
+    private BigDecimal feeCostPct;
+    private BigDecimal slippageCostPct;
+    private BigDecimal maePct;
+    private BigDecimal mfePct;
+    private BigDecimal netReturnPct;
+    private Integer secondaryConfirmationCount;
+    private Integer secondaryConfirmationRejectedCount;
+    private Integer secondaryConfirmationUnavailableCount;
     private String message;
 }
 

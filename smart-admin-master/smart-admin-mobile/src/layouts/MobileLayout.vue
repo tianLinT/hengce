@@ -13,7 +13,10 @@
         <button class="icon-button" aria-label="刷新当前页面" @click="refreshPage"><ReloadOutlined /></button>
       </header>
 
-      <main class="app-content"><router-view :key="refreshKey" /></main>
+      <main class="app-content">
+        <NotificationBindingBanner v-if="route.path !== '/notifications'" />
+        <router-view :key="refreshKey" />
+      </main>
 
       <nav class="bottom-nav" aria-label="主要导航">
         <router-link v-for="item in navItems" :key="item.path" :to="item.path" :class="{ active: activeNav === item.path }">
@@ -29,6 +32,7 @@
 import { computed, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { AppstoreOutlined, CompassOutlined, HomeOutlined, LeftOutlined, LineChartOutlined, ReloadOutlined, StarOutlined } from '@ant-design/icons-vue';
+import NotificationBindingBanner from '@/components/NotificationBindingBanner.vue';
 
 const route = useRoute();
 const router = useRouter();

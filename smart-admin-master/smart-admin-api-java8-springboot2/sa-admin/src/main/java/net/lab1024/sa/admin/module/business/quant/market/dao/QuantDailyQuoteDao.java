@@ -37,6 +37,15 @@ public interface QuantDailyQuoteDao extends BaseMapper<QuantDailyQuoteEntity> {
                                                     @Param("adjustType") String adjustType,
                                                     @Param("count") int count);
 
+    /** 收盘信号必须固定到已确认行情日，禁止读取该日之后的数据。 */
+    @Select("SELECT * FROM t_quant_daily_quote WHERE security_id = #{securityId} " +
+            "AND adjust_type = #{adjustType} AND trade_date <= #{tradeDate} " +
+            "ORDER BY trade_date DESC, daily_quote_id DESC LIMIT #{count}")
+    List<QuantDailyQuoteEntity> selectRecentKlinesThroughDate(@Param("securityId") Long securityId,
+                                                               @Param("adjustType") String adjustType,
+                                                               @Param("tradeDate") LocalDate tradeDate,
+                                                               @Param("count") int count);
+
     @Select({"<script>",
             "SELECT q.* FROM t_quant_daily_quote q",
             "WHERE q.adjust_type = #{adjustType}",

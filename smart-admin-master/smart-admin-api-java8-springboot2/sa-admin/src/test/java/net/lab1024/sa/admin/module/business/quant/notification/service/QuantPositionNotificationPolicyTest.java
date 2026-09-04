@@ -39,6 +39,14 @@ class QuantPositionNotificationPolicyTest {
     }
 
     @Test
+    void formalCandidatesMustOnlyCreateBuyObservations() {
+        QuantPositionNotificationPolicy.Event event = QuantPositionNotificationPolicy
+                .classifyCandidate(decision("BUY_PROBE", true, false));
+        assertEquals("候选试探观察", event.getLabel());
+        assertNull(QuantPositionNotificationPolicy.classifyCandidate(decision("STOP_LOSS", false, false)));
+    }
+
+    @Test
     void sameActionShouldOnlyRepeatWhenRiskEscalates() {
         assertTrue(QuantPositionNotificationPolicy.suppressDailyRepeat(
                 "REDUCE_POSITION", "SENT", "HIGH", "REDUCE_POSITION", "HIGH"));

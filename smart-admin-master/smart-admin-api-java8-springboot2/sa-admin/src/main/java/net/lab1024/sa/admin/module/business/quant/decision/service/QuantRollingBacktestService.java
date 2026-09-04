@@ -118,7 +118,9 @@ public class QuantRollingBacktestService {
         result.setBenchmarkCode(form.getBenchmarkCode()); result.setBenchmarkName(benchmarkName(form.getBenchmarkCode()));
         result.setStartDate(form.getStartDate()); result.setEndDate(form.getEndDate()); result.setDataCutoffDate(prepared.getDataCutoffDate());
         result.setTrainingMonths(form.getTrainingMonths()); result.setValidationMonths(form.getValidationMonths()); result.setStepMonths(form.getStepMonths());
-        result.setSurvivorBiasNote("股票池来自当前上市且质量完整的标的，仍可能存在幸存者偏差；本结果不声称已消除该偏差。");
+        result.setSurvivorBiasNote(prepared.isHistoricalUniverse()
+                ? "市场股票池按验证区间真实日K恢复，逐日执行上市期、ST/退市和停牌准入；ST/退市状态生效且仍有行情时优先退出。历史状态覆盖不足仍可能残留偏差。"
+                : "自选分组来自当前保存的成员，仍可能存在选择与幸存者偏差；本结果不声称已消除该偏差。");
         return result;
     }
 

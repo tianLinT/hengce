@@ -13,6 +13,7 @@ public class CandidateQuoteRowDTO {
     private String securityType;
     private String market;
     private String industryName;
+    private LocalDate listingDate;
     private LocalDate tradeDate;
     private BigDecimal openPrice;
     private BigDecimal highPrice;

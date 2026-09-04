@@ -28,6 +28,7 @@ public class QuantIndustryHistoryBackfillService {
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private volatile boolean running;
+    private volatile boolean stopRequested;
     private volatile LocalDate rangeStart;
     private volatile LocalDate rangeEnd;
     private volatile int stepMonths;
@@ -46,6 +47,7 @@ public class QuantIndustryHistoryBackfillService {
         List<LocalDate> dates = buildSnapshotDates(start, end, months, LocalDate.now());
         if (running) return false;
         running = true;
+        stopRequested = false;
         rangeStart = start;
         rangeEnd = end;
         stepMonths = months;
@@ -93,6 +95,7 @@ public class QuantIndustryHistoryBackfillService {
     public QuantIndustryBackfillStatusVO getStatus() {
         QuantIndustryBackfillStatusVO result = new QuantIndustryBackfillStatusVO();
         result.setRunning(running);
+        result.setStopRequested(stopRequested);
         result.setRangeStart(rangeStart);
         result.setRangeEnd(rangeEnd);
         result.setStepMonths(stepMonths);
@@ -100,6 +103,7 @@ public class QuantIndustryHistoryBackfillService {
         result.setProcessedSnapshots(processedSnapshots);
         result.setSuccessSnapshots(successSnapshots);
         result.setFailedSnapshots(failedSnapshots);
+        result.setProgressPct(totalSnapshots == 0 ? 0 : (int) Math.round(processedSnapshots * 100.0 / totalSnapshots));
         result.setWrittenRows(writtenRows);
         result.setCurrentSnapshotDate(currentSnapshotDate);
         result.setLastError(lastError);
@@ -109,11 +113,23 @@ public class QuantIndustryHistoryBackfillService {
         return result;
     }
 
+    public synchronized boolean stop() {
+        if (!running) return false;
+        stopRequested = true;
+        message = "已提交停止请求，将在当前历史行业观察日完成后停止";
+        return true;
+    }
+
     private void execute(List<LocalDate> dates) {
         int consecutiveFailures = 0;
         boolean stoppedByFailures = false;
+        boolean stoppedByRequest = false;
         try {
             for (LocalDate date : dates) {
+                if (stopRequested) {
+                    stoppedByRequest = true;
+                    break;
+                }
                 currentSnapshotDate = date;
                 message = "正在回填历史行业观察日：" + date;
                 try {
@@ -136,7 +152,9 @@ public class QuantIndustryHistoryBackfillService {
                     break;
                 }
             }
-            message = stoppedByFailures
+            message = stoppedByRequest
+                    ? "历史行业回填已手动停止：已完成" + processedSnapshots + "期"
+                    : stoppedByFailures
                     ? "连续3个历史行业观察日失败，任务已停止：" + lastError
                     : "历史行业回填完成：成功" + successSnapshots + "期，失败" + failedSnapshots
                     + "期，写入/更新" + writtenRows + "条";
@@ -144,6 +162,7 @@ public class QuantIndustryHistoryBackfillService {
             currentSnapshotDate = null;
             finishTime = LocalDateTime.now();
             running = false;
+            stopRequested = false;
         }
     }
 

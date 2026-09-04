@@ -2,6 +2,8 @@ package net.lab1024.sa.admin.module.business.quant.intraday.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
+import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantPaperAccountDao;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPaperAccountEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantDecisionEngine;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorConfigService;
 import net.lab1024.sa.admin.module.business.quant.intraday.dao.QuantIntradayReplayDecisionDao;
@@ -14,6 +16,7 @@ import net.lab1024.sa.admin.module.business.quant.intraday.domain.form.QuantIntr
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.form.QuantIntradayReplayForm;
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayFeatureVO;
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayReplayBatchVO;
+import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayReplayDetailVO;
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayReplayStatsVO;
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayReplayVO;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
@@ -40,6 +43,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 /** 使用PIT分钟K前缀逐根计算的单日回放，不读取当前时点之后的数据。 */
 @Service
@@ -57,10 +62,12 @@ public class QuantIntradayReplayService {
     @Resource private QuantDecisionEngine quantDecisionEngine;
     @Resource private QuantFactorConfigService quantFactorConfigService;
     @Resource private QuantMarketService quantMarketService;
+    @Resource private QuantPaperAccountDao quantPaperAccountDao;
 
     public ResponseDTO<QuantIntradayReplayVO> run(QuantIntradayReplayForm form) {
         Long employeeId = currentEmployeeId();
         QuantSecurityEntity security = quantMarketService.getSecurity(form.getSecurityId());
+        QuantIntradayReplayMetrics.FeeProfile feeProfile = resolveFeeProfile(employeeId, security);
         QuantIntradayStrategyConfigEntity config = quantIntradayStrategyConfigService.getByIdOrActive(form.getConfigId());
         QuantAdjustFactorSnapshotEntity basis = quantPriceBasisService.find(form.getSecurityId(), form.getTradeDate());
         if (basis == null) return ResponseDTO.userErrorParam("该交易日没有时点复权快照，禁止使用今天的数据重建历史回放");
@@ -69,6 +76,8 @@ public class QuantIntradayReplayService {
         QuantSecurityEntity benchmark = resolveIntradayBenchmark(security);
         List<MinuteKlineVO> benchmarkBars = benchmark == null ? Collections.emptyList()
                 : quantMinuteBarService.list(benchmark.getSecurityId(), form.getTradeDate(), config.getMainPeriod());
+        List<MinuteKlineVO> oneMinuteBars = "1".equals(config.getMainPeriod()) ? bars
+                : quantMinuteBarService.list(form.getSecurityId(), form.getTradeDate(), "1");
 
         List<QuantDailyQuoteEntity> history = quantDailyQuoteDao.selectList(new LambdaQueryWrapper<QuantDailyQuoteEntity>()
                 .eq(QuantDailyQuoteEntity::getSecurityId, form.getSecurityId())
@@ -95,6 +104,10 @@ public class QuantIntradayReplayService {
 
         boolean held = false;
         boolean boughtToday = false;
+        int entryIndex = -1;
+        BigDecimal rawEntryPrice = null;
+        int buyFillCount = 0;
+        int sellFillCount = 0;
         for (int i = 5; i < bars.size(); i++) {
             List<MinuteKlineVO> prefix = new ArrayList<>(bars.subList(0, i + 1));
             List<MinuteKlineVO> benchmarkPrefix = benchmarkPrefix(benchmarkBars, end(bars.get(i)));
@@ -110,16 +123,22 @@ public class QuantIntradayReplayService {
             MinuteKlineVO signalBar = bars.get(i);
             MinuteKlineVO fillBar = i + 1 < bars.size() ? bars.get(i + 1) : null;
             QuantIntradayReplayDecisionEntity decision = replayDecision(run, security, config, signalBar, fillBar,
-                    action, evaluation.getReasons().isEmpty() ? null : evaluation.getReasons().get(0), boughtToday);
+                    action, evaluation.getReasons().isEmpty() ? null : evaluation.getReasons().get(0), boughtToday,
+                    oneMinuteBars, feeProfile);
+            updateSecondaryConfirmationCounts(run, decision);
 
             if (isBuy(action)) {
                 run.setBuySignalCount(run.getBuySignalCount() + 1);
                 if (!held && Boolean.TRUE.equals(decision.getExecutableFlag())) {
                     held = true; boughtToday = true;
                     run.setFirstBuyTime(decision.getFillTime()); run.setFirstBuyPrice(decision.getFillPrice());
+                    entryIndex = i + 1;
+                    rawEntryPrice = fillBar == null ? null : fillBar.getOpenPrice();
+                    buyFillCount++;
                 }
             } else if ("REDUCE_POSITION".equals(action)) {
                 run.setReduceSignalCount(run.getReduceSignalCount() + 1);
+                if (held && Boolean.TRUE.equals(decision.getExecutableFlag())) sellFillCount++;
             } else if (isExit(action)) {
                 run.setExitSignalCount(run.getExitSignalCount() + 1);
                 // A股当日新买不可卖；风险信号会留痕，但不伪造成交。
@@ -130,9 +149,21 @@ public class QuantIntradayReplayService {
         if (run.getFirstBuyPrice() != null && run.getFirstBuyPrice().signum() > 0) {
             run.setCloseReturnPct(run.getClosePrice().subtract(run.getFirstBuyPrice()).multiply(new BigDecimal("100"))
                     .divide(run.getFirstBuyPrice(), 4, RoundingMode.HALF_UP));
+            QuantIntradayReplayMetrics.Result metrics = QuantIntradayReplayMetrics.calculate(
+                    bars, entryIndex, rawEntryPrice, run.getFirstBuyPrice(), run.getClosePrice(), buyFillCount, sellFillCount,
+                    feeProfile);
+            run.setGrossReturnPct(metrics.getGrossReturnPct());
+            run.setFeeCostPct(metrics.getFeeCostPct());
+            run.setSlippageCostPct(metrics.getSlippageCostPct());
+            run.setMaePct(metrics.getMaePct());
+            run.setMfePct(metrics.getMfePct());
+            run.setNetReturnPct(metrics.getNetReturnPct());
         }
         run.setRunStatus("SUCCESS"); run.setFinishTime(LocalDateTime.now());
-        run.setMessage("使用交易日PIT复权快照；信号、委托、成交三阶时序分离；成交仅引用下一根K，滑点按分钟流动性分级；A股当日买入不模拟卖出");
+        run.setMessage("使用交易日PIT复权快照；信号、委托、成交三阶时序分离；成交仅引用下一根K，滑点按分钟流动性分级；"
+                + "回放统计同时记录毛/净收益、费用、滑点和MAE/MFE（" + feeProfile.getSource() + "）；1分钟确认仅作影子证据，"
+                + "通过" + value(run.getSecondaryConfirmationCount()) + "、未通过" + value(run.getSecondaryConfirmationRejectedCount())
+                + "、数据不足" + value(run.getSecondaryConfirmationUnavailableCount()) + "；A股当日买入不模拟卖出");
         quantIntradayReplayRunDao.updateById(run);
         return ResponseDTO.ok(toVO(run, security));
     }
@@ -221,14 +252,67 @@ public class QuantIntradayReplayService {
         for (ReplayAccumulator acc : byMarket.values()) {
             result.getMarketStats().add(acc.toMarketStat());
         }
-        result.setMessage("按最近" + safeLimit + "条回放记录统计；行情环境优先使用回放当日日K涨跌幅划分，上涨>=1.5%，下跌<=-1.5%，其余为震荡；未成交样本不计入收益胜率。样本越多越可信，单次统计只作参数筛选参考。");
+        result.setMessage("按最近" + safeLimit + "条回放记录统计；行情环境优先使用回放当日日K涨跌幅划分，上涨>=1.5%，下跌<=-1.5%，其余为震荡；"
+                + "未成交样本不计入收益胜率，净收益已扣研究基线费用并保留MAE/MFE、费用和滑点汇总。样本越多越可信，单次统计只作参数筛选参考。");
         return result;
     }
     public List<QuantIntradayReplayRunEntity> history(int limit) {
-        return quantIntradayReplayRunDao.selectList(new LambdaQueryWrapper<QuantIntradayReplayRunEntity>()
+        List<QuantIntradayReplayRunEntity> runs = quantIntradayReplayRunDao.selectList(new LambdaQueryWrapper<QuantIntradayReplayRunEntity>()
                 .eq(QuantIntradayReplayRunEntity::getEmployeeId, currentEmployeeId())
                 .orderByDesc(QuantIntradayReplayRunEntity::getRunId)
                 .last("LIMIT " + Math.max(1, Math.min(100, limit))));
+        List<Long> securityIds = runs.stream().map(QuantIntradayReplayRunEntity::getSecurityId)
+                .filter(java.util.Objects::nonNull).distinct().collect(Collectors.toList());
+        if (securityIds.isEmpty()) return runs;
+        Map<Long, QuantSecurityEntity> securities = securityDao.selectBatchIds(securityIds).stream()
+                .collect(Collectors.toMap(QuantSecurityEntity::getSecurityId, item -> item, (left, right) -> left));
+        for (QuantIntradayReplayRunEntity run : runs) {
+            QuantSecurityEntity security = securities.get(run.getSecurityId());
+            if (security == null) continue;
+            run.setSymbol(security.getSymbol());
+            run.setSecurityName(security.getSecurityName());
+        }
+        return runs;
+    }
+
+    /** 查询单次回放的逐次信号，并在当前数据版本上恢复1分钟影子确认状态。 */
+    public QuantIntradayReplayDetailVO detail(Long runId) {
+        if (runId == null) throw new BusinessException("回放编号不能为空");
+        QuantIntradayReplayRunEntity run = quantIntradayReplayRunDao.selectOne(new LambdaQueryWrapper<QuantIntradayReplayRunEntity>()
+                .eq(QuantIntradayReplayRunEntity::getRunId, runId)
+                .eq(QuantIntradayReplayRunEntity::getEmployeeId, currentEmployeeId())
+                .last("LIMIT 1"));
+        if (run == null) throw new BusinessException("回放记录不存在或无权查看");
+        List<QuantIntradayReplayDecisionEntity> decisions = quantIntradayReplayDecisionDao.selectList(
+                new LambdaQueryWrapper<QuantIntradayReplayDecisionEntity>()
+                        .eq(QuantIntradayReplayDecisionEntity::getRunId, runId)
+                        .orderByAsc(QuantIntradayReplayDecisionEntity::getSignalTime)
+                        .orderByAsc(QuantIntradayReplayDecisionEntity::getReplayDecisionId));
+        QuantIntradayStrategyConfigEntity config = quantIntradayStrategyConfigService.getByIdOrActive(run.getConfigId());
+        List<MinuteKlineVO> oneMinuteBars = quantMinuteBarService.list(run.getSecurityId(), run.getTradeDate(), "1");
+        int confirmed = 0, rejected = 0, insufficient = 0, unavailable = 0;
+        int requiredBars = config == null || config.getConfirmBars() == null ? 2 : config.getConfirmBars();
+        for (QuantIntradayReplayDecisionEntity decision : decisions) {
+            QuantIntradaySecondaryConfirmationEngine.Result secondary = QuantIntradaySecondaryConfirmationEngine.evaluate(
+                    oneMinuteBars, decision.getSignalTime(), decision.getAction(), requiredBars);
+            decision.setSecondaryConfirmationStatus(secondary.getStatus());
+            decision.setSecondaryConfirmationBars(secondary.getBarCount());
+            decision.setSecondaryConfirmationNote(secondary.getNote());
+            if ("CONFIRMED".equals(secondary.getStatus())) confirmed++;
+            else if ("REJECTED".equals(secondary.getStatus())) rejected++;
+            else if ("INSUFFICIENT".equals(secondary.getStatus())) insufficient++;
+            else if ("UNAVAILABLE".equals(secondary.getStatus())) unavailable++;
+        }
+        QuantSecurityEntity security = securityDao.selectById(run.getSecurityId());
+        QuantIntradayReplayDetailVO result = new QuantIntradayReplayDetailVO();
+        result.setSummary(toVO(run, security == null ? new QuantSecurityEntity() : security));
+        result.setDecisions(decisions);
+        result.setConfirmedCount(confirmed);
+        result.setRejectedCount(rejected);
+        result.setInsufficientCount(insufficient);
+        result.setUnavailableCount(unavailable);
+        result.setMessage("逐次明细按回放绑定的交易日和策略版本查询；1分钟确认仍为影子证据，不改变正式信号。");
+        return result;
     }
 
     private void validateBatchForm(QuantIntradayReplayBatchForm form) {
@@ -283,6 +367,13 @@ public class QuantIntradayReplayService {
         private int downMarketCount;
         private int noFillCount;
         private BigDecimal returnSum = BigDecimal.ZERO;
+        private BigDecimal netReturnSum = BigDecimal.ZERO;
+        private BigDecimal maeSum = BigDecimal.ZERO;
+        private BigDecimal mfeSum = BigDecimal.ZERO;
+        private BigDecimal feeSum = BigDecimal.ZERO;
+        private BigDecimal slippageSum = BigDecimal.ZERO;
+        private Map<LocalDate, BigDecimal> dailyNetSum = new TreeMap<>();
+        private Map<LocalDate, Integer> dailyNetCount = new TreeMap<>();
         private BigDecimal bestReturnPct;
         private BigDecimal worstReturnPct;
 
@@ -303,6 +394,16 @@ public class QuantIntradayReplayService {
             }
             returnCount++;
             returnSum = returnSum.add(ret);
+            if (run.getNetReturnPct() != null) netReturnSum = netReturnSum.add(run.getNetReturnPct());
+            if (run.getNetReturnPct() != null && run.getTradeDate() != null) {
+                dailyNetSum.put(run.getTradeDate(), dailyNetSum.getOrDefault(run.getTradeDate(), BigDecimal.ZERO)
+                        .add(run.getNetReturnPct()));
+                dailyNetCount.put(run.getTradeDate(), dailyNetCount.getOrDefault(run.getTradeDate(), 0) + 1);
+            }
+            if (run.getMaePct() != null) maeSum = maeSum.add(run.getMaePct());
+            if (run.getMfePct() != null) mfeSum = mfeSum.add(run.getMfePct());
+            if (run.getFeeCostPct() != null) feeSum = feeSum.add(run.getFeeCostPct());
+            if (run.getSlippageCostPct() != null) slippageSum = slippageSum.add(run.getSlippageCostPct());
             if (ret.signum() > 0) winCount++;
             if (bestReturnPct == null || ret.compareTo(bestReturnPct) > 0) bestReturnPct = ret;
             if (worstReturnPct == null || ret.compareTo(worstReturnPct) < 0) worstReturnPct = ret;
@@ -322,9 +423,24 @@ public class QuantIntradayReplayService {
             stat.setReduceSignalTotal(reduceSignalTotal);
             stat.setExitSignalTotal(exitSignalTotal);
             stat.setAvgReturnPct(avgReturn());
+            stat.setAvgNetReturnPct(avg(netReturnSum));
             stat.setWinRatePct(winRate());
             stat.setBestReturnPct(bestReturnPct);
             stat.setWorstReturnPct(worstReturnPct);
+            stat.setAvgMaePct(avg(maeSum));
+            stat.setAvgMfePct(avg(mfeSum));
+            stat.setTotalFeeCostPct(feeSum);
+            stat.setTotalSlippageCostPct(slippageSum);
+            List<BigDecimal> dailyReturns = new ArrayList<>();
+            for (LocalDate date : dailyNetSum.keySet()) {
+                Integer count = dailyNetCount.get(date);
+                if (count != null && count > 0) {
+                    dailyReturns.add(dailyNetSum.get(date).divide(new BigDecimal(count), 4, RoundingMode.HALF_UP));
+                }
+            }
+            stat.setCrossDayCompoundedNetReturnPct(QuantIntradayReplayMetrics.compoundedReturnPct(dailyReturns));
+            stat.setCrossDayMaxDrawdownPct(QuantIntradayReplayMetrics.maxDrawdownPct(dailyReturns));
+            stat.setCrossDayCount(dailyReturns.size());
             stat.setUpMarketCount(upMarketCount);
             stat.setSidewaysMarketCount(sidewaysMarketCount);
             stat.setDownMarketCount(downMarketCount);
@@ -339,12 +455,17 @@ public class QuantIntradayReplayService {
             stat.setSampleCount(sampleCount);
             stat.setSuccessCount(successCount);
             stat.setAvgReturnPct(avgReturn());
+            stat.setAvgNetReturnPct(avg(netReturnSum));
             stat.setWinRatePct(winRate());
             return stat;
         }
 
         private BigDecimal avgReturn() {
             return returnCount == 0 ? null : returnSum.divide(new BigDecimal(returnCount), 4, RoundingMode.HALF_UP);
+        }
+
+        private BigDecimal avg(BigDecimal sum) {
+            return returnCount == 0 || sum == null ? null : sum.divide(new BigDecimal(returnCount), 4, RoundingMode.HALF_UP);
         }
 
         private BigDecimal winRate() {
@@ -356,12 +477,19 @@ public class QuantIntradayReplayService {
     }
     private QuantIntradayReplayDecisionEntity replayDecision(QuantIntradayReplayRunEntity run,
             QuantSecurityEntity security, QuantIntradayStrategyConfigEntity config, MinuteKlineVO signalBar,
-            MinuteKlineVO fillBar, String action, String reason, boolean boughtToday) {
+            MinuteKlineVO fillBar, String action, String reason, boolean boughtToday,
+            List<MinuteKlineVO> oneMinuteBars, QuantIntradayReplayMetrics.FeeProfile feeProfile) {
         QuantIntradayReplayDecisionEntity result = new QuantIntradayReplayDecisionEntity();
         LocalDateTime signalTime = end(signalBar);
         result.setRunId(run.getRunId()); result.setTraceId(traceId()); result.setSecurityId(security.getSecurityId());
         result.setSignalTime(signalTime); result.setSignalBarEnd(signalTime); result.setAction(action);
         result.setSignalPrice(signalBar.getClosePrice()); result.setReason(reason); result.setCreateTime(LocalDateTime.now());
+        QuantIntradaySecondaryConfirmationEngine.Result secondary = QuantIntradaySecondaryConfirmationEngine.evaluate(
+                oneMinuteBars, signalTime, action, config.getConfirmBars() == null ? 2 : config.getConfirmBars());
+        result.setSecondaryConfirmationStatus(secondary.getStatus());
+        result.setSecondaryConfirmationBars(secondary.getBarCount());
+        result.setSecondaryConfirmationNote(secondary.getNote());
+        result.setReason(append(result.getReason(), "1分钟影子确认" + secondary.getStatus() + "：" + secondary.getNote()));
         if (!quantIntradayDecisionEngine.isTradeReference(action)) {
             result.setTradability("NOT_APPLICABLE"); result.setExecutableFlag(false); return result;
         }
@@ -383,7 +511,7 @@ public class QuantIntradayReplayService {
         LocalDateTime fillTime = orderTime;
         result.setOrderTime(orderTime); result.setFillTime(fillTime); result.setFillBarStart(start(fillBar, config));
         result.setTradability("REPLAY_BAR_AVAILABLE"); result.setExecutableFlag(true);
-        result.setFillPrice(slippedPrice(fillBar.getOpenPrice(), averageAmount, action));
+        result.setFillPrice(slippedPrice(fillBar.getOpenPrice(), averageAmount, action, feeProfile));
         assertTimeline(result);
         return result;
     }
@@ -395,8 +523,11 @@ public class QuantIntradayReplayService {
         }
     }
 
-    private BigDecimal slippedPrice(BigDecimal price, BigDecimal amount, String action) {
+    private BigDecimal slippedPrice(BigDecimal price, BigDecimal amount, String action,
+                                    QuantIntradayReplayMetrics.FeeProfile feeProfile) {
         if (price == null) return null;
+        BigDecimal configured = feeProfile == null ? null : feeProfile.slippageAmount(price, isBuy(action));
+        if (configured != null) return configured;
         BigDecimal slip = amount.compareTo(new BigDecimal("5000000")) >= 0 ? new BigDecimal("0.01")
                 : amount.compareTo(new BigDecimal("1000000")) >= 0 ? new BigDecimal("0.03") : new BigDecimal("0.05");
         return (isBuy(action) ? price.add(slip) : price.subtract(slip)).max(new BigDecimal("0.01"));
@@ -453,7 +584,41 @@ public class QuantIntradayReplayService {
         vo.setTradeDate(run.getTradeDate()); vo.setBarCount(run.getBarCount()); vo.setBuySignalCount(run.getBuySignalCount());
         vo.setReduceSignalCount(run.getReduceSignalCount()); vo.setExitSignalCount(run.getExitSignalCount());
         vo.setFirstBuyTime(run.getFirstBuyTime()); vo.setFirstBuyPrice(run.getFirstBuyPrice()); vo.setClosePrice(run.getClosePrice());
-        vo.setCloseReturnPct(run.getCloseReturnPct()); vo.setMessage(run.getMessage()); return vo;
+        vo.setCloseReturnPct(run.getCloseReturnPct()); vo.setGrossReturnPct(run.getGrossReturnPct());
+        vo.setFeeCostPct(run.getFeeCostPct()); vo.setSlippageCostPct(run.getSlippageCostPct());
+        vo.setMaePct(run.getMaePct()); vo.setMfePct(run.getMfePct()); vo.setNetReturnPct(run.getNetReturnPct());
+        vo.setSecondaryConfirmationCount(run.getSecondaryConfirmationCount());
+        vo.setSecondaryConfirmationRejectedCount(run.getSecondaryConfirmationRejectedCount());
+        vo.setSecondaryConfirmationUnavailableCount(run.getSecondaryConfirmationUnavailableCount());
+        vo.setMessage(run.getMessage()); return vo;
+    }
+
+    private void updateSecondaryConfirmationCounts(QuantIntradayReplayRunEntity run,
+                                                   QuantIntradayReplayDecisionEntity decision) {
+        if (decision == null || "NOT_APPLICABLE".equals(decision.getSecondaryConfirmationStatus())) return;
+        String status = decision.getSecondaryConfirmationStatus();
+        if ("CONFIRMED".equals(status)) run.setSecondaryConfirmationCount(value(run.getSecondaryConfirmationCount()) + 1);
+        else if ("REJECTED".equals(status)) run.setSecondaryConfirmationRejectedCount(value(run.getSecondaryConfirmationRejectedCount()) + 1);
+        else run.setSecondaryConfirmationUnavailableCount(value(run.getSecondaryConfirmationUnavailableCount()) + 1);
+    }
+
+    private int value(Integer value) { return value == null ? 0 : value; }
+
+    private QuantIntradayReplayMetrics.FeeProfile resolveFeeProfile(Long employeeId, QuantSecurityEntity security) {
+        try {
+            QuantPaperAccountEntity account = quantPaperAccountDao.selectOne(new LambdaQueryWrapper<QuantPaperAccountEntity>()
+                    .eq(QuantPaperAccountEntity::getEmployeeId, employeeId)
+                    .orderByDesc(QuantPaperAccountEntity::getAccountId).last("LIMIT 1"));
+            if (account != null) {
+                return QuantIntradayReplayMetrics.FeeProfile.fromAccount(account.getCommissionRate(),
+                        account.getStampDutyRate(), account.getTransferFeeRate(), account.getMinimumCommission(),
+                        account.getSlippageRate(), security != null && "STOCK".equalsIgnoreCase(security.getSecurityType()));
+            }
+        } catch (RuntimeException ignored) {
+            // 账户表未升级或暂时不可用时，回放仍可使用明确的研究基线。
+        }
+        return QuantIntradayReplayMetrics.FeeProfile.baseline(security != null
+                && "STOCK".equalsIgnoreCase(security.getSecurityType()));
     }
 
     private Long currentEmployeeId() {

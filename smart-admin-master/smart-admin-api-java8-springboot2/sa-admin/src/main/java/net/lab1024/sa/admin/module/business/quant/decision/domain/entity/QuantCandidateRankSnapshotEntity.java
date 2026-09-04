@@ -29,6 +29,8 @@ public class QuantCandidateRankSnapshotEntity {
     private Integer rankNo;
     private Boolean selectedFlag;
     private BigDecimal confidenceScore;
+    /** 六因子按实际满分归一化到0-100后的JSON快照。 */
+    private String factorScoreJson;
     private Integer observationDays;
     private String stabilityStatus;
     private String invalidationNote;

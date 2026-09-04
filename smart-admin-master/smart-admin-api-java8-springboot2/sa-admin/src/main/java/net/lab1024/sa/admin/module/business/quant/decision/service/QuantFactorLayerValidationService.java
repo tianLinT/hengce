@@ -18,10 +18,13 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorScore
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantFinancialDataAuditVO;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityIndustryHistoryDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantTradeCalendarDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantFinancialMetricEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityStatusHistoryEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityIndustryHistoryEntity;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityStatusHistoryService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantFinancialDataAuditService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantFinancialMetricService;
@@ -44,7 +47,10 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 /**
@@ -59,12 +65,17 @@ public class QuantFactorLayerValidationService {
     private static final int MIN_OBSERVATIONS = 100;
     private static final int MIN_DAILY_CROSS_SECTION = 10;
     private static final int WARMUP_CALENDAR_DAYS = 180;
+    private static final int VALIDATION_QUERY_BATCH_SIZE = 500;
     private static final ObjectMapper RESULT_JSON_VALIDATOR = new ObjectMapper();
 
     @Resource
     private QuantSecurityDao quantSecurityDao;
     @Resource
     private QuantDailyQuoteDao quantDailyQuoteDao;
+    @Resource
+    private QuantSecurityIndustryHistoryDao industryHistoryDao;
+    @Resource
+    private QuantTradeCalendarDao tradeCalendarDao;
     @Resource
     private QuantFinancialDataAuditService financialDataAuditService;
     @Resource
@@ -105,28 +116,38 @@ public class QuantFactorLayerValidationService {
         }
         List<QuantSecurityEntity> sampled = sample(universe, normalized.getSampleLimit());
         List<Long> securityIds = sampled.stream().map(QuantSecurityEntity::getSecurityId).collect(Collectors.toList());
-        List<QuantDailyQuoteEntity> quotes = quantDailyQuoteDao.selectBySecurityIdsAndDateRange(securityIds, queryStart, queryEnd, normalized.getAdjustType());
+        List<QuantDailyQuoteEntity> quotes = loadValidationQuotes(
+                securityIds, queryStart, queryEnd, normalized.getAdjustType());
         if (quotes == null || quotes.isEmpty()) {
             return ResponseDTO.userErrorParam("验证区间内没有可用日K数据");
+        }
+        TradingCalendarContext tradingCalendar = validationTradingCalendar(quotes);
+        List<LocalDate> tradingDates = tradingCalendar.dates;
+        if (tradingDates.isEmpty()) {
+            return ResponseDTO.userErrorParam("验证区间没有可用市场交易日历");
         }
 
         Map<Long, QuantSecurityEntity> securityMap = sampled.stream().collect(Collectors.toMap(QuantSecurityEntity::getSecurityId, item -> item));
         Map<Long, String> typeMap = sampled.stream().collect(Collectors.toMap(QuantSecurityEntity::getSecurityId, QuantSecurityEntity::getSecurityType));
         Map<Long, List<QuantDailyQuoteEntity>> quoteMap = quotes.stream().collect(Collectors.groupingBy(QuantDailyQuoteEntity::getSecurityId, LinkedHashMap::new, Collectors.toList()));
+        LocalDate labelEndDate = tradingDates.get(tradingDates.size() - 1);
         Map<Long, List<QuantSecurityStatusHistoryEntity>> statusHistories = securityStatusHistoryService.load(
+                securityIds, normalized.getStartDate(), labelEndDate);
+        Map<Long, List<QuantSecurityIndustryHistoryEntity>> industryHistories = loadIndustryHistories(
                 securityIds, normalized.getStartDate(), normalized.getEndDate());
         UniverseAudit universeAudit = new UniverseAudit();
+        ForwardLabelAudit forwardLabelAudit = new ForwardLabelAudit();
         Map<LocalDate, BigDecimal> marketTrendMap = buildMarketTrendMap(quoteMap, 20);
-        List<ScoreSnapshot> snapshots = buildScoreSnapshots(normalized, quoteMap, securityMap, typeMap,
-                statusHistories, universeAudit, config);
+        List<ScoreSnapshot> snapshots = buildScoreSnapshots(normalized, tradingDates, quoteMap, securityMap, typeMap,
+                statusHistories, industryHistories, universeAudit, forwardLabelAudit, config);
         if (snapshots.isEmpty()) {
             return ResponseDTO.userErrorParam("验证区间没有同时满足评分和未来收益要求的横截面样本");
         }
         Map<LocalDate, BigDecimal> benchmarkCloses = loadBenchmark(normalized.getBenchmarkCode());
-        List<Map<String, Integer>> correlationRows = snapshots.stream()
-                .map(item -> item.factorScores)
-                .filter(item -> item.size() > 2)
-                .collect(Collectors.toList());
+        Map<LocalDate, List<Map<String, Integer>>> correlationRowsByDate = snapshots.stream()
+                .filter(item -> item.factorScores.size() > 2)
+                .collect(Collectors.groupingBy(item -> item.quote.getTradeDate(), TreeMap::new,
+                        Collectors.mapping(item -> item.factorScores, Collectors.toList())));
         List<HorizonContext> horizonContexts = new ArrayList<>();
         for (Integer horizon : normalized.getHorizons()) {
             horizonContexts.add(buildHorizonContext(snapshots, horizon, normalized, benchmarkCloses, marketTrendMap));
@@ -136,8 +157,8 @@ public class QuantFactorLayerValidationService {
                 .findFirst().orElse(horizonContexts.get(0));
 
         FactorLayerValidationResultVO result = new FactorLayerValidationResultVO();
-        result.setMethodVersion("CROSS_SECTION_V2");
-        result.setMethodName("按交易日横截面相对收益口径");
+        result.setMethodVersion("CROSS_SECTION_V7");
+        result.setMethodName("按市场交易日、可靠退市核销、历史准入、行业相对收益、缩尾及扣费敏感性口径");
         result.setSecurityType(normalized.getSecurityType());
         result.setStrategyVersionId(normalized.getStrategyVersionId());
         result.setStrategyVersionName(strategyVersionService.getVersionName(normalized.getStrategyVersionId()));
@@ -155,13 +176,25 @@ public class QuantFactorLayerValidationService {
         result.setNotListedExcludedCount(universeAudit.notListedExcludedCount);
         result.setSuspendedExcludedCount(universeAudit.suspendedExcludedCount);
         result.setSurvivorBiasNote(universeAudit.note());
+        IndustryHistoryAudit industryAudit = IndustryHistoryAudit.from(snapshots);
+        result.setHistoricalIndustryCoveredObservationCount(industryAudit.coveredCount);
+        result.setHistoricalIndustryUnknownObservationCount(industryAudit.unknownCount);
+        result.setHistoricalIndustryCoveragePct(industryAudit.coveragePct());
+        result.setHistoricalIndustryStatus(industryAudit.status());
+        result.setHistoricalIndustryNote(industryAudit.note());
+        result.setForwardLabelCount(forwardLabelAudit.labelCount);
+        result.setForwardPriceCarriedCount(forwardLabelAudit.carriedForwardCount);
+        result.setDelistingWrittenOffCount(forwardLabelAudit.writtenOffCount);
+        result.setForwardLabelAuditNote(forwardLabelAudit.note());
+        result.setTradingCalendarStatus(tradingCalendar.status);
+        result.setTradingCalendarNote(tradingCalendar.note);
         result.setHoldingDays(normalized.getHoldingDays());
         result.setLayerCount(normalized.getLayerCount());
         result.setBenchmarkCode(normalized.getBenchmarkCode());
         result.setBenchmarkStatus(primary.benchmarkStatus);
         result.setBenchmarkNote(primary.benchmarkNote);
         result.setLabelEmbargoTradingDays(maxHorizon);
-        result.setLeakageControlNote("所有周期统一要求评分日之后至少存在" + maxHorizon
+        result.setLeakageControlNote("股票行业中性、行业分组和Top-10分散均按评分日有效且可靠的行业历史计算，缺失时标记为行业待补齐，不使用当前行业倒灌历史。所有周期统一要求评分日之后至少存在" + maxHorizon
                 + "个完整交易日标签；尾部标签不完整的评分日不进入任何周期统计。Walk-forward在训练窗和样本外窗之间另设"
                 + maxHorizon + "个交易日标签隔离带；最后126个有效评分日固定留出，并在开发区与留出区之间再次设置"
                 + maxHorizon + "日隔离带。滚动样本外和固定留出结果均不能参与训练选参。");
@@ -175,9 +208,9 @@ public class QuantFactorLayerValidationService {
         FactorLayerValidationResultVO.FactorLayerItemVO primaryTotal = findFactor(primary.factorItems, "TOTAL");
         result.setTotalObservationCount(primaryTotal == null ? 0 : primaryTotal.getObservationCount());
         for (HorizonContext context : horizonContexts) result.getHorizonResults().add(toHorizonVO(context));
-        result.setCorrelations(buildCorrelations(correlationRows));
+        result.setCorrelations(buildCorrelationsByDate(correlationRowsByDate));
         result.setGroupStabilities(buildGroupStabilitiesFromPoints(primary.groupPoints, normalized.getLayerCount()));
-        result.setParameterSensitivities(buildParameterSensitivities(normalized, quoteMap, typeMap, config));
+        result.setParameterSensitivities(buildParameterSensitivities(normalized, snapshots, benchmarkCloses));
         result.setParameterSensitivityRisk(result.getParameterSensitivities().stream().anyMatch(item -> Boolean.FALSE.equals(item.getStableFlag())
                 && item.getObservationCount() != null && item.getObservationCount() >= MIN_OBSERVATIONS));
         Map<Integer, List<QuantWalkForwardValidationEngine.Observation>> walkForwardHorizons =
@@ -189,13 +222,15 @@ public class QuantFactorLayerValidationService {
                 walkForwardHorizons, primary.holdingDays, config, normalized, maxHorizon,
                 Boolean.TRUE.equals(result.getFundamentalWeightSearchEnabled())));
         result.setConclusion(overallConclusion(result));
-        result.setNote("新口径按每个交易日分别做横截面分层和RankIC，再汇总日度结果；股票优先使用行业相对收益，行业样本不足时回退"
+        result.setNote("新口径按每个交易日分别做横截面分层和RankIC，再汇总日度结果；单日有效样本不少于50只时，对原始、行业及基准相对收益分别执行1%/99%横截面缩尾，避免异常复权标签污染平均收益，但不删除样本。股票优先使用行业相对收益，行业样本不足时回退"
                 + normalized.getBenchmarkCode() + "超额收益，宽基缺失时再回退同日样本均值。已同时验证"
                 + normalized.getHorizons().stream().map(String::valueOf).collect(Collectors.joining("/"))
                 + "个交易日周期；统一按最大周期" + maxHorizon + "日隔离尾部不完整标签，并按"
                 + normalized.getRoundTripCostRate().multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP)
                 + "%单组往返成本报告净收益。历史股票池按验证区间真实日K恢复，并执行上市日期、新股期、ST/退市状态和停牌过滤；"
-                + universeAudit.note() + "。评分只使用T日及以前数据，基本面按披露日生效；旧批次未带CROSS_SECTION_V2标识时属于历史绝对收益口径，不应与本结果直接混算。");
+                + universeAudit.note() + "。参数敏感性复用相同历史准入、评分日行业、缩尾和成本口径，并以净高低差判断稳定性。评分只使用T日及以前数据，基本面按披露日生效；"
+                + "未来收益按市场交易日历定位T+n；目标日有真实行情时优先使用，普通停牌和ST沿用最近收盘价，只有可靠历史状态明确退市且目标日无行情时才按零值核销。"
+                + "CROSS_SECTION_V3以前的批次未采用相同缩尾口径，CROSS_SECTION_V4及以前的参数敏感性仍使用原始收益旧口径，CROSS_SECTION_V5及以前未统一市场T+n标签，CROSS_SECTION_V6及以前未执行可靠退市零值标签，不应与本结果直接混算。");
         persistRun(normalized, result, employeeId);
         return ResponseDTO.ok(result);
     }
@@ -293,19 +328,33 @@ public class QuantFactorLayerValidationService {
     }
 
     private List<ScoreSnapshot> buildScoreSnapshots(FactorLayerValidationForm form,
+                                                     List<LocalDate> tradingDates,
                                                      Map<Long, List<QuantDailyQuoteEntity>> quoteMap,
                                                      Map<Long, QuantSecurityEntity> securityMap,
                                                      Map<Long, String> typeMap,
                                                      Map<Long, List<QuantSecurityStatusHistoryEntity>> statusHistories,
+                                                     Map<Long, List<QuantSecurityIndustryHistoryEntity>> industryHistories,
                                                      UniverseAudit universeAudit,
+                                                     ForwardLabelAudit forwardLabelAudit,
                                                      QuantFactorConfigEntity config) {
         List<ScoreSnapshot> result = new ArrayList<>();
         int maxHorizon = form.getHorizons().stream().mapToInt(Integer::intValue).max()
                 .orElse(form.getHoldingDays());
+        List<Integer> scoreHorizons = scoreHorizonDays(form);
+        Map<LocalDate, Integer> tradingDateIndexes = new HashMap<>();
+        for (int index = 0; index < tradingDates.size(); index++) {
+            tradingDateIndexes.put(tradingDates.get(index), index);
+        }
         for (Map.Entry<Long, List<QuantDailyQuoteEntity>> entry : quoteMap.entrySet()) {
             List<QuantDailyQuoteEntity> securityQuotes = entry.getValue();
             if (securityQuotes == null || securityQuotes.isEmpty()) continue;
             securityQuotes.sort(Comparator.comparing(QuantDailyQuoteEntity::getTradeDate));
+            NavigableMap<LocalDate, BigDecimal> closingPrices = new TreeMap<>();
+            for (QuantDailyQuoteEntity securityQuote : securityQuotes) {
+                if (securityQuote.getTradeDate() != null && securityQuote.getClosePrice() != null) {
+                    closingPrices.put(securityQuote.getTradeDate(), securityQuote.getClosePrice());
+                }
+            }
             for (int i = 59; i < securityQuotes.size(); i++) {
                 QuantDailyQuoteEntity quote = securityQuotes.get(i);
                 if (quote.getTradeDate() == null || quote.getTradeDate().isBefore(form.getStartDate())
@@ -315,18 +364,29 @@ public class QuantFactorLayerValidationService {
                 universeAudit.record(eligibility);
                 if (!eligibility.isEligible()) continue;
                 Map<Integer, HorizonReturn> horizonReturns = new LinkedHashMap<>();
-                for (Integer horizon : form.getHorizons()) {
-                    if (horizon == null || i + horizon >= securityQuotes.size()) continue;
-                    QuantDailyQuoteEntity future = securityQuotes.get(i + horizon);
-                    BigDecimal value = forwardReturn(quote.getClosePrice(), future.getClosePrice());
-                    if (value != null && future.getTradeDate() != null) {
-                        horizonReturns.put(horizon, new HorizonReturn(future.getTradeDate(), value));
+                List<QuantSecurityStatusHistoryService.ForwardPriceEvaluation> forwardPriceEvaluations =
+                        new ArrayList<>();
+                for (Integer horizon : scoreHorizons) {
+                    LocalDate targetDate = targetTradingDate(
+                            tradingDates, tradingDateIndexes, quote.getTradeDate(), horizon);
+                    QuantSecurityStatusHistoryService.ForwardPriceEvaluation forwardPrice =
+                            securityStatusHistoryService.evaluateForwardPrice(
+                                    securityMap.get(entry.getKey()), quote.getTradeDate(), targetDate,
+                                    closingPrices, statusHistories.get(entry.getKey()));
+                    BigDecimal value = forwardPrice == null || !forwardPrice.isAvailable()
+                            ? null : forwardReturn(quote.getClosePrice(), forwardPrice.getPrice());
+                    if (value != null && targetDate != null) {
+                        horizonReturns.put(horizon, new HorizonReturn(targetDate, value));
+                        forwardPriceEvaluations.add(forwardPrice);
                     }
                 }
                 if (!horizonReturns.containsKey(maxHorizon)) continue;
                 QuantDecisionEngine.Metrics metrics = decisionEngine.evaluate(
                         securityQuotes, i, config, typeMap.get(entry.getKey()));
                 if (metrics == null || !metrics.isSufficient()) continue;
+                for (QuantSecurityStatusHistoryService.ForwardPriceEvaluation evaluation : forwardPriceEvaluations) {
+                    forwardLabelAudit.record(evaluation);
+                }
                 Map<String, Integer> factorScores = new LinkedHashMap<>();
                 Map<String, Integer> factorMaxScores = new LinkedHashMap<>();
                 factorScores.put("TOTAL", metrics.getScore());
@@ -346,11 +406,59 @@ public class QuantFactorLayerValidationService {
                     factorMaxScores.put("FUNDAMENTAL", 100);
                     fundamentalModelCode = independentFundamental.getModelCode();
                 }
-                result.add(new ScoreSnapshot(entry.getKey(), securityMap.get(entry.getKey()), quote,
+                String historicalIndustry = resolveIndustryName(securityMap.get(entry.getKey()),
+                        quote.getTradeDate(), industryHistories.get(entry.getKey()));
+                result.add(new ScoreSnapshot(entry.getKey(), securityMap.get(entry.getKey()), historicalIndustry, quote,
                         factorScores, factorMaxScores, fundamentalModelCode, horizonReturns));
             }
         }
         return result;
+    }
+
+    private TradingCalendarContext validationTradingCalendar(List<QuantDailyQuoteEntity> quotes) {
+        TreeSet<LocalDate> dates = new TreeSet<>();
+        boolean officialAvailable = false;
+        try {
+            List<LocalDate> configured = tradeCalendarDao.selectTradingDates();
+            if (configured != null && !configured.isEmpty()) {
+                dates.addAll(configured);
+                officialAvailable = true;
+            }
+        } catch (RuntimeException exception) {
+            log.warn("读取市场交易日历失败，使用本次历史行情日期恢复验证日历: {}", exception.getMessage());
+        }
+        LocalDate latestObserved = null;
+        for (QuantDailyQuoteEntity quote : quotes) {
+            if (quote == null || quote.getTradeDate() == null) continue;
+            dates.add(quote.getTradeDate());
+            if (latestObserved == null || quote.getTradeDate().isAfter(latestObserved)) {
+                latestObserved = quote.getTradeDate();
+            }
+        }
+        if (latestObserved != null) {
+            LocalDate calendarCutoff = latestObserved;
+            dates.removeIf(date -> date.isAfter(calendarCutoff));
+        }
+        return new TradingCalendarContext(new ArrayList<>(dates),
+                officialAvailable ? "OFFICIAL_WITH_QUOTE_REPAIR" : "QUOTE_RECOVERED",
+                officialAvailable
+                        ? "使用正式市场交易日历，并用本批真实行情日期修复可能缺口"
+                        : "正式市场交易日历不可用，已从本批真实行情日期保守恢复；目标日精度存在降级风险");
+    }
+
+    LocalDate targetTradingDate(List<LocalDate> tradingDates, Map<LocalDate, Integer> tradingDateIndexes,
+                                LocalDate scoreDate, Integer horizon) {
+        if (tradingDates == null || tradingDateIndexes == null || scoreDate == null
+                || horizon == null || horizon < 1) return null;
+        Integer startIndex = tradingDateIndexes.get(scoreDate);
+        if (startIndex == null || startIndex + horizon >= tradingDates.size()) return null;
+        return tradingDates.get(startIndex + horizon);
+    }
+
+    BigDecimal closeAtOrBefore(NavigableMap<LocalDate, BigDecimal> closingPrices, LocalDate targetDate) {
+        if (closingPrices == null || closingPrices.isEmpty() || targetDate == null) return null;
+        Map.Entry<LocalDate, BigDecimal> entry = closingPrices.floorEntry(targetDate);
+        return entry == null ? null : entry.getValue();
     }
 
     private HorizonContext buildHorizonContext(List<ScoreSnapshot> snapshots,
@@ -402,12 +510,12 @@ public class QuantFactorLayerValidationService {
                 BigDecimal relative = stock && industryExcess != null
                         ? industryExcess : benchmarkExcess != null ? benchmarkExcess : marketExcess;
                 walkForwardObservations.add(new QuantWalkForwardValidationEngine.Observation(
-                        snapshot.quote.getTradeDate(), snapshot.securityId, industryKey(snapshot),
+                        snapshot.quote.getTradeDate(), snapshot.securityId, industryKey(snapshot), stock,
                         snapshot.factorScores.getOrDefault("TOTAL", 0), snapshot.factorScores,
                         snapshot.factorMaxScores, horizonReturn.value, relative, industryExcess, benchmarkExcess));
                 for (Map.Entry<String, Integer> factor : snapshot.factorScores.entrySet()) {
                     QuantCrossSectionValidationEngine.Point point = new QuantCrossSectionValidationEngine.Point(
-                            snapshot.quote.getTradeDate(), snapshot.securityId, factor.getValue(),
+                            snapshot.quote.getTradeDate(), snapshot.securityId, industryKey(snapshot), stock, factor.getValue(),
                             horizonReturn.value, relative, industryExcess, benchmarkExcess);
                     factorPoints.computeIfAbsent(factor.getKey(), key -> new ArrayList<>()).add(point);
                     if ("FUNDAMENTAL".equals(factor.getKey())) {
@@ -518,10 +626,64 @@ public class QuantFactorLayerValidationService {
     }
 
     private String industryKey(ScoreSnapshot snapshot) {
-        if (snapshot == null || snapshot.security == null
-                || snapshot.security.getIndustryName() == null
-                || snapshot.security.getIndustryName().trim().isEmpty()) return "行业待补齐";
-        return snapshot.security.getIndustryName().trim();
+        return snapshot == null ? "行业待补齐" : trimToDefault(snapshot.industryName, "行业待补齐");
+    }
+
+    List<QuantDailyQuoteEntity> loadValidationQuotes(List<Long> securityIds, LocalDate startDate,
+                                                     LocalDate endDate, String adjustType) {
+        if (securityIds == null || securityIds.isEmpty()) return Collections.emptyList();
+        List<QuantDailyQuoteEntity> rows = new ArrayList<>();
+        for (int from = 0; from < securityIds.size(); from += VALIDATION_QUERY_BATCH_SIZE) {
+            int to = Math.min(securityIds.size(), from + VALIDATION_QUERY_BATCH_SIZE);
+            try {
+                List<QuantDailyQuoteEntity> batch = quantDailyQuoteDao.selectBySecurityIdsAndDateRange(
+                        securityIds.subList(from, to), startDate, endDate, adjustType);
+                if (batch != null) rows.addAll(batch);
+            } catch (RuntimeException exception) {
+                log.warn("load validation quotes batch failed; partial quote samples are discarded", exception);
+                return Collections.emptyList();
+            }
+        }
+        return rows;
+    }
+
+    Map<Long, List<QuantSecurityIndustryHistoryEntity>> loadIndustryHistories(
+            List<Long> securityIds, LocalDate startDate, LocalDate endDate) {
+        if (industryHistoryDao == null || securityIds == null || securityIds.isEmpty()) return Collections.emptyMap();
+        List<QuantSecurityIndustryHistoryEntity> rows = new ArrayList<>();
+        for (int from = 0; from < securityIds.size(); from += VALIDATION_QUERY_BATCH_SIZE) {
+            int to = Math.min(securityIds.size(), from + VALIDATION_QUERY_BATCH_SIZE);
+            try {
+                List<QuantSecurityIndustryHistoryEntity> batch = industryHistoryDao.selectEffectiveRange(
+                        securityIds.subList(from, to), startDate, endDate);
+                if (batch != null) rows.addAll(batch);
+            } catch (Exception exception) {
+                log.warn("load point-in-time industry history batch failed, remaining securities fall back to unknown industry", exception);
+                break;
+            }
+        }
+        return rows.stream().filter(item -> item != null && item.getSecurityId() != null)
+                .collect(Collectors.groupingBy(QuantSecurityIndustryHistoryEntity::getSecurityId,
+                        LinkedHashMap::new, Collectors.toList()));
+    }
+
+    String resolveIndustryName(QuantSecurityEntity security, LocalDate scoreDate,
+                               List<QuantSecurityIndustryHistoryEntity> histories) {
+        if (security != null && !"STOCK".equalsIgnoreCase(security.getSecurityType())) {
+            return trimToDefault(security.getIndustryName(), "行业待补齐");
+        }
+        if (scoreDate == null || histories == null) return "行业待补齐";
+        QuantSecurityIndustryHistoryEntity selected = null;
+        for (QuantSecurityIndustryHistoryEntity item : histories) {
+            if (item == null || !Boolean.TRUE.equals(item.getReliableFlag())
+                    || item.getEffectiveStartDate() == null || item.getEffectiveStartDate().isAfter(scoreDate)
+                    || item.getEffectiveEndDate() != null && item.getEffectiveEndDate().isBefore(scoreDate)
+                    || item.getIndustryName() == null || item.getIndustryName().trim().isEmpty()) continue;
+            if (selected == null || item.getEffectiveStartDate().isAfter(selected.getEffectiveStartDate())) {
+                selected = item;
+            }
+        }
+        return selected == null ? "行业待补齐" : selected.getIndustryName().trim();
     }
 
     private String returnMetricName(String securityType) {
@@ -543,7 +705,7 @@ public class QuantFactorLayerValidationService {
         if (snapshot == null || snapshot.security == null) return;
         String env = trimToDefault(marketEnvironment, "行情环境待判断");
         addGroupPoint(target, new GroupKey("MARKET_ENV", "市场环境", env, env), point);
-        String industry = trimToDefault(snapshot.security.getIndustryName(), "行业待补齐");
+        String industry = industryKey(snapshot);
         addGroupPoint(target, new GroupKey("INDUSTRY", "行业", industry, industry), point);
         String style = trimToDefault(snapshot.security.getStyleTag(), "UNKNOWN_STYLE");
         addGroupPoint(target, new GroupKey("STYLE", "风格", style, styleName(style)), point);
@@ -693,31 +855,13 @@ public class QuantFactorLayerValidationService {
     }
 
     private BigDecimal forwardReturn(BigDecimal close, BigDecimal futureClose) {
-        if (close == null || close.signum() <= 0 || futureClose == null || futureClose.signum() <= 0) return null;
+        if (close == null || close.signum() <= 0 || futureClose == null || futureClose.signum() < 0) return null;
         return futureClose.divide(close, 8, RoundingMode.HALF_UP).subtract(BigDecimal.ONE);
     }
 
-    private FactorLayerValidationResultVO.FactorLayerItemVO buildFactorItem(String factorCode, List<Observation> observations, int layerCount) {
-        String name = observations == null || observations.isEmpty()
-                ? factorName(factorCode) : observations.get(0).factorName;
-        List<QuantCrossSectionValidationEngine.Point> points = observations == null
-                ? Collections.emptyList() : observations.stream()
-                .map(item -> new QuantCrossSectionValidationEngine.Point(
-                        item.scoreDate, item.securityId, item.score, item.forwardReturn,
-                        item.forwardReturn, null, null))
-                .collect(Collectors.toList());
-        FactorLayerValidationResultVO.FactorLayerItemVO item = crossSectionEngine.evaluate(
-                factorCode, name, points, layerCount, MIN_DAILY_CROSS_SECTION);
-        item.setReturnMetricName("未来原始收益（日横截面敏感性口径）");
-        return item;
-    }
-
-
-
     private List<FactorLayerValidationResultVO.ParameterSensitivityVO> buildParameterSensitivities(FactorLayerValidationForm base,
-                                                                                                    Map<Long, List<QuantDailyQuoteEntity>> quoteMap,
-                                                                                                    Map<Long, String> typeMap,
-                                                                                                    QuantFactorConfigEntity config) {
+                                                                                                     List<ScoreSnapshot> snapshots,
+                                                                                                     Map<LocalDate, BigDecimal> benchmarkCloses) {
         if (!Boolean.TRUE.equals(base.getSensitivityEnabled())) return Collections.emptyList();
         Map<String, SensitivityScenario> scenarioMap = new LinkedHashMap<>();
         addSensitivityScenario(scenarioMap, new SensitivityScenario("BASE", "当前口径", base.getHoldingDays(), base.getLayerCount(), base.getSampleLimit()));
@@ -732,7 +876,9 @@ public class QuantFactorLayerValidationService {
         List<FactorLayerValidationResultVO.ParameterSensitivityVO> result = new ArrayList<>();
         BigDecimal baseSpread = null;
         for (SensitivityScenario scenario : scenarioMap.values()) {
-            FactorLayerValidationResultVO.FactorLayerItemVO item = buildSensitivityTotalItem(base, scenario, quoteMap, typeMap, config);
+            FactorLayerValidationResultVO.FactorLayerItemVO item = buildSensitivityTotalItem(
+                    base, scenario, snapshots, benchmarkCloses);
+            BigDecimal effectiveSpread = sensitivitySpread(item);
             FactorLayerValidationResultVO.ParameterSensitivityVO vo = new FactorLayerValidationResultVO.ParameterSensitivityVO();
             vo.setScenarioCode(scenario.code);
             vo.setScenarioName(scenario.name);
@@ -740,16 +886,18 @@ public class QuantFactorLayerValidationService {
             vo.setLayerCount(scenario.layerCount);
             vo.setSampleLimit(scenario.sampleLimit);
             vo.setObservationCount(item.getObservationCount());
-            vo.setSpreadPct(item.getSpreadPct());
+            vo.setSpreadPct(effectiveSpread);
             if ("BASE".equals(scenario.code)) {
-                baseSpread = item.getSpreadPct();
+                baseSpread = effectiveSpread;
                 vo.setDeltaFromBasePct(BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP));
-                vo.setStableFlag(item.getObservationCount() != null && item.getObservationCount() >= MIN_OBSERVATIONS && item.getSpreadPct() != null);
+                vo.setStableFlag(item.getObservationCount() != null && item.getObservationCount() >= MIN_OBSERVATIONS
+                        && effectiveSpread != null);
                 vo.setConclusion(vo.getStableFlag() ? "当前验证口径" : "当前口径样本不足，仅观察");
             } else {
-                vo.setDeltaFromBasePct(delta(item.getSpreadPct(), baseSpread));
-                vo.setStableFlag(stableSensitivity(baseSpread, item.getSpreadPct(), item.getObservationCount()));
-                vo.setConclusion(sensitivityConclusion(baseSpread, item.getSpreadPct(), item.getObservationCount(), vo.getDeltaFromBasePct()));
+                vo.setDeltaFromBasePct(delta(effectiveSpread, baseSpread));
+                vo.setStableFlag(stableSensitivity(baseSpread, effectiveSpread, item.getObservationCount()));
+                vo.setConclusion(sensitivityConclusion(baseSpread, effectiveSpread,
+                        item.getObservationCount(), vo.getDeltaFromBasePct()));
             }
             result.add(vo);
         }
@@ -762,31 +910,53 @@ public class QuantFactorLayerValidationService {
     }
 
     private FactorLayerValidationResultVO.FactorLayerItemVO buildSensitivityTotalItem(FactorLayerValidationForm base,
-                                                                                      SensitivityScenario scenario,
-                                                                                      Map<Long, List<QuantDailyQuoteEntity>> quoteMap,
-                                                                                      Map<Long, String> typeMap,
-                                                                                      QuantFactorConfigEntity config) {
-        List<Observation> observations = new ArrayList<>();
-        int usedSecurityCount = 0;
-        for (Map.Entry<Long, List<QuantDailyQuoteEntity>> entry : quoteMap.entrySet()) {
-            if (usedSecurityCount >= scenario.sampleLimit) break;
-            usedSecurityCount++;
-            List<QuantDailyQuoteEntity> securityQuotes = entry.getValue();
-            if (securityQuotes == null || securityQuotes.isEmpty()) continue;
-            securityQuotes.sort(Comparator.comparing(QuantDailyQuoteEntity::getTradeDate));
-            for (int i = 59; i + scenario.holdingDays < securityQuotes.size(); i++) {
-                QuantDailyQuoteEntity quote = securityQuotes.get(i);
-                if (quote.getTradeDate() == null || quote.getTradeDate().isBefore(base.getStartDate()) || quote.getTradeDate().isAfter(base.getEndDate())) continue;
-                QuantDailyQuoteEntity future = securityQuotes.get(i + scenario.holdingDays);
-                BigDecimal forwardReturn = forwardReturn(quote.getClosePrice(), future.getClosePrice());
-                if (forwardReturn == null) continue;
-                QuantDecisionEngine.Metrics metrics = decisionEngine.evaluate(securityQuotes, i, config, typeMap.get(entry.getKey()));
-                if (metrics == null || !metrics.isSufficient()) continue;
-                observations.add(new Observation("TOTAL", "综合评分", metrics.getScore(), forwardReturn,
-                        quote.getTradeDate(), entry.getKey()));
-            }
+                                                                                       SensitivityScenario scenario,
+                                                                                       List<ScoreSnapshot> snapshots,
+                                                                                       Map<LocalDate, BigDecimal> benchmarkCloses) {
+        FactorLayerValidationForm scenarioForm = new FactorLayerValidationForm();
+        scenarioForm.setSecurityType(base.getSecurityType());
+        scenarioForm.setBenchmarkCode(base.getBenchmarkCode());
+        scenarioForm.setLayerCount(scenario.layerCount);
+        scenarioForm.setRoundTripCostRate(base.getRoundTripCostRate());
+        HorizonContext context = buildHorizonContext(sensitivitySnapshots(snapshots, scenario.sampleLimit),
+                scenario.holdingDays, scenarioForm, benchmarkCloses, Collections.emptyMap());
+        FactorLayerValidationResultVO.FactorLayerItemVO total = findFactor(context.factorItems, "TOTAL");
+        if (total != null) return total;
+        return crossSectionEngine.evaluate("TOTAL", factorName("TOTAL"), Collections.emptyList(),
+                scenario.layerCount, MIN_DAILY_CROSS_SECTION, base.getRoundTripCostRate());
+    }
+
+    private List<ScoreSnapshot> sensitivitySnapshots(List<ScoreSnapshot> snapshots, int sampleLimit) {
+        if (snapshots == null || snapshots.isEmpty()) return Collections.emptyList();
+        List<Long> securityIds = snapshots.stream().map(item -> item.securityId).filter(item -> item != null)
+                .distinct().collect(Collectors.toList());
+        int safeLimit = Math.max(1, Math.min(sampleLimit, securityIds.size()));
+        if (securityIds.size() <= safeLimit) return snapshots;
+        Set<Long> selected = new LinkedHashSet<>();
+        double step = (double) securityIds.size() / safeLimit;
+        for (int index = 0; index < safeLimit; index++) {
+            selected.add(securityIds.get(Math.min(securityIds.size() - 1,
+                    (int) Math.floor(index * step))));
         }
-        return buildFactorItem("TOTAL", observations, scenario.layerCount);
+        return snapshots.stream().filter(item -> selected.contains(item.securityId)).collect(Collectors.toList());
+    }
+
+    List<Integer> scoreHorizonDays(FactorLayerValidationForm form) {
+        Set<Integer> result = new LinkedHashSet<>();
+        if (form.getHorizons() != null) result.addAll(form.getHorizons());
+        result.add(form.getHoldingDays());
+        if (Boolean.TRUE.equals(form.getSensitivityEnabled())) {
+            int step = Math.max(1, Math.min(10,
+                    form.getSensitivityStep() == null ? 2 : form.getSensitivityStep()));
+            result.add(Math.max(1, form.getHoldingDays() - step));
+            result.add(Math.min(60, form.getHoldingDays() + step));
+        }
+        return result.stream().sorted().collect(Collectors.toList());
+    }
+
+    BigDecimal sensitivitySpread(FactorLayerValidationResultVO.FactorLayerItemVO item) {
+        if (item == null) return null;
+        return item.getNetSpreadPct() == null ? item.getSpreadPct() : item.getNetSpreadPct();
     }
 
     private BigDecimal delta(BigDecimal value, BigDecimal base) {
@@ -809,26 +979,39 @@ public class QuantFactorLayerValidationService {
         if (delta != null && delta.abs().compareTo(new BigDecimal("2.00")) > 0) return "扰动后收益差变化较大，建议继续验证";
         return "方向一致，局部参数较稳定";
     }
-    private List<FactorLayerValidationResultVO.FactorCorrelationVO> buildCorrelations(List<Map<String, Integer>> rows) {
+    List<FactorLayerValidationResultVO.FactorCorrelationVO> buildCorrelationsByDate(
+            Map<LocalDate, List<Map<String, Integer>>> rowsByDate) {
         List<FactorLayerValidationResultVO.FactorCorrelationVO> result = new ArrayList<>();
+        if (rowsByDate == null || rowsByDate.isEmpty()) return result;
         List<String> codes = Arrays.asList("TREND", "MOMENTUM", "VOLUME", "RISK", "STABILITY", "FUNDAMENTAL");
         for (int i = 0; i < codes.size(); i++) {
             for (int j = i + 1; j < codes.size(); j++) {
                 String left = codes.get(i);
                 String right = codes.get(j);
-                CorrelationValue value = pearson(rows, left, right);
-                CorrelationValue spearman = spearman(rows, left, right);
-                if (value.count <= 0 && spearman.count <= 0) continue;
+                List<CorrelationValue> dailyPearson = new ArrayList<>();
+                List<CorrelationValue> dailySpearman = new ArrayList<>();
+                for (List<Map<String, Integer>> rows : rowsByDate.values()) {
+                    CorrelationValue value = pearson(rows, left, right, 3);
+                    CorrelationValue spearman = spearman(rows, left, right, 3);
+                    if (value.count >= 3) dailyPearson.add(value);
+                    if (spearman.count >= 3) dailySpearman.add(spearman);
+                }
+                if (dailyPearson.isEmpty() && dailySpearman.isEmpty()) continue;
+                int observationCount = dailyPearson.stream().mapToInt(item -> item.count).sum();
+                double pearsonAverage = dailyPearson.stream().mapToDouble(item -> item.coefficient)
+                        .average().orElse(0D);
+                double spearmanAverage = dailySpearman.stream().mapToDouble(item -> item.coefficient)
+                        .average().orElse(0D);
                 FactorLayerValidationResultVO.FactorCorrelationVO vo = new FactorLayerValidationResultVO.FactorCorrelationVO();
                 vo.setFactorA(left);
                 vo.setFactorAName(factorName(left));
                 vo.setFactorB(right);
                 vo.setFactorBName(factorName(right));
-                vo.setObservationCount(Math.max(value.count, spearman.count));
-                vo.setCoefficient(BigDecimal.valueOf(value.coefficient).setScale(3, RoundingMode.HALF_UP));
-                vo.setSpearmanCoefficient(BigDecimal.valueOf(spearman.coefficient).setScale(3, RoundingMode.HALF_UP));
-                vo.setConclusion(correlationConclusion(value.coefficient));
-                vo.setSpearmanConclusion(correlationConclusion(spearman.coefficient));
+                vo.setObservationCount(observationCount);
+                vo.setCoefficient(BigDecimal.valueOf(pearsonAverage).setScale(3, RoundingMode.HALF_UP));
+                vo.setSpearmanCoefficient(BigDecimal.valueOf(spearmanAverage).setScale(3, RoundingMode.HALF_UP));
+                vo.setConclusion(correlationConclusion(pearsonAverage));
+                vo.setSpearmanConclusion(correlationConclusion(spearmanAverage));
                 result.add(vo);
             }
         }
@@ -836,7 +1019,7 @@ public class QuantFactorLayerValidationService {
         return result;
     }
 
-    private CorrelationValue pearson(List<Map<String, Integer>> rows, String left, String right) {
+    private CorrelationValue pearson(List<Map<String, Integer>> rows, String left, String right, int minimumSample) {
         int count = 0;
         double sumX = 0;
         double sumY = 0;
@@ -856,14 +1039,14 @@ public class QuantFactorLayerValidationService {
             sumY2 += y * y;
             sumXY += x * y;
         }
-        if (count < MIN_OBSERVATIONS) return new CorrelationValue(count, 0);
+        if (count < minimumSample) return new CorrelationValue(count, 0);
         double numerator = count * sumXY - sumX * sumY;
         double denominator = Math.sqrt((count * sumX2 - sumX * sumX) * (count * sumY2 - sumY * sumY));
         if (denominator == 0) return new CorrelationValue(count, 0);
         return new CorrelationValue(count, numerator / denominator);
     }
 
-    private CorrelationValue spearman(List<Map<String, Integer>> rows, String left, String right) {
+    private CorrelationValue spearman(List<Map<String, Integer>> rows, String left, String right, int minimumSample) {
         List<ScorePair> pairs = new ArrayList<>();
         for (Map<String, Integer> row : rows) {
             Integer xValue = row.get(left);
@@ -871,7 +1054,7 @@ public class QuantFactorLayerValidationService {
             if (xValue == null || yValue == null) continue;
             pairs.add(new ScorePair(xValue, yValue));
         }
-        if (pairs.size() < MIN_OBSERVATIONS) return new CorrelationValue(pairs.size(), 0);
+        if (pairs.size() < minimumSample) return new CorrelationValue(pairs.size(), 0);
         double[] xRanks = rank(pairs, true);
         double[] yRanks = rank(pairs, false);
         return pearsonRanks(xRanks, yRanks, pairs.size());
@@ -1025,17 +1208,20 @@ public class QuantFactorLayerValidationService {
     private static class ScoreSnapshot {
         private final Long securityId;
         private final QuantSecurityEntity security;
+        private final String industryName;
         private final QuantDailyQuoteEntity quote;
         private final Map<String, Integer> factorScores;
         private final Map<String, Integer> factorMaxScores;
         private final String fundamentalModelCode;
         private final Map<Integer, HorizonReturn> horizonReturns;
 
-        private ScoreSnapshot(Long securityId, QuantSecurityEntity security, QuantDailyQuoteEntity quote,
+        private ScoreSnapshot(Long securityId, QuantSecurityEntity security, String industryName,
+                              QuantDailyQuoteEntity quote,
                               Map<String, Integer> factorScores, Map<String, Integer> factorMaxScores,
                               String fundamentalModelCode, Map<Integer, HorizonReturn> horizonReturns) {
             this.securityId = securityId;
             this.security = security;
+            this.industryName = industryName;
             this.quote = quote;
             this.factorScores = factorScores;
             this.factorMaxScores = factorMaxScores;
@@ -1089,6 +1275,70 @@ public class QuantFactorLayerValidationService {
                 return "历史状态仅覆盖" + coveragePct() + "%观察值，其余按上市日期和日K存在性推断，仍有幸存者偏差风险";
             }
             return "尚无覆盖验证区间的可靠历史状态，当前按上市日期和日K存在性推断；不使用今天的listed_flag反推过去，但历史ST/退市状态仍可能遗漏";
+        }
+    }
+
+    private static class ForwardLabelAudit {
+        private int labelCount;
+        private int carriedForwardCount;
+        private int writtenOffCount;
+
+        private void record(QuantSecurityStatusHistoryService.ForwardPriceEvaluation evaluation) {
+            if (evaluation == null || !evaluation.isAvailable()) return;
+            labelCount++;
+            if (evaluation.isCarriedForward()) carriedForwardCount++;
+            if (evaluation.isWrittenOff()) writtenOffCount++;
+        }
+
+        private String note() {
+            return "共生成" + labelCount + "个未来收益标签（含参数敏感性扰动周期），其中"
+                    + carriedForwardCount + "个因目标日缺行情沿用最近收盘价，"
+                    + writtenOffCount + "个因可靠历史状态明确退市且无行情按零值核销";
+        }
+    }
+
+    private static class TradingCalendarContext {
+        private final List<LocalDate> dates;
+        private final String status;
+        private final String note;
+
+        private TradingCalendarContext(List<LocalDate> dates, String status, String note) {
+            this.dates = dates;
+            this.status = status;
+            this.note = note;
+        }
+    }
+
+    private static class IndustryHistoryAudit {
+        private int coveredCount;
+        private int unknownCount;
+
+        private static IndustryHistoryAudit from(List<ScoreSnapshot> snapshots) {
+            IndustryHistoryAudit result = new IndustryHistoryAudit();
+            for (ScoreSnapshot snapshot : snapshots) {
+                if (snapshot.security != null
+                        && !"STOCK".equalsIgnoreCase(snapshot.security.getSecurityType())) continue;
+                if ("行业待补齐".equals(snapshot.industryName)) result.unknownCount++;
+                else result.coveredCount++;
+            }
+            return result;
+        }
+
+        private BigDecimal coveragePct() {
+            int total = coveredCount + unknownCount;
+            return total == 0 ? BigDecimal.ZERO.setScale(2) : BigDecimal.valueOf(coveredCount * 100D / total)
+                    .setScale(2, RoundingMode.HALF_UP);
+        }
+
+        private String status() {
+            if (coveredCount == 0) return "MISSING";
+            return coveragePct().compareTo(new BigDecimal("80")) >= 0 ? "AVAILABLE" : "PARTIAL";
+        }
+
+        private String note() {
+            if (coveredCount + unknownCount == 0) return "当前验证范围不包含股票行业历史观察";
+            if ("AVAILABLE".equals(status())) return "评分日可靠行业历史覆盖充足，行业中性与分散使用历史快照";
+            return "评分日可靠行业历史覆盖不足；缺失观察标记为行业待补齐并回退宽基，不使用当前行业倒灌";
         }
     }
 
@@ -1178,24 +1428,6 @@ public class QuantFactorLayerValidationService {
         private CorrelationValue(int count, double coefficient) {
             this.count = count;
             this.coefficient = coefficient;
-        }
-    }
-    private static class Observation {
-        private final String factorCode;
-        private final String factorName;
-        private final int score;
-        private final BigDecimal forwardReturn;
-        private final LocalDate scoreDate;
-        private final Long securityId;
-
-        private Observation(String factorCode, String factorName, int score, BigDecimal forwardReturn,
-                            LocalDate scoreDate, Long securityId) {
-            this.factorCode = factorCode;
-            this.factorName = factorName;
-            this.score = score;
-            this.forwardReturn = forwardReturn;
-            this.scoreDate = scoreDate;
-            this.securityId = securityId;
         }
     }
 }

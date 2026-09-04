@@ -21,6 +21,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecu
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeQuoteVO;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityStatusHistoryService;
 import net.lab1024.sa.admin.module.business.quant.monitor.domain.vo.QuantRiskGateResult;
 import net.lab1024.sa.admin.module.business.quant.monitor.service.QuantRiskGateService;
 import net.lab1024.sa.admin.util.AdminRequestUtil;
@@ -38,6 +39,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -62,6 +64,7 @@ public class QuantCandidateService {
     private static final int HISTORY_COUNT = 80;
     private static final int DATABASE_BATCH_SIZE = 300;
     private static final int INTRADAY_PREFILTER_LIMIT = 50;
+    private static final int MIN_STOCK_LISTING_CALENDAR_DAYS = 60;
     private static final BigDecimal FULL_MARKET_COVERAGE_PCT = new BigDecimal("80");
     private static final BigDecimal ONE_HUNDRED = new BigDecimal("100");
 
@@ -91,6 +94,8 @@ public class QuantCandidateService {
     private QuantDataQualityService quantDataQualityService;
     @Resource
     private QuantMarketService quantMarketService;
+    @Resource
+    private QuantSecurityStatusHistoryService securityStatusHistoryService = new QuantSecurityStatusHistoryService();
     @Resource
     private QuantCandidateCrossSectionService candidateCrossSectionService = new QuantCandidateCrossSectionService();
     @Resource
@@ -134,6 +139,7 @@ public class QuantCandidateService {
         int insufficientHistoryCount = 0;
         int staleQuoteCount = 0;
         int excludedNameCount = 0;
+        int newStockExcludedCount = 0;
         int lowLiquidityCount = 0;
         int insufficientMetricCount = 0;
         int closeBelowScoreCount = 0;
@@ -154,8 +160,12 @@ public class QuantCandidateService {
                 staleQuoteCount++;
                 continue;
             }
-            if (excludedName(info.getSecurityName()) && !currentHolding) {
+            if (securityStatusHistoryService.isStOrDelistingName(info.getSecurityType(), info.getSecurityName()) && !currentHolding) {
                 excludedNameCount++;
+                continue;
+            }
+            if (isNewStock(info, completedDate) && !currentHolding) {
+                newStockExcludedCount++;
                 continue;
             }
             BigDecimal averageAmount20 = averageAmount(securityRows, 20);
@@ -271,6 +281,7 @@ public class QuantCandidateService {
         result.setInsufficientHistoryCount(insufficientHistoryCount);
         result.setStaleQuoteCount(staleQuoteCount);
         result.setExcludedNameCount(excludedNameCount);
+        result.setNewStockExcludedCount(newStockExcludedCount);
         result.setLowLiquidityCount(lowLiquidityCount);
         result.setInsufficientMetricCount(insufficientMetricCount);
         result.setBelowScoreCount(belowScoreCount);
@@ -301,7 +312,7 @@ public class QuantCandidateService {
         result.setChallengerPredictedCount(mlResult.getPredictedCount());
         result.setChallengerModelNote(mlResult.getNote());
         result.setDiagnostics(buildDiagnostics(grouped.size(), scannedCount, qualifiedCount, insufficientHistoryCount,
-                staleQuoteCount, excludedNameCount, lowLiquidityCount, insufficientMetricCount, belowScoreCount,
+                staleQuoteCount, excludedNameCount, newStockExcludedCount, lowLiquidityCount, insufficientMetricCount, belowScoreCount,
                 highestScore, completedDate, minScore, minAverageAmount));
         if (!fullMarketComparable) {
             result.getDiagnostics().add(0, "本地数据覆盖率仅" + coveragePct + "%，当前最高分和排名不代表全市场");
@@ -710,6 +721,7 @@ public class QuantCandidateService {
 
     private List<String> buildDiagnostics(int localDataSecurityCount, int scannedCount, int qualifiedCount,
                                           int insufficientHistoryCount, int staleQuoteCount, int excludedNameCount,
+                                          int newStockExcludedCount,
                                           int lowLiquidityCount, int insufficientMetricCount, int belowScoreCount,
                                           Integer highestScore, LocalDate latestDate, int minScore,
                                           BigDecimal minAverageAmount) {
@@ -726,6 +738,7 @@ public class QuantCandidateService {
         addDiagnostic(result, insufficientHistoryCount, "只标的日K不足60根");
         addDiagnostic(result, staleQuoteCount, "只标的不是最新共同交易日行情");
         addDiagnostic(result, excludedNameCount, "只标的因ST或退市名称被排除");
+        addDiagnostic(result, newStockExcludedCount, "只股票因上市不足60个自然日被排除");
         addDiagnostic(result, lowLiquidityCount, "只标的低于20日日均成交额" + formatAmountForDiagnostic(minAverageAmount));
         addDiagnostic(result, insufficientMetricCount, "只标的关键技术指标不足，无法计算综合因子");
         if (belowScoreCount > 0) {
@@ -779,11 +792,17 @@ public class QuantCandidateService {
         result.setDelayedFlag(false);
         result.setFundamentalAvailable(metrics.isFundamentalAvailable());
         result.setTrendScore(factorScore(metrics, "TREND"));
+        result.setTrendMaxScore(factorMaxScore(metrics, "TREND"));
         result.setMomentumScore(factorScore(metrics, "MOMENTUM"));
+        result.setMomentumMaxScore(factorMaxScore(metrics, "MOMENTUM"));
         result.setVolumeScore(factorScore(metrics, "VOLUME"));
+        result.setVolumeMaxScore(factorMaxScore(metrics, "VOLUME"));
         result.setRiskScore(factorScore(metrics, "RISK"));
+        result.setRiskMaxScore(factorMaxScore(metrics, "RISK"));
         result.setStabilityScore(factorScore(metrics, "STABILITY"));
+        result.setStabilityMaxScore(factorMaxScore(metrics, "STABILITY"));
         result.setFundamentalScore(factorScore(metrics, "FUNDAMENTAL"));
+        result.setFundamentalMaxScore(factorMaxScore(metrics, "FUNDAMENTAL"));
         result.setCandidateLevel(metrics.getScore() >= 80 ? "重点关注" : metrics.getScore() >= 75 ? "参考买入" : "等待确认");
         int riskMaxScore = factorMaxScore(metrics, "RISK");
         double riskRatio = riskMaxScore == 0 ? 0 : (double) result.getRiskScore() / riskMaxScore;
@@ -899,9 +918,10 @@ public class QuantCandidateService {
         return "ALL".equals(expected) || StringUtils.equalsIgnoreCase(actual, expected);
     }
 
-    private boolean excludedName(String name) {
-        String value = StringUtils.defaultString(name).toUpperCase();
-        return value.contains("ST") || value.contains("退");
+    private boolean isNewStock(CandidateQuoteRowDTO info, LocalDate cutoffDate) {
+        return info != null && "STOCK".equalsIgnoreCase(info.getSecurityType())
+                && info.getListingDate() != null && cutoffDate != null
+                && ChronoUnit.DAYS.between(info.getListingDate(), cutoffDate) < MIN_STOCK_LISTING_CALENDAR_DAYS;
     }
 
     private String typeLabel(String type) {

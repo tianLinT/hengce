@@ -38,7 +38,7 @@ public interface QuantCandidateRankSnapshotDao extends BaseMapper<QuantCandidate
             "(owner_id, strategy_key, strategy_version_id, security_type, quote_date, security_id,",
             " industry_name, quote_close,",
             " raw_recommendation_score, multi_horizon_score, stable_recommendation_score, rank_no,",
-            " selected_flag, confidence_score, observation_days, stability_status, invalidation_note,",
+            " selected_flag, confidence_score, factor_score_json, observation_days, stability_status, invalidation_note,",
             " challenger_model_version, challenger_prediction_pct, challenger_confidence,",
             " outcome_status, create_time, update_time)",
             "VALUES",
@@ -47,6 +47,7 @@ public interface QuantCandidateRankSnapshotDao extends BaseMapper<QuantCandidate
             " #{item.quoteDate}, #{item.securityId}, #{item.industryName}, #{item.quoteClose},",
             " #{item.rawRecommendationScore}, #{item.multiHorizonScore},",
             " #{item.stableRecommendationScore}, #{item.rankNo}, #{item.selectedFlag}, #{item.confidenceScore},",
+            " #{item.factorScoreJson},",
             " #{item.observationDays}, #{item.stabilityStatus}, #{item.invalidationNote},",
             " #{item.challengerModelVersion}, #{item.challengerPredictionPct}, #{item.challengerConfidence},",
             " #{item.outcomeStatus}, #{item.createTime}, #{item.updateTime})",
@@ -58,7 +59,8 @@ public interface QuantCandidateRankSnapshotDao extends BaseMapper<QuantCandidate
             "stable_recommendation_score = VALUES(stable_recommendation_score),",
             "industry_name = VALUES(industry_name), quote_close = VALUES(quote_close),",
             "rank_no = VALUES(rank_no), selected_flag = VALUES(selected_flag),",
-            "confidence_score = VALUES(confidence_score), observation_days = VALUES(observation_days),",
+            "confidence_score = VALUES(confidence_score), factor_score_json = VALUES(factor_score_json),",
+            "observation_days = VALUES(observation_days),",
             "stability_status = VALUES(stability_status), invalidation_note = VALUES(invalidation_note),",
             "challenger_model_version = VALUES(challenger_model_version),",
             "challenger_prediction_pct = VALUES(challenger_prediction_pct),",
@@ -88,4 +90,18 @@ public interface QuantCandidateRankSnapshotDao extends BaseMapper<QuantCandidate
     })
     List<QuantCandidateRankSnapshotEntity> selectForwardValidationRows(
             @Param("securityType") String securityType,
-            @Param("startDate") LocalDate startDate);}
+            @Param("startDate") LocalDate startDate);
+
+    @Select({
+            "SELECT snapshot.* FROM t_quant_candidate_rank_snapshot snapshot",
+            "INNER JOIN (",
+            "  SELECT security_type, MAX(quote_date) AS quote_date",
+            "  FROM t_quant_candidate_rank_snapshot",
+            "  WHERE owner_id = 0 AND selected_flag = 1",
+            "  GROUP BY security_type",
+            ") latest ON latest.security_type = snapshot.security_type AND latest.quote_date = snapshot.quote_date",
+            "WHERE snapshot.owner_id = 0 AND snapshot.selected_flag = 1",
+            "ORDER BY snapshot.rank_no, snapshot.security_type, snapshot.snapshot_id"
+    })
+    List<QuantCandidateRankSnapshotEntity> selectLatestSystemSelected();
+}

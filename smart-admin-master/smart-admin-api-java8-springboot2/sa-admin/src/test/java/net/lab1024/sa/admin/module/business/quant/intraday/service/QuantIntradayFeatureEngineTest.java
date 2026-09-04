@@ -41,7 +41,7 @@ class QuantIntradayFeatureEngineTest {
         List<MinuteKlineVO> bars = Arrays.asList(
                 bar(LocalTime.of(11, 15), "10.00"), bar(LocalTime.of(11, 20), "10.02"),
                 bar(LocalTime.of(11, 25), "10.04"), bar(LocalTime.of(11, 30), "10.06"),
-                bar(LocalTime.of(13, 0), "10.08"), bar(LocalTime.of(13, 5), "10.10"));
+                bar(LocalTime.of(13, 5), "10.08"), bar(LocalTime.of(13, 10), "10.10"));
 
         QuantIntradayFeatureVO result = engine.evaluate(bars, config());
 

@@ -199,6 +199,35 @@ class QuantWalkForwardValidationEngineTest {
                 .getSelectedWeightSignature()).get("FUNDAMENTAL"));
     }
 
+    @Test
+    void correlatedFactorPenaltyMustIncreaseWhenBothSignalsAreOverweighted() {
+        List<QuantWalkForwardValidationEngine.Observation> source = observations(
+                LocalDate.of(2025, 1, 1), 5, false);
+        Map<String, Integer> balanced = signatureWeights(
+                "TREND=10,MOMENTUM=10,VOLUME=0,RISK=0,STABILITY=0,FUNDAMENTAL=0");
+        Map<String, Integer> correlatedHeavy = signatureWeights(
+                "TREND=25,MOMENTUM=25,VOLUME=0,RISK=0,STABILITY=0,FUNDAMENTAL=0");
+
+        BigDecimal balancedPenalty = engine.correlationPenalty(source, balanced);
+        BigDecimal heavyPenalty = engine.correlationPenalty(source, correlatedHeavy);
+
+        assertTrue(balancedPenalty.compareTo(BigDecimal.ZERO) > 0);
+        assertTrue(heavyPenalty.compareTo(balancedPenalty) > 0);
+    }
+
+    @Test
+    void drawdownMustUseNonOverlappingHoldingPeriodPaths() {
+        List<BigDecimal> overlappingFiveDayReturns = new ArrayList<>();
+        for (int index = 0; index < 10; index++) {
+            overlappingFiveDayReturns.add(new BigDecimal("-0.10"));
+        }
+
+        BigDecimal drawdown = engine.nonOverlappingMaxDrawdown(
+                overlappingFiveDayReturns, 5, new BigDecimal("0.003"));
+
+        assertEquals(0, new BigDecimal("-19.54").compareTo(drawdown));
+    }
+
     private Map<String, Integer> signatureWeights(String signature) {
         Map<String, Integer> result = new LinkedHashMap<>();
         for (String item : signature.split(",")) {

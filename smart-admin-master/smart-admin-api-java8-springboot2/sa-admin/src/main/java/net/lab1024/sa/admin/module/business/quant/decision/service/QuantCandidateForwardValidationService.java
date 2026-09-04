@@ -1,5 +1,7 @@
 package net.lab1024.sa.admin.module.business.quant.decision.service;
 
+import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONObject;
 import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantCandidateRankSnapshotDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantCandidateRankSnapshotEntity;
@@ -16,6 +18,13 @@ import java.util.*;
 @Slf4j
 @Service
 public class QuantCandidateForwardValidationService {
+
+    private static final int RECENT_DRIFT_DAYS = 20;
+    private static final int BASELINE_DRIFT_DAYS = 60;
+    private static final int MIN_DRIFT_WINDOW_DAYS = 10;
+    private static final int MIN_FACTOR_OUTCOME_SAMPLES = 10;
+    private static final List<String> FACTOR_CODES = Arrays.asList(
+            "TREND", "MOMENTUM", "VOLUME", "RISK", "STABILITY", "FUNDAMENTAL");
 
     @Resource
     private QuantCandidateRankSnapshotDao snapshotDao;
@@ -40,14 +49,26 @@ public class QuantCandidateForwardValidationService {
             return result;
         }
         if (rows == null) rows = Collections.emptyList();
-        result.setSelectedCount(rows.size());
         if (rows.isEmpty()) {
             result.setConclusion("等待正式样本");
             result.setNote("当前区间没有系统正式候选快照。请确认18:00快照任务已启用，且收盘日K覆盖率不低于90%。");
             return result;
         }
 
-        Map<LocalDate, List<QuantCandidateRankSnapshotEntity>> byDate = new LinkedHashMap<>();
+        int queriedCount = rows.size();
+        Long latestStrategyVersionId = latestStrategyVersionId(rows);
+        rows = rows.stream().filter(row -> Objects.equals(latestStrategyVersionId, row.getStrategyVersionId()))
+                .collect(java.util.stream.Collectors.toList());
+        if (rows.isEmpty()) {
+            result.setConclusion("等待正式样本");
+            result.setNote("最新策略版本尚无可用正式候选快照。");
+            return result;
+        }
+        result.setStrategyVersionId(latestStrategyVersionId);
+        result.setSelectedCount(rows.size());
+        result.setExcludedOtherVersionCount(queriedCount - rows.size());
+
+        Map<LocalDate, List<QuantCandidateRankSnapshotEntity>> byDate = new TreeMap<>();
         for (QuantCandidateRankSnapshotEntity row : rows) {
             if (row.getQuoteDate() != null) byDate.computeIfAbsent(row.getQuoteDate(), key -> new ArrayList<>()).add(row);
         }
@@ -59,13 +80,341 @@ public class QuantCandidateForwardValidationService {
         result.setInvalidationReasons(namedCounts(reasonCounts(rows), rows.size(), 8));
         result.setTopIndustries(namedCounts(industryCounts(rows), rows.size(), 8));
         fillChallenger(result, rows);
+        result.setDrift(buildDrift(rows, byDate));
         fillConclusion(result);
+        applyDriftConclusion(result);
         return result;
     }
 
     private String normalizeType(String value) {
         String type = value == null ? "STOCK" : value.trim().toUpperCase(Locale.ROOT);
         return Arrays.asList("STOCK", "ETF", "ALL").contains(type) ? type : "STOCK";
+    }
+
+    private Long latestStrategyVersionId(List<QuantCandidateRankSnapshotEntity> rows) {
+        LocalDate latestDate = rows.stream().map(QuantCandidateRankSnapshotEntity::getQuoteDate)
+                .filter(Objects::nonNull).max(LocalDate::compareTo).orElse(null);
+        if (latestDate == null) return null;
+        Map<Long, Integer> counts = new LinkedHashMap<>();
+        for (QuantCandidateRankSnapshotEntity row : rows) {
+            if (!latestDate.equals(row.getQuoteDate())) continue;
+            if (row.getStrategyVersionId() != null) {
+                counts.put(row.getStrategyVersionId(), counts.getOrDefault(row.getStrategyVersionId(), 0) + 1);
+            }
+        }
+        if (counts.isEmpty()) return null;
+        return counts.entrySet().stream().max(Comparator
+                .comparingInt((Map.Entry<Long, Integer> entry) -> entry.getValue())
+                .thenComparingLong(Map.Entry::getKey)).map(Map.Entry::getKey).orElse(null);
+    }
+
+    CandidateForwardValidationVO.DriftSummaryVO buildDrift(
+            List<QuantCandidateRankSnapshotEntity> rows,
+            Map<LocalDate, List<QuantCandidateRankSnapshotEntity>> byDate) {
+        CandidateForwardValidationVO.DriftSummaryVO result = new CandidateForwardValidationVO.DriftSummaryVO();
+        List<LocalDate> dates = new ArrayList<>(byDate.keySet());
+        Collections.sort(dates);
+        int recentFrom = Math.max(0, dates.size() - RECENT_DRIFT_DAYS);
+        int baselineFrom = Math.max(0, recentFrom - BASELINE_DRIFT_DAYS);
+        List<LocalDate> baselineDates = dates.subList(baselineFrom, recentFrom);
+        List<LocalDate> recentDates = dates.subList(recentFrom, dates.size());
+        result.setBaselineWindowDays(baselineDates.size());
+        result.setRecentWindowDays(recentDates.size());
+        if (!baselineDates.isEmpty()) {
+            result.setBaselineStartDate(baselineDates.get(0));
+            result.setBaselineEndDate(baselineDates.get(baselineDates.size() - 1));
+        }
+        if (!recentDates.isEmpty()) {
+            result.setRecentStartDate(recentDates.get(0));
+            result.setRecentEndDate(recentDates.get(recentDates.size() - 1));
+        }
+        if (baselineDates.size() < MIN_DRIFT_WINDOW_DAYS || recentDates.size() < MIN_DRIFT_WINDOW_DAYS) {
+            result.setStatus("INSUFFICIENT");
+            result.setStatusLabel("样本不足");
+            result.setNote("至少需要此前10个和近期10个正式快照日才能判断分布漂移；当前只展示前向表现。");
+            return result;
+        }
+
+        Set<LocalDate> baselineSet = new HashSet<>(baselineDates);
+        Set<LocalDate> recentSet = new HashSet<>(recentDates);
+        List<QuantCandidateRankSnapshotEntity> baseline = filterDates(rows, baselineSet);
+        List<QuantCandidateRankSnapshotEntity> recent = filterDates(rows, recentSet);
+        List<BigDecimal> baselineScores = recommendationScores(baseline);
+        List<BigDecimal> recentScores = recommendationScores(recent);
+        BigDecimal baselineAverage = average(baselineScores);
+        BigDecimal recentAverage = average(recentScores);
+        BigDecimal scoreShift = subtract(recentAverage, baselineAverage);
+        BigDecimal baselineStd = standardDeviation(baselineScores, baselineAverage);
+        BigDecimal standardizedShift = standardizedShift(scoreShift, baselineStd);
+        BigDecimal industryShift = distributionShift(industryCounts(baseline), baseline.size(),
+                industryCounts(recent), recent.size());
+        result.setBaselineAverageScore(baselineAverage);
+        result.setRecentAverageScore(recentAverage);
+        result.setRecommendationScoreShift(scoreShift);
+        result.setScoreStandardizedShift(standardizedShift);
+        result.setIndustryDistributionShiftPct(industryShift);
+
+        int risk = scoreDriftRisk(scoreShift, standardizedShift);
+        risk = Math.max(risk, industryShift == null ? 0
+                : industryShift.compareTo(new BigDecimal("25")) >= 0 ? 2
+                : industryShift.compareTo(new BigDecimal("15")) >= 0 ? 1 : 0);
+        int factorCovered = 0;
+        int factorMissing = 0;
+        List<QuantCandidateRankSnapshotEntity> driftWindowRows = new ArrayList<>(baseline);
+        driftWindowRows.addAll(recent);
+        for (QuantCandidateRankSnapshotEntity row : driftWindowRows) {
+            if (factorScores(row).isEmpty()) factorMissing++; else factorCovered++;
+        }
+        result.setFactorCoveredCount(factorCovered);
+        result.setFactorMissingCount(factorMissing);
+        for (String code : FACTOR_CODES) {
+            CandidateForwardValidationVO.FactorDriftVO factor = factorDrift(code, baseline, recent);
+            result.getFactors().add(factor);
+            risk = Math.max(risk, driftRisk(factor.getStatus()));
+        }
+        result.setStatus(risk >= 2 ? "ALERT" : risk == 1 ? "WATCH" : "STABLE");
+        result.setStatusLabel(risk >= 2 ? "漂移预警" : risk == 1 ? "继续观察" : "分布稳定");
+        result.setNote(driftNote(result));
+        return result;
+    }
+
+    private List<QuantCandidateRankSnapshotEntity> filterDates(
+            List<QuantCandidateRankSnapshotEntity> rows, Set<LocalDate> dates) {
+        List<QuantCandidateRankSnapshotEntity> result = new ArrayList<>();
+        for (QuantCandidateRankSnapshotEntity row : rows) {
+            if (dates.contains(row.getQuoteDate())) result.add(row);
+        }
+        return result;
+    }
+
+    private List<BigDecimal> recommendationScores(List<QuantCandidateRankSnapshotEntity> rows) {
+        List<BigDecimal> result = new ArrayList<>();
+        for (QuantCandidateRankSnapshotEntity row : rows) {
+            BigDecimal value = row.getStableRecommendationScore() == null
+                    ? row.getRawRecommendationScore() : row.getStableRecommendationScore();
+            if (value != null) result.add(value);
+        }
+        return result;
+    }
+
+    private CandidateForwardValidationVO.FactorDriftVO factorDrift(
+            String code, List<QuantCandidateRankSnapshotEntity> baseline,
+            List<QuantCandidateRankSnapshotEntity> recent) {
+        CandidateForwardValidationVO.FactorDriftVO result = new CandidateForwardValidationVO.FactorDriftVO();
+        result.setFactorCode(code);
+        result.setFactorName(factorName(code));
+        List<FactorOutcome> baselineValues = factorOutcomes(baseline, code);
+        List<FactorOutcome> recentValues = factorOutcomes(recent, code);
+        result.setBaselineSampleCount(baselineValues.size());
+        result.setRecentSampleCount(recentValues.size());
+        result.setBaselineOutcomeSampleCount(outcomeSampleCount(baselineValues));
+        result.setRecentOutcomeSampleCount(outcomeSampleCount(recentValues));
+        result.setBaselineAverageScorePct(averageFactorScore(baselineValues));
+        result.setRecentAverageScorePct(averageFactorScore(recentValues));
+        result.setAverageScoreShiftPct(subtract(
+                result.getRecentAverageScorePct(), result.getBaselineAverageScorePct()));
+        result.setBaselineOutcomeRankIc(spearman(baselineValues));
+        result.setRecentOutcomeRankIc(spearman(recentValues));
+        result.setOutcomeRankIcChange(subtract(
+                result.getRecentOutcomeRankIc(), result.getBaselineOutcomeRankIc()));
+
+        if (baselineValues.isEmpty() || recentValues.isEmpty()) {
+            result.setStatus("INSUFFICIENT");
+            result.setNote(baselineValues.isEmpty() && recentValues.isEmpty()
+                    ? "基线和近期快照均缺少该因子暴露，等待升级后样本积累"
+                    : baselineValues.isEmpty() ? "基线快照缺少该因子暴露，等待形成可比窗口"
+                    : "近期快照缺少该因子暴露，请检查快照留痕是否正常");
+            return result;
+        }
+        int risk = result.getAverageScoreShiftPct() != null
+                && result.getAverageScoreShiftPct().abs().compareTo(new BigDecimal("15")) >= 0 ? 2
+                : result.getAverageScoreShiftPct() != null
+                && result.getAverageScoreShiftPct().abs().compareTo(new BigDecimal("10")) >= 0 ? 1 : 0;
+        if (result.getRecentOutcomeRankIc() != null) {
+            if (result.getRecentOutcomeRankIc().compareTo(new BigDecimal("-0.10")) <= 0
+                    || result.getOutcomeRankIcChange() != null
+                    && result.getOutcomeRankIcChange().compareTo(new BigDecimal("-0.20")) <= 0) risk = 2;
+            else if (result.getOutcomeRankIcChange() != null
+                    && result.getOutcomeRankIcChange().compareTo(new BigDecimal("-0.10")) <= 0) risk = Math.max(risk, 1);
+        }
+        result.setStatus(risk >= 2 ? "ALERT" : risk == 1 ? "WATCH" : "STABLE");
+        result.setNote(result.getRecentOutcomeRankIc() == null
+                ? "真实5日超额样本不足，当前仅判断因子暴露分布"
+                : risk >= 2 ? "近期暴露或真实收益排序关系明显恶化"
+                : risk == 1 ? "近期暴露或收益排序关系发生变化"
+                : "近期暴露及真实收益排序关系未见明显恶化");
+        return result;
+    }
+
+    private List<FactorOutcome> factorOutcomes(List<QuantCandidateRankSnapshotEntity> rows, String code) {
+        List<FactorOutcome> result = new ArrayList<>();
+        for (QuantCandidateRankSnapshotEntity row : rows) {
+            BigDecimal score = factorScores(row).get(code);
+            if (score != null) result.add(new FactorOutcome(score, row.getForward5ExcessPct()));
+        }
+        return result;
+    }
+
+    private Map<String, BigDecimal> factorScores(QuantCandidateRankSnapshotEntity row) {
+        if (row == null || row.getFactorScoreJson() == null || row.getFactorScoreJson().trim().isEmpty()) {
+            return Collections.emptyMap();
+        }
+        try {
+            JSONObject object = JSON.parseObject(row.getFactorScoreJson());
+            Map<String, BigDecimal> result = new LinkedHashMap<>();
+            for (String code : FACTOR_CODES) {
+                BigDecimal value = object.getBigDecimal(code);
+                if (value != null) result.put(code, value);
+            }
+            return result;
+        } catch (RuntimeException exception) {
+            return Collections.emptyMap();
+        }
+    }
+
+    private BigDecimal averageFactorScore(List<FactorOutcome> values) {
+        List<BigDecimal> scores = new ArrayList<>();
+        for (FactorOutcome value : values) scores.add(value.score);
+        return average(scores);
+    }
+
+    private int outcomeSampleCount(List<FactorOutcome> values) {
+        int count = 0;
+        for (FactorOutcome value : values) if (value.outcome != null) count++;
+        return count;
+    }
+
+    private BigDecimal spearman(List<FactorOutcome> values) {
+        List<FactorOutcome> complete = new ArrayList<>();
+        for (FactorOutcome value : values) if (value.outcome != null) complete.add(value);
+        if (complete.size() < MIN_FACTOR_OUTCOME_SAMPLES) return null;
+        double[] scores = new double[complete.size()];
+        double[] outcomes = new double[complete.size()];
+        for (int index = 0; index < complete.size(); index++) {
+            scores[index] = complete.get(index).score.doubleValue();
+            outcomes[index] = complete.get(index).outcome.doubleValue();
+        }
+        double[] scoreRanks = ranks(scores);
+        double[] outcomeRanks = ranks(outcomes);
+        double correlation = pearson(scoreRanks, outcomeRanks);
+        return Double.isNaN(correlation) ? null : decimal(correlation);
+    }
+
+    private double[] ranks(double[] values) {
+        Integer[] order = new Integer[values.length];
+        for (int index = 0; index < values.length; index++) order[index] = index;
+        Arrays.sort(order, Comparator.comparingDouble(index -> values[index]));
+        double[] ranks = new double[values.length];
+        int from = 0;
+        while (from < order.length) {
+            int to = from;
+            while (to + 1 < order.length && Double.compare(values[order[to + 1]], values[order[from]]) == 0) to++;
+            double rank = (from + to + 2) / 2D;
+            for (int index = from; index <= to; index++) ranks[order[index]] = rank;
+            from = to + 1;
+        }
+        return ranks;
+    }
+
+    private double pearson(double[] left, double[] right) {
+        double leftMean = Arrays.stream(left).average().orElse(0D);
+        double rightMean = Arrays.stream(right).average().orElse(0D);
+        double numerator = 0D, leftSquare = 0D, rightSquare = 0D;
+        for (int index = 0; index < left.length; index++) {
+            double x = left[index] - leftMean;
+            double y = right[index] - rightMean;
+            numerator += x * y;
+            leftSquare += x * x;
+            rightSquare += y * y;
+        }
+        double denominator = Math.sqrt(leftSquare * rightSquare);
+        return denominator == 0D ? Double.NaN : numerator / denominator;
+    }
+
+    private BigDecimal distributionShift(Map<String, Integer> baseline, int baselineTotal,
+                                         Map<String, Integer> recent, int recentTotal) {
+        if (baselineTotal == 0 || recentTotal == 0) return null;
+        Set<String> names = new HashSet<>(baseline.keySet());
+        names.addAll(recent.keySet());
+        double distance = 0D;
+        for (String name : names) {
+            double left = baseline.getOrDefault(name, 0) * 1D / baselineTotal;
+            double right = recent.getOrDefault(name, 0) * 1D / recentTotal;
+            distance += Math.abs(left - right);
+        }
+        return decimal(distance * 50D);
+    }
+
+    private BigDecimal average(List<BigDecimal> values) {
+        if (values == null || values.isEmpty()) return null;
+        BigDecimal total = BigDecimal.ZERO;
+        for (BigDecimal value : values) total = total.add(value);
+        return total.divide(BigDecimal.valueOf(values.size()), 4, RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal standardDeviation(List<BigDecimal> values, BigDecimal average) {
+        if (values == null || values.size() < 2 || average == null) return null;
+        double total = 0D;
+        for (BigDecimal value : values) {
+            double delta = value.doubleValue() - average.doubleValue();
+            total += delta * delta;
+        }
+        return decimal(Math.sqrt(total / (values.size() - 1)));
+    }
+
+    private BigDecimal standardizedShift(BigDecimal shift, BigDecimal standardDeviation) {
+        if (shift == null || standardDeviation == null || standardDeviation.signum() == 0) return null;
+        return shift.divide(standardDeviation, 4, RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal subtract(BigDecimal left, BigDecimal right) {
+        return left == null || right == null ? null : left.subtract(right).setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private int scoreDriftRisk(BigDecimal scoreShift, BigDecimal standardizedShift) {
+        if (standardizedShift != null) {
+            if (standardizedShift.abs().compareTo(BigDecimal.ONE) >= 0) return 2;
+            if (standardizedShift.abs().compareTo(new BigDecimal("0.50")) >= 0) return 1;
+        }
+        if (scoreShift != null && scoreShift.abs().compareTo(BigDecimal.TEN) >= 0) return 2;
+        if (scoreShift != null && scoreShift.abs().compareTo(new BigDecimal("5")) >= 0) return 1;
+        return 0;
+    }
+
+    private int driftRisk(String status) {
+        return "ALERT".equals(status) ? 2 : "WATCH".equals(status) ? 1 : 0;
+    }
+
+    private String driftNote(CandidateForwardValidationVO.DriftSummaryVO result) {
+        String prefix = "近期" + result.getRecentWindowDays() + "个快照日对比此前"
+                + result.getBaselineWindowDays() + "日：推荐分均值变化"
+                + signed(result.getRecommendationScoreShift()) + "分，行业分布变化"
+                + percent(result.getIndustryDistributionShiftPct()) + "。";
+        String factorCoverage = result.getFactorMissingCount() > 0
+                ? "旧快照中有" + result.getFactorMissingCount() + "条缺少因子暴露，因子漂移结论会随新样本逐步完善。"
+                : "六因子暴露快照覆盖完整。";
+        if ("ALERT".equals(result.getStatus())) return prefix + "已触发漂移预警，先复核数据、行业偏移和因子衰减。" + factorCoverage;
+        if ("WATCH".equals(result.getStatus())) return prefix + "存在中等变化，继续观察且暂不据此调参。" + factorCoverage;
+        return prefix + "未发现达到阈值的明显漂移。" + factorCoverage;
+    }
+
+    private String signed(BigDecimal value) {
+        if (value == null) return "--";
+        return (value.signum() > 0 ? "+" : "") + value.setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private String percent(BigDecimal value) {
+        return value == null ? "--" : value.setScale(2, RoundingMode.HALF_UP) + "%";
+    }
+
+    private String factorName(String code) {
+        if ("TREND".equals(code)) return "趋势";
+        if ("MOMENTUM".equals(code)) return "动量";
+        if ("VOLUME".equals(code)) return "量价";
+        if ("RISK".equals(code)) return "波动风险";
+        if ("STABILITY".equals(code)) return "走势稳定性";
+        if ("FUNDAMENTAL".equals(code)) return "基本面";
+        return code;
     }
 
     private CandidateForwardValidationVO.HorizonSummaryVO summarize(List<QuantCandidateRankSnapshotEntity> rows, int horizon) {
@@ -165,6 +514,17 @@ public class QuantCandidateForwardValidationService {
         }
     }
 
+    private void applyDriftConclusion(CandidateForwardValidationVO result) {
+        CandidateForwardValidationVO.DriftSummaryVO drift = result.getDrift();
+        if (drift == null || "INSUFFICIENT".equals(drift.getStatus())) return;
+        if ("ALERT".equals(drift.getStatus())) {
+            if (!"样本积累中".equals(result.getConclusion())) result.setConclusion("漂移预警");
+            result.setNote(result.getNote() + " " + drift.getNote());
+        } else if ("WATCH".equals(drift.getStatus())) {
+            result.setNote(result.getNote() + " " + drift.getNote());
+        }
+    }
+
     private Map<String, Integer> reasonCounts(List<QuantCandidateRankSnapshotEntity> rows) {
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (QuantCandidateRankSnapshotEntity row : rows) {
@@ -214,5 +574,15 @@ public class QuantCandidateForwardValidationService {
 
     private BigDecimal decimal(double value) {
         return BigDecimal.valueOf(value).setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private static class FactorOutcome {
+        private final BigDecimal score;
+        private final BigDecimal outcome;
+
+        private FactorOutcome(BigDecimal score, BigDecimal outcome) {
+            this.score = score;
+            this.outcome = outcome;
+        }
     }
 }

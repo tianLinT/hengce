@@ -15,6 +15,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPo
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioBacktestRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioBacktestSnapshotEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PortfolioBacktestForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.form.RollingBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.OrderReasonStatVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestHoldingVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestOrderVO;
@@ -25,8 +26,10 @@ import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantCorporateActionDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityStatusHistoryEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantCorporateActionEntity;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityStatusHistoryService;
 import net.lab1024.sa.admin.module.business.quant.watchlist.dao.QuantWatchlistGroupDao;
 import net.lab1024.sa.admin.module.business.quant.watchlist.dao.QuantWatchlistItemDao;
 import net.lab1024.sa.admin.module.business.quant.watchlist.domain.entity.QuantWatchlistGroupEntity;
@@ -45,6 +48,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 @Service
@@ -65,6 +69,7 @@ public class QuantPortfolioBacktestService {
     @Resource private QuantCorporateActionDao corporateActionDao;
     @Resource private QuantCorporateActionBacktestService corporateActionBacktestService;
     @Resource private QuantDecisionEngine decisionEngine;
+    @Resource private QuantSecurityStatusHistoryService securityStatusHistoryService;
 
     private QuantPortfolioBacktestEngine engine() { return new QuantPortfolioBacktestEngine(decisionEngine); }
 
@@ -89,16 +94,18 @@ public class QuantPortfolioBacktestService {
         QuantFactorConfigEntity config = strategyVersionService.getConfig(form.getStrategyVersionId());
         if (config == null) throw new IllegalArgumentException("所选策略版本不存在");
         Long employeeId = currentEmployeeId();
-        PoolContext pool = resolvePool(form, employeeId);
-        if (pool.securities.isEmpty()) throw new IllegalArgumentException("股票池没有质量完整且日K充足的标的");
         String adjustType = normalizeAdjustType(form.getAdjustType());
         form.setAdjustType(adjustType);
+        PoolContext pool = resolvePool(form, employeeId);
+        if (pool.securities.isEmpty()) throw new IllegalArgumentException("股票池没有质量完整且日K充足的标的");
         List<QuantPortfolioBacktestEngine.SecurityData> data = loadSecurityData(pool.securities, adjustType);
         if (data.isEmpty()) throw new IllegalArgumentException("股票池没有至少61根日K的可回测标的");
+        if (pool.historicalUniverse) attachHistoricalEligibility(data, form.getStartDate(), form.getEndDate());
         LocalDate dataCutoffDate = data.stream().flatMap(item -> item.getQuotes().stream())
                 .map(QuantDailyQuoteEntity::getTradeDate).max(LocalDate::compareTo).orElse(null);
         return new PreparedBacktest(employeeId, config, strategyVersionService.getVersionName(form.getStrategyVersionId()),
                 pool.description, pool.securities.size(), dataCutoffDate, data, loadBenchmark(form.getBenchmarkCode()),
+                pool.historicalUniverse,
                 loadCorporateActions(data, form.getStartDate(), form.getEndDate(), adjustType));
     }
 
@@ -195,7 +202,14 @@ public class QuantPortfolioBacktestService {
         int limit = form.getLimit() == null ? 100 : form.getLimit();
         if (!"WATCHLIST".equals(form.getPoolType())) {
             String type = StringUtils.defaultIfBlank(form.getSecurityType(), "ALL");
-            return new PoolContext(securityDao.selectBacktestSecurities(type, limit), marketPoolName(type));
+            if (form instanceof RollingBacktestForm && form.getStartDate() != null && form.getEndDate() != null) {
+                List<QuantSecurityEntity> historical = securityDao.selectHistoricalValidationUniverse(
+                        type, form.getStartDate().minusDays(180), form.getEndDate(), form.getAdjustType());
+                if (historical == null) historical = Collections.emptyList();
+                if (historical.size() > limit) historical = new ArrayList<>(historical.subList(0, limit));
+                return new PoolContext(historical, "历史日期恢复的" + marketPoolName(type), true);
+            }
+            return new PoolContext(securityDao.selectBacktestSecurities(type, limit), marketPoolName(type), false);
         }
         if (form.getWatchlistGroupId() == null) throw new BusinessException("请选择自选分组");
         QuantWatchlistGroupEntity group = watchlistGroupDao.selectOne(new LambdaQueryWrapper<QuantWatchlistGroupEntity>()
@@ -207,7 +221,40 @@ public class QuantPortfolioBacktestService {
                 .eq(QuantWatchlistItemEntity::getGroupId, group.getGroupId()).orderByAsc(QuantWatchlistItemEntity::getSort)
                 .orderByAsc(QuantWatchlistItemEntity::getItemId)).stream().map(QuantWatchlistItemEntity::getSecurityId).collect(Collectors.toList());
         List<QuantSecurityEntity> securities = ids.isEmpty() ? Collections.emptyList() : securityDao.selectBacktestSecuritiesByIds(ids, limit);
-        return new PoolContext(securities, "自选分组：" + group.getGroupName());
+        return new PoolContext(securities, "自选分组：" + group.getGroupName(), false);
+    }
+
+    private void attachHistoricalEligibility(List<QuantPortfolioBacktestEngine.SecurityData> data,
+                                             LocalDate startDate, LocalDate endDate) {
+        List<Long> ids = data.stream().map(item -> item.getSecurity().getSecurityId()).collect(Collectors.toList());
+        Map<Long, List<QuantSecurityStatusHistoryEntity>> histories = securityStatusHistoryService.load(
+                ids, startDate == null ? null : startDate.minusDays(180), endDate);
+        TreeSet<LocalDate> tradingDates = new TreeSet<>();
+        for (QuantPortfolioBacktestEngine.SecurityData item : data) {
+            for (QuantDailyQuoteEntity quote : item.getQuotes()) {
+                if (quote.getTradeDate() != null
+                        && (startDate == null || !quote.getTradeDate().isBefore(startDate))
+                        && (endDate == null || !quote.getTradeDate().isAfter(endDate))) {
+                    tradingDates.add(quote.getTradeDate());
+                }
+            }
+        }
+        for (QuantPortfolioBacktestEngine.SecurityData item : data) {
+            List<QuantSecurityStatusHistoryEntity> securityHistories = histories.get(item.getSecurity().getSecurityId());
+            for (LocalDate tradingDate : tradingDates) {
+                QuantSecurityStatusHistoryService.Evaluation status = securityStatusHistoryService.evaluateStatus(
+                        item.getSecurity(), tradingDate, securityHistories);
+                if (!status.isEligible()
+                        && (!"NOT_LISTED".equals(status.getCode()) || status.isHistoryCovered())) {
+                    item.getEligibilityCodes().put(tradingDate, status.getCode());
+                }
+            }
+            for (QuantDailyQuoteEntity quote : item.getQuotes()) {
+                QuantSecurityStatusHistoryService.Evaluation evaluation = securityStatusHistoryService.evaluate(
+                        item.getSecurity(), quote, securityHistories);
+                if (!evaluation.isEligible()) item.getEligibilityCodes().put(quote.getTradeDate(), evaluation.getCode());
+            }
+        }
     }
 
     private List<QuantPortfolioBacktestEngine.SecurityData> loadSecurityData(List<QuantSecurityEntity> securities, String adjustType) {
@@ -286,8 +333,10 @@ public class QuantPortfolioBacktestService {
     }
 
     private static class PoolContext {
-        private final List<QuantSecurityEntity> securities; private final String description;
-        private PoolContext(List<QuantSecurityEntity> securities, String description) { this.securities = securities; this.description = description; }
+        private final List<QuantSecurityEntity> securities; private final String description; private final boolean historicalUniverse;
+        private PoolContext(List<QuantSecurityEntity> securities, String description, boolean historicalUniverse) {
+            this.securities = securities; this.description = description; this.historicalUniverse = historicalUniverse;
+        }
     }
 
     @Getter
@@ -300,15 +349,18 @@ public class QuantPortfolioBacktestService {
         private final LocalDate dataCutoffDate;
         private final List<QuantPortfolioBacktestEngine.SecurityData> data;
         private final Map<LocalDate, BigDecimal> benchmark;
+        private final boolean historicalUniverse;
         private final Map<Long, List<QuantCorporateActionEntity>> corporateActions;
 
         private PreparedBacktest(Long employeeId, QuantFactorConfigEntity config, String strategyVersionName,
                                  String poolDescription, Integer securityCount, LocalDate dataCutoffDate,
                                  List<QuantPortfolioBacktestEngine.SecurityData> data, Map<LocalDate, BigDecimal> benchmark,
+                                 boolean historicalUniverse,
                                  Map<Long, List<QuantCorporateActionEntity>> corporateActions) {
             this.employeeId = employeeId; this.config = config; this.strategyVersionName = strategyVersionName;
             this.poolDescription = poolDescription; this.securityCount = securityCount; this.dataCutoffDate = dataCutoffDate;
-            this.data = data; this.benchmark = benchmark; this.corporateActions = corporateActions;
+            this.data = data; this.benchmark = benchmark; this.historicalUniverse = historicalUniverse;
+            this.corporateActions = corporateActions;
         }
     }
 }

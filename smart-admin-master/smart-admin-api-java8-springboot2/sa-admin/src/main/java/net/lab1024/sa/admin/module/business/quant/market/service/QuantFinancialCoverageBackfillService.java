@@ -15,6 +15,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -134,6 +135,12 @@ public class QuantFinancialCoverageBackfillService {
         result.setSuccessCount(successCount);
         result.setFailedCount(failedCount);
         result.setConsecutiveFailureCount(consecutiveFailureCount);
+        result.setProgressPct(progressPct());
+        result.setRemainingCount(targetCoveredStockCount > 0 && coveredStockCount >= targetCoveredStockCount
+                ? 0 : Math.max(0, totalCount - processedCount));
+        result.setEstimatedRemainingSeconds(estimatedRemainingSeconds());
+        result.setPhase(phase());
+        result.setTargetReached(targetCoveredStockCount > 0 && coveredStockCount >= targetCoveredStockCount);
         result.setCurrentSymbol(currentSymbol);
         result.setCurrentSecurityName(currentSecurityName);
         result.setMessage(message);
@@ -236,6 +243,32 @@ public class QuantFinancialCoverageBackfillService {
         return BigDecimal.valueOf(Math.max(0, coveredStockCount))
                 .multiply(BigDecimal.valueOf(100))
                 .divide(BigDecimal.valueOf(listedStockCount), 2, RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal progressPct() {
+        if (totalCount <= 0) return BigDecimal.ZERO.setScale(2);
+        return BigDecimal.valueOf(Math.min(totalCount, Math.max(0, processedCount)))
+                .multiply(BigDecimal.valueOf(100))
+                .divide(BigDecimal.valueOf(totalCount), 2, RoundingMode.HALF_UP);
+    }
+
+    private Long estimatedRemainingSeconds() {
+        int remaining = targetCoveredStockCount > 0 && coveredStockCount >= targetCoveredStockCount
+                ? 0 : Math.max(0, totalCount - processedCount);
+        if (!running.get() || remaining <= 0 || processedCount <= 0 || startTime == null) return null;
+        long elapsedSeconds = Math.max(1L, Duration.between(startTime, LocalDateTime.now()).getSeconds());
+        return Math.max(1L, (long) Math.ceil(elapsedSeconds * (remaining / (double) processedCount)));
+    }
+
+    private String phase() {
+        if (finishTime == null && startTime == null && listedStockCount <= 0) return "NOT_STARTED";
+        if (listedStockCount <= 0) return "NO_DATA";
+        if (running.get()) return "RUNNING";
+        if (targetCoveredStockCount > 0 && coveredStockCount >= targetCoveredStockCount) return "TARGET_REACHED";
+        if (stopRequested) return "STOPPED";
+        if (consecutiveFailureCount >= MAX_CONSECUTIVE_FAILURES) return "COMPLETED_WITH_FAILURES";
+        if (processedCount >= totalCount && totalCount > 0 && failedCount > 0) return "COMPLETED_WITH_FAILURES";
+        return "COMPLETED";
     }
 
     private void pause(long millis) {

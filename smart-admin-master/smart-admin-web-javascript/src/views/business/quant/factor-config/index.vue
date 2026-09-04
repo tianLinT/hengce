@@ -370,7 +370,7 @@
           <template v-else-if="column.dataIndex === 'factorEvidence'">
             <div v-if="versionEvidence(record).length" class="version-evidence-list">
               <div v-for="item in versionEvidence(record)" :key="item.runId" class="version-evidence-item">
-                <a-tag :color="item.resultParseFailed ? 'red' : item.methodVersion === 'CROSS_SECTION_V2' ? 'blue' : 'orange'">{{ item.resultParseFailed ? '解析失败' : item.methodVersion === 'CROSS_SECTION_V2' ? 'V2' : '旧' }}</a-tag>
+                <a-tag :color="item.resultParseFailed ? 'red' : isCrossSectionMethod(item) ? 'blue' : 'orange'">{{ item.resultParseFailed ? '解析失败' : layerMethodLabel(item) }}</a-tag>
                 <a-tag :color="Number(item.totalSpreadPct || 0) > 0 ? 'green' : 'orange'">{{ signedPct(item.totalSpreadPct) }}</a-tag>
                 <span>{{ item.startDate }}~{{ item.endDate }} · {{ item.totalObservationCount || 0 }}条</span>
                 <a-tag v-for="risk in item.riskTags" :key="risk" :color="riskTagColor(risk)">{{ risk }}</a-tag>
@@ -442,7 +442,7 @@
         :description="layerResult.note"
       />
       <div v-if="layerResult" class="layer-meta">
-        <a-tag :color="layerResult.methodVersion === 'CROSS_SECTION_V2' ? 'blue' : 'orange'">{{ layerMethodLabel(layerResult) }}</a-tag>
+        <a-tag :color="isCrossSectionMethod(layerResult) ? 'blue' : 'orange'">{{ layerMethodLabel(layerResult) }}</a-tag>
         <span>策略：{{ layerResult.strategyVersionName || '当前启用配置' }}</span>
         <span>样本标的：{{ layerResult.sampleSecurityCount }}</span>
         <span>观察样本：{{ activeHorizonResult?.observationCount || layerResult.totalObservationCount }}</span>
@@ -460,6 +460,12 @@
           <div><span>区间候选</span><strong>{{ layerResult.historicalUniverseCandidateCount ?? '--' }}</strong><small>存在真实日K的标的</small></div>
           <div><span>可用观察</span><strong>{{ layerResult.historicalEligibleObservationCount ?? '--' }}</strong><small>通过状态与停牌过滤</small></div>
           <div><span>可靠状态覆盖</span><strong>{{ pctText(layerResult.historicalStatusCoveragePct) }}</strong><small>其余按上市日与日K推断</small></div>
+          <div><span>评分日行业覆盖</span><strong>{{ pctText(layerResult.historicalIndustryCoveragePct) }}</strong><small>只接受可靠历史行业</small></div>
+          <div><span>行业缺口观察</span><strong>{{ layerResult.historicalIndustryUnknownObservationCount ?? 0 }}</strong><small>不使用当前行业倒灌</small></div>
+          <div><span>未来标签</span><strong>{{ layerResult.forwardLabelCount ?? '--' }}</strong><small>含敏感性扰动周期</small></div>
+          <div><span>停牌估值</span><strong>{{ layerResult.forwardPriceCarriedCount ?? 0 }}</strong><small>沿用目标日前最近收盘价</small></div>
+          <div><span>退市核销</span><strong>{{ layerResult.delistingWrittenOffCount ?? 0 }}</strong><small>仅限可靠退市且无行情</small></div>
+          <div><span>交易日历</span><strong>{{ tradingCalendarLabel(layerResult.tradingCalendarStatus) }}</strong><small>T+n按市场交易日定位</small></div>
           <div><span>推断观察</span><strong>{{ layerResult.inferredStatusObservationCount ?? 0 }}</strong><small>仍有历史状态不确定性</small></div>
           <div><span>新股排除</span><strong>{{ layerResult.newStockExcludedCount ?? 0 }}</strong><small>上市未满60个自然日</small></div>
           <div><span>ST/退市排除</span><strong>{{ layerResult.stOrDelistingExcludedCount ?? 0 }}</strong><small>以有效期状态为准</small></div>
@@ -467,6 +473,9 @@
           <div><span>停牌排除</span><strong>{{ layerResult.suspendedExcludedCount ?? 0 }}</strong><small>无有效成交价量</small></div>
         </div>
         <a-alert :type="layerResult.historicalUniverseStatus === 'AVAILABLE' ? 'success' : 'warning'" show-icon :message="layerResult.survivorBiasNote" />
+        <a-alert class="industry-history-alert" :type="layerResult.historicalIndustryStatus === 'AVAILABLE' ? 'success' : 'warning'" show-icon :message="layerResult.historicalIndustryNote" />
+        <a-alert v-if="layerResult.forwardLabelAuditNote" class="industry-history-alert" type="info" show-icon :message="layerResult.forwardLabelAuditNote" />
+        <a-alert v-if="layerResult.tradingCalendarNote" class="industry-history-alert" :type="layerResult.tradingCalendarStatus === 'QUOTE_RECOVERED' ? 'warning' : 'success'" show-icon :message="layerResult.tradingCalendarNote" />
       </section>
       <div v-if="layerResult?.horizonResults?.length" class="horizon-summary">
         <button
@@ -567,7 +576,7 @@
         </div>
       </div>      <div v-if="layerResult?.parameterSensitivities?.length" class="parameter-sensitivity-block">
         <h3>参数敏感性</h3>
-        <p>在当前口径附近小幅扰动持有天数、分层数和样本规模，检查高低分组差是否仍然同向。它不是自动寻优，只用于识别过拟合风险。</p>
+        <p>复用主验证的历史准入、评分日行业、缩尾和往返成本，小幅扰动持有天数、分层数和样本规模，检查净高低差是否仍然同向。</p>
         <div class="parameter-sensitivity-list">
           <div v-for="item in layerResult.parameterSensitivities" :key="item.scenarioCode" class="parameter-sensitivity-item">
             <div class="parameter-sensitivity-title">
@@ -576,7 +585,7 @@
             </div>
             <div class="parameter-sensitivity-metrics">
               <span>T+{{ item.holdingDays }} · {{ item.layerCount }}层 · 样本{{ item.sampleLimit }}</span>
-              <span>高低差 <b :class="{ positive: Number(item.spreadPct || 0) > 0, negative: Number(item.spreadPct || 0) <= 0 }">{{ signedPct(item.spreadPct) }}</b></span>
+              <span>净高低差 <b :class="{ positive: Number(item.spreadPct || 0) > 0, negative: Number(item.spreadPct || 0) <= 0 }">{{ signedPct(item.spreadPct) }}</b></span>
               <span>较当前 <b>{{ signedPct(item.deltaFromBasePct) }}</b> · {{ item.observationCount || 0 }}条</span>
             </div>
             <small>{{ item.conclusion }}</small>
@@ -655,7 +664,7 @@
           <div><span>平均净超额</span><strong :class="{ positive: Number(layerResult.walkForwardValidation.averageNetTopKReturnPct || 0) > 0, negative: Number(layerResult.walkForwardValidation.averageNetTopKReturnPct || 0) <= 0 }">{{ signedPct(layerResult.walkForwardValidation.averageNetTopKReturnPct) }}</strong><small>Top-10 扣往返成本</small></div>
           <div><span>平均 RankIC</span><strong>{{ metricNumber(layerResult.walkForwardValidation.averageRankIc) }}</strong><small>只统计有效样本外窗</small></div>
           <div><span>平均换手</span><strong>{{ pctText(layerResult.walkForwardValidation.averageTurnoverPct) }}</strong><small>相邻Top-10替换比例</small></div>
-          <div><span>平均回撤</span><strong class="negative">{{ signedPct(layerResult.walkForwardValidation.averageMaxDrawdownPct) }}</strong><small>Top-10信号序列</small></div>
+          <div><span>平均回撤</span><strong class="negative">{{ signedPct(layerResult.walkForwardValidation.averageMaxDrawdownPct) }}</strong><small>按持有期非重叠最差路径</small></div>
           <div><span>参数切换</span><strong>{{ layerResult.walkForwardValidation.parameterChangeCount || 0 }}次</strong><small>{{ pctText(layerResult.walkForwardValidation.parameterChangeRatePct) }}</small></div>
         </div>
         <a-alert class="walk-forward-alert" :type="layerResult.walkForwardValidation.conclusion === 'READY_FOR_FORWARD' ? 'success' : 'warning'" show-icon :message="layerResult.walkForwardValidation.note" />
@@ -726,7 +735,7 @@
             <template v-if="column.dataIndex === 'strategyVersionName'">
               <div class="history-method-row">
                 <strong>{{ record.strategyVersionName || '当前启用配置' }}</strong>
-                <a-tag :color="record.resultParseFailed ? 'red' : record.methodVersion === 'CROSS_SECTION_V2' ? 'blue' : 'orange'">{{ record.resultParseFailed ? '结果解析失败' : record.methodVersion === 'CROSS_SECTION_V2' ? '横截面V2' : '旧口径' }}</a-tag>
+                <a-tag :color="record.resultParseFailed ? 'red' : isCrossSectionMethod(record) ? 'blue' : 'orange'">{{ record.resultParseFailed ? '结果解析失败' : layerMethodLabel(record) }}</a-tag>
               </div>
               <div class="history-sub">{{ securityTypeLabel(record.securityType) }} · T+{{ record.holdingDays }} · {{ record.layerCount }}层 · {{ benchmarkName(record.benchmarkCode) }}</div>
             </template>
@@ -734,7 +743,7 @@
             <template v-else-if="column.dataIndex === 'sample'">{{ record.sampleSecurityCount || 0 }}标的 / {{ record.totalObservationCount || 0 }}观察</template>
             <template v-else-if="column.dataIndex === 'totalSpreadPct'">
               <a-tag :color="Number(record.totalSpreadPct || 0) > 0 ? 'green' : 'orange'">{{ signedPct(record.totalSpreadPct) }}</a-tag>
-              <div v-if="record.methodVersion === 'CROSS_SECTION_V2'" class="history-sub">IC {{ metricNumber(record.totalRankIcMean) }} / IR {{ metricNumber(record.totalIcir) }}</div>
+              <div v-if="isCrossSectionMethod(record)" class="history-sub">IC {{ metricNumber(record.totalRankIcMean) }} / IR {{ metricNumber(record.totalIcir) }}</div>
             </template>
             <template v-else-if="column.dataIndex === 'returnRange'">高{{ signedPct(record.totalTopReturnPct) }} / 低{{ signedPct(record.totalBottomReturnPct) }}</template>
             <template v-else-if="column.dataIndex === 'conclusion'">
@@ -789,11 +798,11 @@
               <header>
                 <div><strong>{{ run.startDate }} 至 {{ run.endDate }}</strong><small>{{ securityTypeLabel(run.securityType) }} · T+{{ run.holdingDays }} · {{ run.layerCount }}层 · {{ run.sampleSecurityCount || 0 }}标的/{{ run.totalObservationCount || 0 }}观察</small></div>
                 <div class="evidence-run-tags">
-                  <a-tag :color="run.resultParseFailed ? 'red' : run.methodVersion === 'CROSS_SECTION_V2' ? 'blue' : 'orange'">{{ run.resultParseFailed ? '结果解析失败' : run.methodVersion === 'CROSS_SECTION_V2' ? '横截面V2' : '旧口径' }}</a-tag>
+                  <a-tag :color="run.resultParseFailed ? 'red' : isCrossSectionMethod(run) ? 'blue' : 'orange'">{{ run.resultParseFailed ? '结果解析失败' : layerMethodLabel(run) }}</a-tag>
                   <a-tag :color="Number(run.totalSpreadPct || 0) > 0 ? 'green' : 'orange'">高低差 {{ signedPct(run.totalSpreadPct) }}</a-tag>
                 </div>
               </header>
-              <div v-if="run.methodVersion === 'CROSS_SECTION_V2'" class="evidence-run-ic">RankIC {{ metricNumber(run.totalRankIcMean) }} · ICIR {{ metricNumber(run.totalIcir) }} · 正IC {{ pctText(run.totalPositiveIcRatePct) }} · 单调性 {{ pctText(run.totalMonotonicityPct) }}</div>
+              <div v-if="isCrossSectionMethod(run)" class="evidence-run-ic">RankIC {{ metricNumber(run.totalRankIcMean) }} · ICIR {{ metricNumber(run.totalIcir) }} · 正IC {{ pctText(run.totalPositiveIcRatePct) }} · 单调性 {{ pctText(run.totalMonotonicityPct) }}</div>
               <p>{{ run.conclusion || '暂无结论' }}</p>
               <div class="evidence-risk-tags">
                 <a-tag v-for="risk in run.riskTags" :key="risk" :color="riskTagColor(risk)">{{ risk }}</a-tag>
@@ -1346,13 +1355,15 @@
     const coverageText = coverage === undefined || coverage === null ? '' : '覆盖 ' + Number(coverage).toFixed(2) + '%';
     return benchmarkName(horizon?.benchmarkCode) + coverageText + '，' + benchmarkStatusLabel(horizon?.benchmarkStatus);
   }
-  function layerMethodLabel(result) { return result?.methodVersion === 'CROSS_SECTION_V2' ? '横截面相对收益 V2' : '历史绝对收益口径'; }
+  function isCrossSectionMethod(result) { return String(result?.methodVersion || '').startsWith('CROSS_SECTION_V'); }
+  function layerMethodLabel(result) { return isCrossSectionMethod(result) ? `横截面相对收益 ${result.methodVersion.replace('CROSS_SECTION_', '')}` : '历史绝对收益口径'; }
   function historicalStatusLabel(status) { return ({ AVAILABLE: '历史状态可用', PARTIAL: '部分状态覆盖', INFERRED: '历史状态推断' })[status] || '状态待确认'; }
   function historicalStatusColor(status) { return status === 'AVAILABLE' ? 'green' : status === 'PARTIAL' ? 'blue' : 'orange'; }
+  function tradingCalendarLabel(status) { return status === 'QUOTE_RECOVERED' ? '行情恢复' : status === 'OFFICIAL_WITH_QUOTE_REPAIR' ? '正式日历' : '待确认'; }
   function layerAlertType(result) {
     const totalItem = horizonTotal(activeHorizonResult.value);
     const walkForwardReady = result?.walkForwardValidation?.conclusion === 'READY_FOR_FORWARD';
-    return result?.methodVersion === 'CROSS_SECTION_V2'
+    return isCrossSectionMethod(result)
       && Number(totalItem?.spreadPct || 0) > 0
       && Number(effectiveSpread(totalItem) || 0) > 0
       && Number(totalItem?.rankIcMean || 0) > 0
@@ -1369,8 +1380,8 @@
     if (resultParseFailed) riskTags.push('结果解析失败');
     if (Number(run.totalObservationCount || 0) < 100) riskTags.push('样本不足');
     if (Number(run.totalSpreadPct || 0) <= 0) riskTags.push('高分未跑赢');
-    if (result?.methodVersion === 'CROSS_SECTION_V2' && Number(totalItem?.rankIcMean || 0) <= 0) riskTags.push('RankIC为负');
-    if (result?.methodVersion === 'CROSS_SECTION_V2' && totalItem?.icir !== null && totalItem?.icir !== undefined && Number(totalItem.icir) < 0) riskTags.push('ICIR为负');
+    if (isCrossSectionMethod(result) && Number(totalItem?.rankIcMean || 0) <= 0) riskTags.push('RankIC为负');
+    if (isCrossSectionMethod(result) && totalItem?.icir !== null && totalItem?.icir !== undefined && Number(totalItem.icir) < 0) riskTags.push('ICIR为负');
     if (result?.parameterSensitivityRisk) riskTags.push('参数敏感');
     if ((result?.groupStabilities || []).some((item) => Number(item.observationCount || 0) >= 100 && Number(item.spreadPct || 0) <= 0)) riskTags.push('分组不稳');
     if (result?.walkForwardValidation?.conclusion === 'NEED_MORE_DATA') riskTags.push('Walk-forward窗口不足');
@@ -1433,11 +1444,11 @@
     const latest = runs?.[0];
     const riskCount = (runs || []).reduce((sum, run) => sum + (run.riskTags || []).length, 0);
     const positiveCount = (runs || []).filter((run) => Number(run.totalSpreadPct || 0) > 0).length;
-    const crossSection = latest?.methodVersion === 'CROSS_SECTION_V2';
+    const crossSection = isCrossSectionMethod(latest);
     const parseFailed = Boolean(latest?.resultParseFailed);
     return [
       { label: '验证批次', value: `${runs?.length || 0} 次`, tip: latest ? `最近 ${latest.startDate} 至 ${latest.endDate}` : '暂无关联验证批次', level: runs?.length ? 'ok' : 'warn' },
-      { label: parseFailed ? '历史摘要高低差' : crossSection ? '相对高低差' : '旧口径高低差', value: latest ? signedPct(latest.totalSpreadPct) : '--', tip: parseFailed ? '完整结果解析失败，此处仅展示数据库摘要字段，不作为启用证据' : crossSection ? '每日横截面高分组相对收益 - 低分组相对收益' : '历史绝对收益口径，不与V2直接比较', level: !parseFailed && Number(latest?.totalSpreadPct || 0) > 0 ? 'ok' : 'warn' },
+      { label: parseFailed ? '历史摘要高低差' : crossSection ? '相对高低差' : '旧口径高低差', value: latest ? signedPct(latest.totalSpreadPct) : '--', tip: parseFailed ? '完整结果解析失败，此处仅展示数据库摘要字段，不作为启用证据' : crossSection ? '每日横截面高分组相对收益 - 低分组相对收益' : '历史绝对收益口径，不与当前横截面结果直接比较', level: !parseFailed && Number(latest?.totalSpreadPct || 0) > 0 ? 'ok' : 'warn' },
       { label: '最近 RankIC', value: crossSection ? metricNumber(latest.totalRankIcMean) : '--', tip: parseFailed ? '结果JSON解析失败，无法读取RankIC明细' : crossSection ? `ICIR ${metricNumber(latest.totalIcir)} · 正IC ${pctText(latest.totalPositiveIcRatePct)}` : '旧批次未计算因子与未来收益的RankIC', level: crossSection && Number(latest.totalRankIcMean || 0) > 0 ? 'ok' : 'warn' },
       { label: '观察样本', value: latest ? `${latest.totalObservationCount || 0} 条` : '--', tip: latest ? `${latest.sampleSecurityCount || 0} 个标的参与` : '样本不足时不宜直接启用', level: Number(latest?.totalObservationCount || 0) >= 100 ? 'ok' : 'warn' },
       { label: '正向次数', value: `${positiveCount}/${runs?.length || 0}`, tip: '最近批次中高分组跑赢低分组的次数', level: positiveCount >= Math.max(1, Math.ceil((runs?.length || 0) / 2)) ? 'ok' : 'warn' },
@@ -1451,7 +1462,7 @@
     const latest = runs[0];
     const risks = runs.flatMap((run) => run.riskTags || []);
     if (latest.resultParseFailed) return { type: 'error', message: '最近批次结果解析失败', description: '验证任务已经完成，但历史结果 JSON 损坏，不能作为策略启用证据。请更新后端后重新执行一次验证。' };
-    if (latest.methodVersion !== 'CROSS_SECTION_V2') return { type: 'warning', message: '最近批次仍是历史旧口径', description: '旧批次把不同交易日的绝对收益混合分层，不能作为新策略启用的主要证据。请按横截面V2重新验证。' };
+    if (!isCrossSectionMethod(latest)) return { type: 'warning', message: '最近批次仍是历史旧口径', description: '旧批次把不同交易日的绝对收益混合分层，不能作为新策略启用的主要证据。请按当前横截面方法重新验证。' };
     if (Number(latest.totalRankIcMean || 0) <= 0) return { type: 'warning', message: '最近 RankIC 不支持直接启用', description: '综合评分与未来相对收益的每日横截面排序关系不为正，应先扩大样本或调整参数。' };
     if (Number(latest.totalSpreadPct || 0) <= 0) return { type: 'warning', message: '最近相对高低差不支持直接启用', description: '每日横截面高分组没有稳定跑赢低分组，应先调整参数或扩大样本。' };
     if (risks.includes('参数敏感') || risks.includes('分组不稳')) return { type: 'warning', message: '可观察，不宜直接重仓使用', description: '该版本存在参数敏感或分组不稳标签，建议先进入模拟盘/小仓位观察，并持续做样本外验证。' };

@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -43,6 +44,58 @@ class QuantDecisionEngineTest {
         }
 
         assertEquals(originalScore, engine.evaluate(quotes, 60, defaultConfig()).getScore());
+    }
+
+    @Test
+    void shouldRejectMissingRiskEvidenceInsteadOfAwardingLowRiskScore() {
+        List<QuantDailyQuoteEntity> quotes = uptrendQuotes(80);
+        quotes.get(79).setHighPrice(null);
+
+        QuantDecisionEngine.Metrics metrics = engine.evaluate(quotes, 79, defaultConfig());
+
+        assertFalse(metrics.isSufficient());
+        assertEquals(0, metrics.getScore());
+        assertTrue(metrics.getFactors().isEmpty());
+    }
+
+    @Test
+    void shouldRejectSuspendedOrInvalidLatestQuote() {
+        List<QuantDailyQuoteEntity> suspended = uptrendQuotes(80);
+        suspended.get(79).setVolume(0L);
+        assertFalse(engine.evaluate(suspended, 79, defaultConfig()).isSufficient());
+
+        List<QuantDailyQuoteEntity> invalid = uptrendQuotes(80);
+        invalid.get(79).setLowPrice(invalid.get(79).getHighPrice().add(BigDecimal.ONE));
+        assertFalse(engine.evaluate(invalid, 79, defaultConfig()).isSufficient());
+    }
+
+    @Test
+    void shouldRejectInvalidEvidenceInsideIndicatorLookbackWindows() {
+        List<QuantDailyQuoteEntity> invalidClose = uptrendQuotes(80);
+        invalidClose.get(25).setClosePrice(BigDecimal.ZERO);
+        assertFalse(engine.evaluate(invalidClose, 79, defaultConfig()).isSufficient());
+
+        List<QuantDailyQuoteEntity> invalidVolume = uptrendQuotes(80);
+        invalidVolume.get(65).setVolume(-1L);
+        assertFalse(engine.evaluate(invalidVolume, 79, defaultConfig()).isSufficient());
+
+        List<QuantDailyQuoteEntity> invalidRange = uptrendQuotes(80);
+        invalidRange.get(70).setLowPrice(invalidRange.get(70).getHighPrice().add(BigDecimal.ONE));
+        assertFalse(engine.evaluate(invalidRange, 79, defaultConfig()).isSufficient());
+    }
+
+    @Test
+    void expandingVolumeMustRewardRisingPriceAndPenalizeSelloff() {
+        int rising = ReflectionTestUtils.invokeMethod(engine, "volumeScore",
+                new BigDecimal("1.50"), new BigDecimal("0.08"));
+        int falling = ReflectionTestUtils.invokeMethod(engine, "volumeScore",
+                new BigDecimal("1.50"), new BigDecimal("-0.08"));
+        int panic = ReflectionTestUtils.invokeMethod(engine, "volumeScore",
+                new BigDecimal("2.50"), new BigDecimal("-0.08"));
+
+        assertEquals(15, rising);
+        assertEquals(3, falling);
+        assertEquals(1, panic);
     }
 
     @Test
@@ -135,6 +188,7 @@ class QuantDecisionEngineTest {
         metric.setRoePct(new BigDecimal("18"));
         metric.setRevenueGrowthPct(new BigDecimal("20"));
         metric.setNetProfitGrowthPct(new BigDecimal("25"));
+        metric.setOperatingCashRevenueRatio(new BigDecimal("0.90"));
         return metric;
     }
 }

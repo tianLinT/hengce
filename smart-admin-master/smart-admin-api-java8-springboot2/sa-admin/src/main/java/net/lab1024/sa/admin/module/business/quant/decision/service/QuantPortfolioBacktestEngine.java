@@ -127,11 +127,26 @@ public class QuantPortfolioBacktestEngine {
                 SignalContext signal = signals.get(securityId);
                 String reason = null;
                 BigDecimal rawPrice = null;
+                String eligibilityCode = data.eligibilityCodes.get(date);
+                if ("NOT_LISTED".equals(eligibilityCode) && quote == null) {
+                    result.getOrders().add(writeOffOrder(data.security, date, position));
+                    realizedGrossLoss = realizedGrossLoss.add(position.positionCost);
+                    position.quantity = BigDecimal.ZERO;
+                    position.positionCost = BigDecimal.ZERO;
+                    positions.remove(securityId);
+                    lastExitDayIndexes.put(securityId, dayIndex);
+                    soldToday.put(securityId, true);
+                    tradeCount++;
+                    continue;
+                }
                 boolean stop = quote != null && quote.getLowPrice() != null && position.stopLoss != null
                         && quote.getLowPrice().compareTo(position.stopLoss) <= 0;
                 boolean target = quote != null && quote.getHighPrice() != null && position.targetPrice != null
                         && quote.getHighPrice().compareTo(position.targetPrice) >= 0;
-                if (stop) {
+                if (requiresStatusExit(eligibilityCode) && quote != null) {
+                    rawPrice = quote.getOpenPrice();
+                    reason = "历史状态变为ST或退市，优先退出";
+                } else if (stop) {
                     rawPrice = quote.getOpenPrice() != null && quote.getOpenPrice().compareTo(position.stopLoss) < 0
                             ? quote.getOpenPrice() : position.stopLoss;
                     reason = target ? "同日止损止盈均触发，保守按ATR止损" : "ATR止损";
@@ -177,7 +192,9 @@ public class QuantPortfolioBacktestEngine {
             List<BuyCandidate> candidates = new ArrayList<>();
             for (SecurityData data : securities) {
                 SignalContext signal = signals.get(data.security.getSecurityId());
-                if (signal != null && signal.score >= config.getBuyScore() && !Boolean.TRUE.equals(soldToday.get(data.security.getSecurityId()))) {
+                if (signal != null && signal.score >= config.getBuyScore()
+                        && isEligible(data, date)
+                        && !Boolean.TRUE.equals(soldToday.get(data.security.getSecurityId()))) {
                     candidates.add(new BuyCandidate(data, signal));
                 }
             }
@@ -371,10 +388,20 @@ public class QuantPortfolioBacktestEngine {
         for (SecurityData data : securities) {
             int index = priorIndex(data.quotes, date);
             if (index < 59) continue;
+            if (!isEligible(data, data.quotes.get(index).getTradeDate())) continue;
             QuantDecisionEngine.Metrics metrics = decisionEngine.evaluate(data.quotes, index, config, data.security.getSecurityType());
             if (metrics.isSufficient()) result.put(data.security.getSecurityId(), new SignalContext(metrics.getScore(), data.quotes.get(index).getTradeDate(), metrics));
         }
         return result;
+    }
+
+    private boolean isEligible(SecurityData data, LocalDate date) {
+        return data == null || date == null || !data.eligibilityCodes.containsKey(date)
+                || "ELIGIBLE".equals(data.eligibilityCodes.get(date));
+    }
+
+    private boolean requiresStatusExit(String code) {
+        return "ST_OR_DELISTING".equals(code) || "NOT_LISTED".equals(code);
     }
 
     private int priorIndex(List<QuantDailyQuoteEntity> quotes, LocalDate date) {
@@ -415,6 +442,16 @@ public class QuantPortfolioBacktestEngine {
         order.setSymbol(security.getSymbol()); order.setSecurityName(security.getSecurityName()); order.setSide("BUY");
         order.setStatus("FAILED"); order.setRequestedQuantity(BigDecimal.ZERO); order.setFilledQuantity(BigDecimal.ZERO);
         order.setAmount(BigDecimal.ZERO); order.setFee(BigDecimal.ZERO); order.setScore(signal.score); order.setReason(reason); return order;
+    }
+
+    private PortfolioBacktestOrderVO writeOffOrder(QuantSecurityEntity security, LocalDate date, PositionState position) {
+        PortfolioBacktestOrderVO order = new PortfolioBacktestOrderVO();
+        order.setSignalDate(date); order.setTradeDate(date); order.setSecurityId(security.getSecurityId());
+        order.setSymbol(security.getSymbol()); order.setSecurityName(security.getSecurityName()); order.setSide("SELL");
+        order.setStatus("WRITTEN_OFF"); order.setRequestedQuantity(position.quantity); order.setFilledQuantity(position.quantity);
+        order.setFillPrice(BigDecimal.ZERO.setScale(4)); order.setAmount(BigDecimal.ZERO); order.setFee(BigDecimal.ZERO);
+        order.setReason("可靠历史状态已退市且无可交易行情，按零值保守核销");
+        return order;
     }
 
     private BigDecimal portfolioMarketValue(Map<Long, PositionState> positions, Map<Long, QuantDailyQuoteEntity> today,
@@ -558,6 +595,8 @@ public class QuantPortfolioBacktestEngine {
         private final QuantSecurityEntity security;
         private final List<QuantDailyQuoteEntity> quotes;
         private Map<LocalDate, QuantDailyQuoteEntity> quoteByDate;
+        /** 仅保存历史日期上的非准入原因；空映射表示沿用原有当前股票池口径。 */
+        private Map<LocalDate, String> eligibilityCodes = new HashMap<>();
     }
 
     private static class PositionState {

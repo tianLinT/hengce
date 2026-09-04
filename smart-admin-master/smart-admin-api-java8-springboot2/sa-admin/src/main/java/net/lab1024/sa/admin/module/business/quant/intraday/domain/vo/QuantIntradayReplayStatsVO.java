@@ -28,9 +28,17 @@ public class QuantIntradayReplayStatsVO {
         private Integer reduceSignalTotal;
         private Integer exitSignalTotal;
         private BigDecimal avgReturnPct;
+        private BigDecimal avgNetReturnPct;
         private BigDecimal winRatePct;
         private BigDecimal bestReturnPct;
         private BigDecimal worstReturnPct;
+        private BigDecimal avgMaePct;
+        private BigDecimal avgMfePct;
+        private BigDecimal totalFeeCostPct;
+        private BigDecimal totalSlippageCostPct;
+        private BigDecimal crossDayCompoundedNetReturnPct;
+        private BigDecimal crossDayMaxDrawdownPct;
+        private Integer crossDayCount;
         private Integer upMarketCount;
         private Integer sidewaysMarketCount;
         private Integer downMarketCount;
@@ -44,6 +52,7 @@ public class QuantIntradayReplayStatsVO {
         private Integer sampleCount;
         private Integer successCount;
         private BigDecimal avgReturnPct;
+        private BigDecimal avgNetReturnPct;
         private BigDecimal winRatePct;
     }
 }

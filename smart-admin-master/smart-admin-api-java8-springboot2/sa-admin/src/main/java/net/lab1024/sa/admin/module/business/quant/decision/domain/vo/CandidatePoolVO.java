@@ -24,6 +24,8 @@ public class CandidatePoolVO {
     private Integer insufficientHistoryCount;
     private Integer staleQuoteCount;
     private Integer excludedNameCount;
+    /** 上市不足60个自然日、未进入正式推荐的新股数量。 */
+    private Integer newStockExcludedCount;
     private Integer lowLiquidityCount;
     private Integer insufficientMetricCount;
     private Integer belowScoreCount;

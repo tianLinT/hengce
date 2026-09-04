@@ -11,6 +11,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecu
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeQuoteVO;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityStatusHistoryService;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
@@ -51,6 +52,8 @@ class QuantCandidateServiceTest {
     private QuantDataQualityService quantDataQualityService;
     @Mock
     private QuantMarketService quantMarketService;
+    @Spy
+    private QuantSecurityStatusHistoryService securityStatusHistoryService = new QuantSecurityStatusHistoryService();
     @Mock
     private QuantFactorConfigService quantFactorConfigService;
     @Spy
@@ -100,6 +103,34 @@ class QuantCandidateServiceTest {
         assertEquals(1, result.getBelowScoreCount());
         assertTrue(result.getHighestScore() < 95);
         assertTrue(result.getDiagnostics().stream().anyMatch(item -> item.contains("低于最低评分95分")));
+    }
+
+    @Test
+    void shouldExcludeStockListedForLessThanSixtyCalendarDays() {
+        List<CandidateQuoteRowDTO> rows = uptrendRows(80);
+        LocalDate cutoffDate = rows.get(rows.size() - 1).getTradeDate();
+        rows.forEach(item -> item.setListingDate(cutoffDate.minusDays(30)));
+        mockCandidateRows(rows);
+        when(quantFundFlowService.topInflowSectors(8)).thenReturn(Collections.emptyList());
+
+        CandidatePoolVO result = service.scan(new CandidateQueryForm()).getData();
+
+        assertEquals(0, result.getQualifiedCount());
+        assertEquals(1, result.getNewStockExcludedCount());
+        assertTrue(result.getDiagnostics().stream().anyMatch(item -> item.contains("上市不足60个自然日")));
+    }
+
+    @Test
+    void shouldUsePrefixRuleForStNameInsteadOfAnyEmbeddedLetters() {
+        List<CandidateQuoteRowDTO> rows = uptrendRows(80);
+        rows.forEach(item -> item.setSecurityName("BEST科技"));
+        mockCandidateRows(rows);
+        when(quantFundFlowService.topInflowSectors(8)).thenReturn(Collections.emptyList());
+
+        CandidatePoolVO result = service.scan(new CandidateQueryForm()).getData();
+
+        assertEquals(1, result.getQualifiedCount());
+        assertEquals(0, result.getExcludedNameCount());
     }
     @Test
     void shouldReScoreCloseCandidatesWithRealtimeQuoteDuringTradingSession() {
@@ -162,6 +193,7 @@ class QuantCandidateServiceTest {
             row.setSecurityName("测试银行");
             row.setSecurityType("STOCK");
             row.setMarket("SH");
+            row.setListingDate(LocalDate.of(2000, 1, 1));
             row.setTradeDate(LocalDate.of(2026, 3, 10).plusDays(i));
             row.setOpenPrice(close.subtract(new BigDecimal("0.05")));
             row.setHighPrice(close.add(new BigDecimal("0.20")));

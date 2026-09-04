@@ -13,7 +13,7 @@ import java.util.List;
  */
 @Data
 public class FactorLayerValidationResultVO {
-    /** CROSS_SECTION_V2 为按交易日横截面口径；空值代表历史绝对收益口径。 */
+    /** 横截面验证协议版本；不同版本的历史结果不可直接混算。 */
     private String methodVersion;
     private String methodName;
     private String securityType;
@@ -37,6 +37,22 @@ public class FactorLayerValidationResultVO {
     private Integer notListedExcludedCount;
     private Integer suspendedExcludedCount;
     private String survivorBiasNote;
+    /** 股票评分观察中有可靠评分日行业历史的数量与覆盖率。 */
+    private Integer historicalIndustryCoveredObservationCount;
+    private Integer historicalIndustryUnknownObservationCount;
+    private BigDecimal historicalIndustryCoveragePct;
+    private String historicalIndustryStatus;
+    private String historicalIndustryNote;
+    /** 已成功生成的股票-周期未来收益标签数，包含启用的敏感性扰动周期。 */
+    private Integer forwardLabelCount;
+    /** 目标市场交易日缺少行情，使用目标日前最近收盘价估值的标签数。 */
+    private Integer forwardPriceCarriedCount;
+    /** 可靠历史状态明确退市且目标日无行情，按零值核销的标签数。 */
+    private Integer delistingWrittenOffCount;
+    private String forwardLabelAuditNote;
+    /** OFFICIAL_WITH_QUOTE_REPAIR / QUOTE_RECOVERED。 */
+    private String tradingCalendarStatus;
+    private String tradingCalendarNote;
     private Integer holdingDays;
     private Integer layerCount;
     private Integer totalObservationCount;

@@ -52,7 +52,7 @@ public interface QuantCandidateDao {
      */
     @Select({
             "<script>",
-            "SELECT s.security_id, s.symbol, s.security_name, s.security_type, s.market, s.industry_name,",
+            "SELECT s.security_id, s.symbol, s.security_name, s.security_type, s.market, s.industry_name, s.listing_date,",
             "       q.trade_date, q.open_price, q.high_price, q.low_price, q.close_price,",
             "       q.prev_close, q.volume, q.amount",
             "FROM t_quant_daily_quote q FORCE INDEX (uk_quant_daily_quote)",

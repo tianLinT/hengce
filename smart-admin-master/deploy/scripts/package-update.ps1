@@ -1,6 +1,7 @@
 param(
     [ValidateSet('all', 'backend', 'backend-pc', 'backend-pc-akshare', 'pc', 'mobile', 'akshare')]
-    [string]$Component = 'all'
+    [string]$Component = 'all',
+    [switch]$IncludeSql
 )
 
 $ErrorActionPreference = 'Stop'
@@ -73,7 +74,23 @@ if ($Component -in @('all', 'akshare', 'backend-pc-akshare')) {
     Add-ManifestPath 'akshare' $akshareTarget
 }
 
-$manifestLines.Add('sql=not-included; use hengce-ops-sql package and scripts/apply-sql-upgrade.sh for database upgrades')
+if ($IncludeSql) {
+    $sqlTarget = Join-Path $stage 'sql'
+    New-Item -ItemType Directory -Path $sqlTarget -Force | Out-Null
+    $sqlNames = @(
+        '20260903_quant_candidate_drift_monitor_upgrade.sql',
+        '20260903_quant_intraday_replay_metrics_upgrade.sql'
+    )
+    foreach ($sqlName in $sqlNames) {
+        $sqlSource = Join-Path $root "sql\$sqlName"
+        if (-not (Test-Path $sqlSource)) { throw "Required SQL file is missing: $sqlName" }
+        Copy-Item $sqlSource (Join-Path $sqlTarget $sqlName)
+    }
+    Add-ManifestPath 'sql' $sqlTarget
+    $manifestLines.Add('sql=included; execute each file once with scripts/apply-sql-upgrade.sh after a database backup')
+} else {
+    $manifestLines.Add('sql=not-included; use -IncludeSql only when a database upgrade is explicitly approved')
+}
 $manifestLines.Add('deployHint=bash scripts/apply-update.sh /opt/hengce-quant/deploy/<package>.tar.gz')
 $manifestLines.Add('verifyHint=bash scripts/post-deploy-verify.sh --public-url https://hengce.cloud')
 

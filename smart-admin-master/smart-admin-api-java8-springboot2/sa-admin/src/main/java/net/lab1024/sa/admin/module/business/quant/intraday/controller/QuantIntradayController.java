@@ -12,6 +12,7 @@ import net.lab1024.sa.admin.module.business.quant.intraday.domain.form.QuantIntr
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.form.QuantIntradaySignalAdoptionSaveForm;
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayDecisionVO;
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayReplayBatchVO;
+import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayReplayDetailVO;
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayReplayStatsVO;
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayReplayVO;
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradaySignalAdoptionVO;
@@ -127,5 +128,12 @@ public class QuantIntradayController {
     @SaCheckPermission("quant:decision:query")
     public ResponseDTO<List<QuantIntradayReplayRunEntity>> replayHistory(@RequestParam(defaultValue = "20") int limit) {
         return ResponseDTO.ok(quantIntradayReplayService.history(limit));
+    }
+
+    @GetMapping("/replay/{runId}/detail")
+    @Operation(summary = "查询单次分钟回放逐次明细", description = "返回逐次信号、下一根模拟成交和1分钟影子确认状态，不生成订单。")
+    @SaCheckPermission("quant:decision:query")
+    public ResponseDTO<QuantIntradayReplayDetailVO> replayDetail(@PathVariable Long runId) {
+        return ResponseDTO.ok(quantIntradayReplayService.detail(runId));
     }
 }

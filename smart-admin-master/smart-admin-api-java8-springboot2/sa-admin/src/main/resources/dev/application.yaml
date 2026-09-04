@@ -91,6 +91,7 @@ quant:
       duplicate-window-minutes: 30
       max-per-security-per-day: 5
       max-per-user-per-day: 50
+      max-candidate-scan-per-user: 40
       member-daily-limit: 2000
       free-daily-limit: 200
       max-attempts: 3

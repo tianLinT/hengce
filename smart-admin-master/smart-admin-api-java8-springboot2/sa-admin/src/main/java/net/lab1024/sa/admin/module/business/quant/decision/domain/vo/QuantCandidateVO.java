@@ -78,11 +78,17 @@ public class QuantCandidateVO {
     private Boolean delayedFlag;
     private Boolean fundamentalAvailable;
     private Integer trendScore;
+    private Integer trendMaxScore;
     private Integer momentumScore;
+    private Integer momentumMaxScore;
     private Integer volumeScore;
+    private Integer volumeMaxScore;
     private Integer riskScore;
+    private Integer riskMaxScore;
     private Integer stabilityScore;
+    private Integer stabilityMaxScore;
     private Integer fundamentalScore;
+    private Integer fundamentalMaxScore;
     private String candidateLevel;
     private String riskLevel;
     /** 是否通过统一买入门禁；false 表示仅可观察，不可作为新增买入建议。 */
