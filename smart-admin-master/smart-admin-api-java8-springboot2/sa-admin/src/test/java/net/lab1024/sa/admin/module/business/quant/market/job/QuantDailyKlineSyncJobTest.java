@@ -1,0 +1,99 @@
+package net.lab1024.sa.admin.module.business.quant.market.job;
+
+import net.lab1024.sa.admin.module.business.quant.market.client.QuantSecurityDataClient;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDataQualityDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantKlineSyncDetailDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantKlineSyncTaskDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.KlineSyncResultDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.KlineFetchResultDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDataResultDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncDetailEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncTaskEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.form.KlineQueryForm;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.time.LocalDateTime;
+import java.util.Collections;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class QuantDailyKlineSyncJobTest {
+
+    @Mock private QuantSecurityDao securityDao;
+    @Mock private QuantMarketService marketService;
+    @Mock private QuantDataQualityDao dataQualityDao;
+    @Mock private QuantKlineSyncTaskDao taskDao;
+    @Mock private QuantKlineSyncDetailDao detailDao;
+    @Mock private QuantSecurityDataClient securityDataClient;
+    @Mock private QuantDataQualityService dataQualityService;
+    @InjectMocks private QuantDailyKlineSyncJob job;
+
+    @Test
+    void retryTaskShouldRecoverTransientFailureInAutomaticSecondPass() {
+        QuantKlineSyncTaskEntity task = new QuantKlineSyncTaskEntity();
+        task.setTaskId(1L);
+        task.setTaskType("RETRY_INCOMPLETE");
+        task.setTargetCount(1500);
+        task.setTaskStatus("RUNNING");
+        task.setTotalCount(0);
+        task.setCompletedCount(0);
+        task.setSuccessCount(0);
+        task.setFailedCount(0);
+        task.setSkippedCount(0);
+        task.setStartTime(LocalDateTime.now());
+        QuantSecurityEntity security = new QuantSecurityEntity();
+        security.setSecurityId(16L);
+        security.setSecurityName("测试股票");
+        security.setSymbol("000016.SZ");
+
+        when(taskDao.selectById(1L)).thenReturn(task);
+        when(securityDao.selectList(any())).thenReturn(Collections.singletonList(security));
+        when(dataQualityDao.selectIncompleteSecurityIds()).thenReturn(Collections.singletonList(16L));
+        when(detailDao.selectRecentFailedOrRunningSecurityIds(any(Integer.class)))
+                .thenReturn(Collections.emptyList());
+        doAnswer(invocation -> {
+            QuantKlineSyncDetailEntity detail = invocation.getArgument(0);
+            detail.setDetailId(10L);
+            return 1;
+        }).when(detailDao).insert(any(QuantKlineSyncDetailEntity.class));
+        KlineFetchResultDTO fetched = new KlineFetchResultDTO(security, new KlineQueryForm(),
+                new QuantKlineDataResultDTO(Collections.emptyList(), "AKShare"));
+        when(marketService.fetchDailyKlinesForTask(any(QuantSecurityEntity.class), any(KlineQueryForm.class), eq(true)))
+                .thenThrow(new IllegalStateException("temporary source failure"))
+                .thenReturn(fetched);
+        when(marketService.persistDailyKlineBatch(any()))
+                .thenReturn(Collections.singletonMap(16L, new KlineSyncResultDTO(1500, 1500)));
+        when(dataQualityService.startAsync()).thenReturn(true);
+        ReflectionTestUtils.setField(job, "autoRetryCooldownMillis", 0L);
+
+        String message = ReflectionTestUtils.invokeMethod(job, "execute", 1L, true);
+
+        assertEquals("SUCCESS", task.getTaskStatus());
+        assertEquals(1, task.getSuccessCount());
+        assertEquals(0, task.getFailedCount());
+        assertEquals(1, task.getCompletedCount());
+        assertTrue(message.contains("自动复试恢复1只"));
+        assertTrue(message.contains("自动排队日K质量复检"));
+        verify(marketService, times(2)).fetchDailyKlinesForTask(
+                any(QuantSecurityEntity.class), any(KlineQueryForm.class), eq(true));
+        verify(marketService).persistDailyKlineBatch(any());
+        verify(dataQualityService).startAsync();
+    }
+}
