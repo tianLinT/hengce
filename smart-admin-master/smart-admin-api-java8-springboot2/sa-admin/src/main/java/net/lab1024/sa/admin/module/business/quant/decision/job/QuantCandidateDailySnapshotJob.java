@@ -49,6 +49,10 @@ public class QuantCandidateDailySnapshotJob implements net.lab1024.sa.base.modul
         if (!Boolean.TRUE.equals(response.getData().getFullMarketComparable())) {
             throw new IllegalStateException(securityType + "行情覆盖不足90%，暂停正式候选快照");
         }
+        if (!"AVAILABLE".equals(response.getData().getMultiHorizonEvidenceStatus())) {
+            throw new IllegalStateException(securityType + "验证证据未达到正式排序门槛，暂停正式候选快照："
+                    + response.getData().getMultiHorizonEvidenceNote());
+        }
         return response.getData();
     }
 

@@ -11,8 +11,11 @@ import java.util.List;
 @Mapper
 public interface QuantKlineSyncDetailDao extends BaseMapper<QuantKlineSyncDetailEntity> {
 
-    @Select("SELECT security_id FROM t_quant_kline_sync_detail " +
-            "WHERE security_id IS NOT NULL AND sync_result IN ('FAILED', 'RUNNING') " +
-            "ORDER BY detail_id DESC LIMIT #{limit}")
+    @Select("SELECT detail.security_id FROM t_quant_kline_sync_detail detail " +
+            "INNER JOIN (SELECT security_id, MAX(detail_id) AS latest_detail_id " +
+            "FROM t_quant_kline_sync_detail WHERE security_id IS NOT NULL GROUP BY security_id) latest " +
+            "ON latest.latest_detail_id = detail.detail_id " +
+            "WHERE detail.sync_result IN ('FAILED', 'RUNNING') " +
+            "ORDER BY detail.detail_id DESC LIMIT #{limit}")
     List<Long> selectRecentFailedOrRunningSecurityIds(@Param("limit") int limit);
 }

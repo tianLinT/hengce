@@ -84,9 +84,14 @@ public class QuantFactorPercentileService {
                                                           List<QuantSecurityEntity> universe) {
         CachedDistribution cached = distributionCache.get(cacheKey);
         if (cached != null && !cached.expired()) return cached.scoreMap;
-        Map<String, List<Integer>> scoreMap = buildDistribution(security, scoreDate, config, securityType, universe);
-        distributionCache.put(cacheKey, new CachedDistribution(scoreMap));
-        return scoreMap;
+        synchronized (distributionCache) {
+            cached = distributionCache.get(cacheKey);
+            if (cached != null && !cached.expired()) return cached.scoreMap;
+            Map<String, List<Integer>> scoreMap = buildDistribution(
+                    security, scoreDate, config, securityType, universe);
+            distributionCache.put(cacheKey, new CachedDistribution(scoreMap));
+            return scoreMap;
+        }
     }
 
     private Map<String, List<Integer>> buildDistribution(QuantSecurityEntity security, LocalDate scoreDate,

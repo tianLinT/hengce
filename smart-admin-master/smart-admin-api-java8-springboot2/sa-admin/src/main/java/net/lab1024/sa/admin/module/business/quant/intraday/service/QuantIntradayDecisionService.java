@@ -108,12 +108,15 @@ public class QuantIntradayDecisionService {
         input.setBuyAllowed("BUY".equals(daily.getAction()) || "ADD".equals(daily.getAction()));
         input.setCurrentPrice(currentPrice(snapshot, feature)); input.setStopLoss(rawStopLoss);
         QuantIntradayDecisionEngine.Evaluation evaluation = quantIntradayDecisionEngine.evaluate(input);
+        QuantIntradaySecondaryConfirmationEngine.Result secondaryConfirmation = secondaryConfirmation(
+                securityId, forceRefresh, completedBars, evaluation.getAction(), config);
         QuantTradabilityEvaluator.Result tradability = quantTradabilityEvaluator.evaluate(
                 security, snapshot, completedBars, config, evaluation.getAction(), priceBasisValid, dataValid);
         QuantIntradayDecisionEntity previous = latestDecision(employeeId, securityId);
 
         QuantIntradayDecisionVO result = buildResult(employeeId, security, config, daily, snapshot,
-                feature, completedBars, position, evaluation, tradability, basis, previous, dataValid);
+                feature, completedBars, position, evaluation, secondaryConfirmation,
+                tradability, basis, previous, dataValid);
         persist(employeeId, result, config);
         return ResponseDTO.ok(result);
     }
@@ -129,7 +132,9 @@ public class QuantIntradayDecisionService {
     private QuantIntradayDecisionVO buildResult(Long employeeId, QuantSecurityEntity security,
             QuantIntradayStrategyConfigEntity config, StockDecisionVO daily, RealtimeMarketSnapshotVO snapshot,
             QuantIntradayFeatureVO feature, List<MinuteKlineVO> completedBars, QuantPositionEntity position,
-            QuantIntradayDecisionEngine.Evaluation evaluation, QuantTradabilityEvaluator.Result tradability,
+            QuantIntradayDecisionEngine.Evaluation evaluation,
+            QuantIntradaySecondaryConfirmationEngine.Result secondaryConfirmation,
+            QuantTradabilityEvaluator.Result tradability,
             QuantAdjustFactorSnapshotEntity basis, QuantIntradayDecisionEntity previous, boolean dataValid) {
         QuantIntradayDecisionVO result = new QuantIntradayDecisionVO();
         LocalDateTime now = LocalDateTime.now();
@@ -175,10 +180,13 @@ public class QuantIntradayDecisionService {
         result.setRecommendedTradeQuantity(quantity.stripTrailingZeros());
         result.setRecommendedTradeAmount(money(currentPrice == null ? ZERO : currentPrice.multiply(quantity)));
         applyIntradayBuyGate(employeeId, result, currentPrice, held, config);
+        applySecondaryConfirmation(result, config, evaluation.getAction(), secondaryConfirmation);
         boolean duplicateSignal = recentDuplicate(employeeId, security.getSecurityId(), result.getAction(), config);
         if (duplicateSignal) result.getWarnings().add(0, "相同盘中交易信号仍在冷却期内，本次只刷新观察，不重复形成操作参考");
         boolean referenceAllowed = quantIntradayDecisionEngine.isTradeReference(result.getAction()) && dataValid
                 && QuantMarketSession.isContinuousTrading(result.getMarketStatus()) && tradability.isExecutable() && quantity.signum() > 0;
+        referenceAllowed = referenceAllowed && QuantIntradaySecondaryConfirmationEngine.allowsReference(
+                Boolean.TRUE.equals(config.getShadowModeFlag()), evaluation.getAction(), secondaryConfirmation);
         if (Boolean.TRUE.equals(config.getShadowModeFlag())) referenceAllowed = false;
         if (duplicateSignal) referenceAllowed = false;
         result.setTradeReferenceAllowed(referenceAllowed);
@@ -187,6 +195,64 @@ public class QuantIntradayDecisionService {
             result.getRisks().add(0, "已触发退出条件，但当前可卖数量为0，可能受A股T+1限制");
         }
         return result;
+    }
+
+    private QuantIntradaySecondaryConfirmationEngine.Result secondaryConfirmation(
+            Long securityId, boolean forceRefresh, List<MinuteKlineVO> mainBars,
+            String action, QuantIntradayStrategyConfigEntity config) {
+        if (!quantIntradayDecisionEngine.isTradeReference(action)) {
+            return QuantIntradaySecondaryConfirmationEngine.Result.notApplicable();
+        }
+        if (mainBars == null || mainBars.isEmpty()) {
+            return QuantIntradaySecondaryConfirmationEngine.Result.unavailable();
+        }
+        MinuteKlineVO signalBar = mainBars.get(mainBars.size() - 1);
+        LocalDateTime signalTime = signalBar.getBarEnd() == null ? signalBar.getTime() : signalBar.getBarEnd();
+        if (signalTime == null) return QuantIntradaySecondaryConfirmationEngine.Result.unavailable();
+        try {
+            RealtimeMarketSnapshotVO oneMinuteSnapshot = quantRealtimeMarketService
+                    .getSnapshot(securityId, "1", forceRefresh).getData();
+            if (oneMinuteSnapshot == null) return QuantIntradaySecondaryConfirmationEngine.Result.unavailable();
+            quantMinuteBarService.persistSnapshot(oneMinuteSnapshot);
+            List<MinuteKlineVO> oneMinuteBars = quantMinuteBarService.completedBars(oneMinuteSnapshot);
+            LocalDateTime asOfTime = oneMinuteBars == null || oneMinuteBars.isEmpty() ? null
+                    : barEnd(oneMinuteBars.get(oneMinuteBars.size() - 1));
+            return QuantIntradaySecondaryConfirmationEngine.evaluate(oneMinuteBars, signalTime, asOfTime,
+                    action, value(config.getConfirmBars(), 2));
+        } catch (RuntimeException ignored) {
+            return QuantIntradaySecondaryConfirmationEngine.Result.unavailable();
+        }
+    }
+
+    private void applySecondaryConfirmation(QuantIntradayDecisionVO result,
+            QuantIntradayStrategyConfigEntity config, String rawAction,
+            QuantIntradaySecondaryConfirmationEngine.Result confirmation) {
+        boolean shadowMode = Boolean.TRUE.equals(config.getShadowModeFlag());
+        boolean required = QuantIntradaySecondaryConfirmationEngine.requiresBuyGate(shadowMode, rawAction);
+        boolean riskExit = isSellAction(rawAction);
+        result.setSecondaryConfirmationMode(required ? "BUY_GATE" : riskExit ? "RISK_EXIT_OBSERVE" : "SHADOW");
+        result.setSecondaryConfirmationStatus(confirmation == null ? "UNAVAILABLE" : confirmation.getStatus());
+        result.setSecondaryConfirmationBars(confirmation == null ? 0 : confirmation.getBarCount());
+        result.setSecondaryConfirmationTime(confirmation == null ? null : confirmation.getEvaluatedAt());
+        result.setSecondaryConfirmationNote(confirmation == null ? "1分钟确认不可用" : confirmation.getNote());
+        boolean passed = QuantIntradaySecondaryConfirmationEngine.allowsReference(shadowMode, rawAction, confirmation);
+        result.setSecondaryConfirmationPassed(passed);
+        if (required && !passed) {
+            String reason = "新增买入等待信号后的1分钟连续确认：" + result.getSecondaryConfirmationNote();
+            result.setTradability("SECONDARY_CONFIRMATION_BLOCKED");
+            result.setExecutable(false);
+            result.setBlockReason(appendBlockReason(result.getBlockReason(), reason));
+            result.getWarnings().add(0, reason);
+            result.getReasons().add(reason);
+        } else if (required) {
+            result.getReasons().add("新增买入1分钟二次确认通过：" + result.getSecondaryConfirmationNote());
+        } else if (riskExit && confirmation != null) {
+            result.getReasons().add("1分钟确认仅作退出证据，不阻断减仓、止损或退出：" + confirmation.getNote());
+        }
+    }
+
+    private LocalDateTime barEnd(MinuteKlineVO bar) {
+        return bar == null ? null : bar.getBarEnd() == null ? bar.getTime() : bar.getBarEnd();
     }
 
     private QuantAdjustFactorSnapshotEntity capturePriceBasis(Long securityId, StockDecisionVO daily,

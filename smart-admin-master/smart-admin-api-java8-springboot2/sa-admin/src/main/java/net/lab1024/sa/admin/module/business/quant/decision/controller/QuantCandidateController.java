@@ -6,6 +6,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.CandidateQueryForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidateForwardValidationVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidatePoolVO;
+import net.lab1024.sa.admin.module.business.quant.decision.service.QuantCandidateOutcomeService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantCandidateForwardValidationService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantCandidateService;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
@@ -30,6 +31,9 @@ public class QuantCandidateController {
     @Resource
     private QuantCandidateForwardValidationService forwardValidationService;
 
+    @Resource
+    private QuantCandidateOutcomeService outcomeService;
+
     @PostMapping("/scan")
     @Operation(summary = "扫描量化候选池", description = "扫描本地已有的前复权日K，按技术评分、流动性和板块资金共振筛选A股或ETF。")
     @SaCheckPermission("quant:decision:analyze")
@@ -38,10 +42,20 @@ public class QuantCandidateController {
     }
 
     @GetMapping("/forward-validation")
-    @Operation(summary = "正式候选前向验证", description = "汇总系统每日正式候选的5/10/20交易日真实收益、行业基准、失效原因和挑战者旁路结果。")
+    @Operation(summary = "正式候选前向验证", description = "汇总系统每日正式候选的5/10/20交易日真实收益、跨行业两周模拟观察、行业基准、失效原因和挑战者旁路结果。")
     @SaCheckPermission("quant:decision:analyze")
     public ResponseDTO<CandidateForwardValidationVO> forwardValidation(
             @RequestParam(defaultValue = "STOCK") String securityType,
             @RequestParam(defaultValue = "180") Integer lookbackDays) {
         return ResponseDTO.ok(forwardValidationService.summary(securityType, lookbackDays));
-    }}
+    }
+
+    @PostMapping("/forward-validation/fill")
+    @Operation(summary = "立即回填正式候选前向结果", description = "补齐已成熟正式候选的5/10/20交易日结果；单条失败会保留审计并继续处理，不阻断后续候选。")
+    @SaCheckPermission("quant:decision:analyze")
+    public ResponseDTO<QuantCandidateOutcomeService.FillResult> fillForwardOutcomes(
+            @RequestParam(defaultValue = "2000") Integer limit) {
+        int safeLimit = limit == null ? 2000 : Math.max(100, Math.min(limit, 5000));
+        return ResponseDTO.ok(outcomeService.fillPending(safeLimit));
+    }
+}

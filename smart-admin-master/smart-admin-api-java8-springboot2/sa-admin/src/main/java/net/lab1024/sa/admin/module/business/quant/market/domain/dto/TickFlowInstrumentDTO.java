@@ -15,6 +15,10 @@ public class TickFlowInstrumentDTO {
     private String exchange;
     private String region;
     private LocalDate listingDate;
+    /** 交易所公开的终止上市或暂停上市生效日期，仅退市历史标的返回。 */
+    private LocalDate delistingDate;
+    /** DELISTED/SUSPENDED，用于区分交易所原始日期含义。 */
+    private String delistingStatus;
     private Boolean listedFlag;
     private String industryCode;
     private String industryName;

@@ -4,10 +4,342 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from app.security_sync_service import SecuritySyncDataService
+from app.security_sync_service import SecuritySyncDataError, SecuritySyncDataService
+from app.market_service import normalize_symbol
 
 
 class SecuritySyncDataServiceTest(unittest.TestCase):
+    def test_financial_disclosures_keep_only_actual_dates(self):
+        frame = pd.DataFrame(
+            [
+                ["000001", "平安银行", "2026-03-01", None, None, None, "2026-03-21"],
+                ["600000", "浦发银行", "2026-03-02", None, None, None, None],
+            ],
+            columns=["代码", "简称", "首次预约", "初次变更", "二次变更", "三次变更", "实际披露"],
+        )
+
+        items = SecuritySyncDataService._normalize_financial_disclosures(
+            frame, date(2025, 12, 31)
+        )
+
+        self.assertEqual(1, len(items))
+        self.assertEqual("000001", items[0]["code"])
+        self.assertEqual("2025-12-31", items[0]["reportDate"])
+        self.assertEqual("2026-03-21", items[0]["disclosureDate"])
+
+    def test_financial_disclosures_reject_non_quarter_end(self):
+        with self.assertRaises(SecuritySyncDataError):
+            SecuritySyncDataService._parse_financial_report_date("2025-12-30")
+
+    def test_status_windows_keep_each_stock_inside_its_real_lifecycle(self):
+        windows = SecuritySyncDataService._parse_status_windows(
+            ["600000.SH", "688001.SH"],
+            date(2022, 1, 1),
+            date(2026, 1, 1),
+            ["688001.SH~2024-03-08~2026-01-01"],
+        )
+
+        self.assertEqual((date(2022, 1, 1), date(2026, 1, 1)), windows["600000.SH"])
+        self.assertEqual((date(2024, 3, 8), date(2026, 1, 1)), windows["688001.SH"])
+
+    def test_status_windows_reject_dates_outside_batch(self):
+        with self.assertRaisesRegex(SecuritySyncDataError, "批次日期范围"):
+            SecuritySyncDataService._parse_status_windows(
+                ["688001.SH"],
+                date(2022, 1, 1),
+                date(2026, 1, 1),
+                ["688001.SH~2021-12-31~2026-01-01"],
+            )
+
+    def test_legacy_pipe_status_window_remains_compatible(self):
+        windows = SecuritySyncDataService._parse_status_windows(
+            ["688001.SH"], date(2022, 1, 1), date(2026, 1, 1),
+            ["688001.SH|2024-03-08|2026-01-01"],
+        )
+
+        self.assertEqual((date(2024, 3, 8), date(2026, 1, 1)), windows["688001.SH"])
+
+    def test_double_encoded_legacy_status_window_remains_compatible(self):
+        windows = SecuritySyncDataService._parse_status_windows(
+            ["688001.SH"], date(2022, 1, 1), date(2026, 1, 1),
+            ["688001.SH%7C2024-03-08%7C2026-01-01"],
+        )
+
+        self.assertEqual((date(2024, 3, 8), date(2026, 1, 1)), windows["688001.SH"])
+
+    def test_bare_920_code_is_normalized_as_beijing_stock(self):
+        self.assertEqual(("920000", "920000.BJ"), normalize_symbol("920000"))
+
+    def test_baostock_status_rows_are_compressed_by_state_changes(self):
+        frame = pd.DataFrame(
+            [
+                {"date": "2022-01-04", "isST": "0"},
+                {"date": "2022-01-05", "isST": "0"},
+                {"date": "2022-01-06", "isST": "1"},
+                {"date": "2022-01-10", "isST": "1"},
+                {"date": "2022-01-11", "isST": "0"},
+            ]
+        )
+
+        result = SecuritySyncDataService._normalize_baostock_status_segments(frame)
+
+        self.assertEqual(3, len(result))
+        self.assertEqual("2022-01-04", result[0]["effectiveStartDate"])
+        self.assertEqual("2022-01-05", result[0]["effectiveEndDate"])
+        self.assertFalse(result[0]["stFlag"])
+        self.assertEqual("2022-01-06", result[1]["effectiveStartDate"])
+        self.assertEqual("2022-01-10", result[1]["effectiveEndDate"])
+        self.assertTrue(result[1]["stFlag"])
+        self.assertEqual("2022-01-11", result[2]["effectiveEndDate"])
+
+    def test_baostock_status_batch_keeps_other_symbols_after_one_failure(self):
+        class LoginResult:
+            error_code = "0"
+            error_msg = ""
+
+        service = SecuritySyncDataService()
+        with patch("app.security_sync_service.bs.login", return_value=LoginResult()), patch(
+            "app.security_sync_service.bs.logout"
+        ), patch.object(
+            service,
+            "_query_baostock_status_history",
+            side_effect=[
+                {"symbol": "600000.SH", "segments": [{"stFlag": False}], "error": None},
+                SecuritySyncDataError("无覆盖"),
+                {"symbol": "000001.SZ", "segments": [{"stFlag": False}], "error": None},
+            ],
+        ):
+            result = service._load_baostock_status_histories(
+                ["600000.SH", "430001.BJ", "000001.SZ"],
+                date(2022, 1, 1),
+                date(2022, 12, 31),
+            )
+
+        self.assertEqual(2, result["succeededCount"])
+        self.assertEqual(1, result["failedCount"])
+        self.assertEqual("430001.BJ", result["items"][1]["symbol"])
+        self.assertIn("无覆盖", result["items"][1]["error"])
+
+    def test_szse_name_changes_build_reliable_st_periods(self):
+        frame = pd.DataFrame([
+            ["2018-06-15", "000503", "海虹控股", "ST 海 虹"],
+            ["2020-03-21", "000503", "ST 海 虹", "海虹控股"],
+            ["2024-05-06", "000503", "海虹控股", "*ST海虹"],
+        ], columns=["变更日期", "证券代码", "变更前简称", "变更后简称"])
+        events = SecuritySyncDataService._normalize_szse_name_change_events(frame)
+
+        result = SecuritySyncDataService._query_szse_name_status_history(
+            "000503.SZ", events, date(2019, 1, 1), date(2025, 1, 1)
+        )
+
+        self.assertEqual(3, len(result["segments"]))
+        self.assertTrue(result["segments"][0]["stFlag"])
+        self.assertEqual("2020-03-20", result["segments"][0]["effectiveEndDate"])
+        self.assertFalse(result["segments"][1]["stFlag"])
+        self.assertEqual("2024-05-06", result["segments"][2]["effectiveStartDate"])
+        self.assertTrue(result["segments"][2]["stFlag"])
+
+    def test_szse_name_change_fallback_keeps_unsupported_market_as_failure(self):
+        login = type("LoginResult", (), {"error_code": "1001", "error_msg": "blocked"})()
+        events = {"000001": [{
+            "date": date(2012, 8, 2),
+            "previousName": "深发展Ａ",
+            "nextName": "平安银行",
+        }]}
+        service = SecuritySyncDataService()
+        with patch("app.security_sync_service.bs.login", return_value=login), patch.object(
+            service, "_get_szse_name_change_events", return_value=events
+        ):
+            result = service._load_baostock_status_histories(
+                ["000001.SZ", "600000.SH"], date(2022, 1, 1), date(2022, 12, 31)
+            )
+
+        self.assertEqual("EXCHANGE", result["provider"])
+        self.assertEqual(1, result["succeededCount"])
+        self.assertEqual(1, result["failedCount"])
+        self.assertEqual("SZSE", result["items"][0]["provider"])
+        self.assertFalse(result["items"][0]["segments"][0]["stFlag"])
+        self.assertIn("上交所", result["items"][1]["error"])
+
+    def test_baostock_login_failure_opens_circuit_for_following_batches(self):
+        login = type("LoginResult", (), {"error_code": "1001", "error_msg": "blocked"})()
+        events = {"000001": [{
+            "date": date(2012, 8, 2),
+            "previousName": "深发展Ａ",
+            "nextName": "平安银行",
+        }]}
+        service = SecuritySyncDataService()
+        with patch("app.security_sync_service.bs.login", return_value=login) as baostock_login, patch.object(
+            service, "_get_szse_name_change_events", return_value=events
+        ):
+            first = service._load_baostock_status_histories(
+                ["000001.SZ"], date(2022, 1, 1), date(2022, 12, 31)
+            )
+            second = service._load_baostock_status_histories(
+                ["000001.SZ"], date(2022, 1, 1), date(2022, 12, 31)
+            )
+
+        self.assertEqual(1, baostock_login.call_count)
+        self.assertEqual("EXCHANGE", first["provider"])
+        self.assertEqual("EXCHANGE", second["provider"])
+        self.assertEqual("SZSE", first["items"][0]["provider"])
+        self.assertIn("5分钟熔断", second["warnings"][0])
+
+    def test_sse_status_event_title_only_accepts_effective_changes(self):
+        accepted = SecuritySyncDataService._is_sse_status_event_title
+
+        self.assertTrue(accepted("关于实施退市风险警示的公告"))
+        self.assertTrue(accepted("关于撤销其他风险警示的公告"))
+        self.assertFalse(accepted("关于可能被实施退市风险警示的提示公告"))
+        self.assertFalse(accepted("关于申请撤销风险警示的公告"))
+        self.assertFalse(accepted("申请撤销风险警示事项的进展公告"))
+
+    def test_sse_risk_events_expand_pages_filter_attachments_and_deduplicate(self):
+        service = SecuritySyncDataService()
+        first_page = {
+            "result": [[
+                {"SECURITY_CODE": "600234", "SSEDATE": 20240429,
+                 "TITLE": "关于实施退市风险警示的公告", "URL": "/a.pdf", "ORG_FILE_TYPE": "0"},
+                {"SECURITY_CODE": "600234", "SSEDATE": "2024-04-29",
+                 "TITLE": "关于实施退市风险警示的公告", "URL": "/a.pdf", "ORG_FILE_TYPE": "0"},
+                {"SECURITY_CODE": "600234", "SSEDATE": "2024-04-29",
+                 "TITLE": "关于实施退市风险警示的附件", "URL": "/attachment.pdf", "ORG_FILE_TYPE": "1"},
+            ]],
+            "pageHelp": {"pageCount": 2},
+        }
+        second_page = {
+            "result": [{"SECURITY_CODE": "600234", "SSEDATE": "2024-05-06",
+                        "TITLE": "关于申请撤销退市风险警示的公告", "URL": "/b.pdf", "ORG_FILE_TYPE": 0}],
+            "pageHelp": {"pageCount": 2},
+        }
+        with patch.object(service, "_request_sse_json", side_effect=[first_page, second_page]):
+            with patch.object(service, "_throttle"):
+                result = service._get_sse_risk_events(date(2024, 5, 1), date(2024, 5, 2))
+
+        self.assertEqual(1, len(result["600234"]))
+        self.assertEqual(date(2024, 4, 29), result["600234"][0]["date"])
+
+    def test_sse_no_event_still_builds_one_official_status_segment(self):
+        service = SecuritySyncDataService()
+        with patch.object(service, "_find_sse_name_observation", side_effect=[
+            {"date": date(2024, 1, 2), "name": "浦发银行"},
+            {"date": date(2024, 12, 31), "name": "浦发银行"},
+        ]):
+            result = service._query_sse_name_status_history(
+                "600000.SH", {}, date(2024, 1, 1), date(2024, 12, 31)
+            )
+
+        self.assertEqual(1, len(result["segments"]))
+        self.assertFalse(result["segments"][0]["stFlag"])
+        self.assertEqual("2024-01-02", result["firstObservationDate"])
+        self.assertEqual("2024-12-31", result["lastObservationDate"])
+
+    def test_sse_event_uses_daily_name_change_as_effective_boundary(self):
+        service = SecuritySyncDataService()
+        event = {"date": date(2024, 4, 29), "title": "关于实施退市风险警示的公告", "url": "/a.pdf"}
+        with patch.object(service, "_find_sse_name_observation", side_effect=[
+            {"date": date(2024, 1, 2), "name": "科新发展"},
+            {"date": date(2024, 12, 31), "name": "*ST科新"},
+        ]), patch.object(service, "_find_sse_status_change", return_value={
+            "date": date(2024, 4, 30), "name": "*ST科新"
+        }):
+            result = service._query_sse_name_status_history(
+                "600234.SH", {"600234": [event]}, date(2024, 1, 1), date(2024, 12, 31)
+            )
+
+        self.assertEqual(2, len(result["segments"]))
+        self.assertEqual("2024-04-29", result["segments"][0]["effectiveEndDate"])
+        self.assertEqual("2024-04-30", result["segments"][1]["effectiveStartDate"])
+        self.assertTrue(result["segments"][1]["stFlag"])
+
+    def test_exchange_fallback_keeps_item_provider_for_mixed_markets(self):
+        service = SecuritySyncDataService()
+        segment = [{"effectiveStartDate": "2024-01-02", "effectiveEndDate": "2024-12-31",
+                    "listedFlag": True, "stFlag": False}]
+        with patch.object(service, "_get_szse_name_change_events", return_value={"000001": [{}]}), \
+                patch.object(service, "_get_sse_risk_events", return_value={}), \
+                patch.object(service, "_query_szse_name_status_history", return_value={
+                    "symbol": "000001.SZ", "segments": segment, "error": None
+                }), patch.object(service, "_query_sse_name_status_history", return_value={
+                    "symbol": "600000.SH", "segments": segment, "error": None
+                }):
+            result = service._load_exchange_status_histories(
+                ["000001.SZ", "600000.SH"], date(2024, 1, 1), date(2024, 12, 31), "fallback"
+            )
+
+        self.assertEqual("EXCHANGE", result["provider"])
+        self.assertEqual(["SZSE", "SSE"], [item["provider"] for item in result["items"]])
+        self.assertEqual(2, result["succeededCount"])
+
+    def test_exchange_fallback_uses_per_symbol_listing_and_exit_boundaries(self):
+        service = SecuritySyncDataService()
+        segment = [{"effectiveStartDate": "2024-03-08", "effectiveEndDate": "2025-06-30",
+                    "listedFlag": True, "stFlag": False}]
+        windows = {"688001.SH": (date(2024, 3, 8), date(2025, 6, 30))}
+        with patch.object(service, "_get_sse_risk_events", return_value={}) as events, \
+                patch.object(service, "_query_sse_name_status_history", return_value={
+                    "symbol": "688001.SH", "segments": segment, "error": None
+                }) as query:
+            result = service._load_exchange_status_histories(
+                ["688001.SH"], date(2022, 1, 1), date(2026, 1, 1), "fallback", windows
+            )
+
+        events.assert_called_once_with(date(2024, 3, 8), date(2025, 6, 30))
+        query.assert_called_once_with(
+            "688001.SH", {}, date(2024, 3, 8), date(2025, 6, 30)
+        )
+        self.assertEqual(1, result["succeededCount"])
+
+    def test_partial_baostock_failure_is_recovered_by_exchange(self):
+        class LoginResult:
+            error_code = "0"
+            error_msg = ""
+
+        service = SecuritySyncDataService()
+        successful = {
+            "symbol": "600000.SH", "provider": "BaoStock",
+            "segments": [{"stFlag": False}], "error": None,
+        }
+        failed = {"symbol": "688001.SH", "segments": [], "error": "no rows"}
+        recovered = {
+            "provider": "EXCHANGE", "warnings": [],
+            "items": [{
+                "symbol": "688001.SH", "provider": "SSE",
+                "segments": [{"stFlag": False}], "error": None,
+            }],
+        }
+        with patch("app.security_sync_service.bs.login", return_value=LoginResult()), \
+                patch("app.security_sync_service.bs.logout"), \
+                patch.object(service, "_query_baostock_status_history",
+                             side_effect=[successful, failed]), \
+                patch.object(service, "_load_exchange_status_histories",
+                             return_value=recovered) as fallback:
+            result = service._load_baostock_status_histories(
+                ["600000.SH", "688001.SH"], date(2022, 1, 1), date(2026, 1, 1)
+            )
+
+        self.assertEqual(2, result["succeededCount"])
+        self.assertEqual("SSE", result["items"][1]["provider"])
+        fallback.assert_called_once()
+
+    def test_sse_history_rejects_missing_boundary_observation(self):
+        service = SecuritySyncDataService()
+        with patch.object(service, "_find_sse_name_observation", side_effect=[None, None]):
+            with self.assertRaisesRegex(SecuritySyncDataError, "边界"):
+                service._query_sse_name_status_history(
+                    "600000.SH", {}, date(2024, 1, 1), date(2024, 12, 31)
+                )
+
+    def test_szse_name_change_chain_gap_is_rejected(self):
+        events = {"000005": [
+            {"date": date(2021, 5, 6), "previousName": "世纪星源", "nextName": "ST星源"},
+            {"date": date(2022, 5, 6), "previousName": "其他名称", "nextName": "*ST星源"},
+        ]}
+        with self.assertRaisesRegex(SecuritySyncDataError, "不连续"):
+            SecuritySyncDataService._query_szse_name_status_history(
+                "000005.SZ", events, date(2022, 1, 1), date(2023, 1, 1)
+            )
+
     def test_baostock_industries_normalizes_snapshot_and_quality_counts(self):
         class Result:
             error_code = "0"
@@ -241,6 +573,34 @@ class SecuritySyncDataServiceTest(unittest.TestCase):
         self.assertEqual("1991-04-03", items[0]["listingDate"])
         self.assertEqual("货币金融服务", items[0]["industryName"])
         self.assertTrue(items[0]["listedFlag"])
+
+    def test_exchange_delisted_frame_keeps_official_effective_date(self):
+        frame = pd.DataFrame(
+            [["000003", "PT金田Ａ", "1991-01-14", "2002-06-14"]],
+            columns=["证券代码", "证券简称", "上市日期", "终止上市日期"],
+        )
+
+        items = SecuritySyncDataService._normalize_exchange_stock_frame(
+            frame, "SZ", "DELISTED", False
+        )
+
+        self.assertEqual("000003.SZ", items[0]["symbol"])
+        self.assertEqual("2002-06-14", items[0]["delistingDate"])
+        self.assertEqual("DELISTED", items[0]["delistingStatus"])
+        self.assertFalse(items[0]["listedFlag"])
+
+    def test_exchange_suspended_frame_distinguishes_suspension_date(self):
+        frame = pd.DataFrame(
+            [["600001", "邯郸钢铁", "1998-01-22", "2009-12-29"]],
+            columns=["公司代码", "公司简称", "上市日期", "暂停上市日期"],
+        )
+
+        items = SecuritySyncDataService._normalize_exchange_stock_frame(
+            frame, "SH", "DELISTED", False
+        )
+
+        self.assertEqual("2009-12-29", items[0]["delistingDate"])
+        self.assertEqual("SUSPENDED", items[0]["delistingStatus"])
 
     def test_cninfo_industry_history_keeps_uniform_official_standards(self):
         frame = pd.DataFrame(

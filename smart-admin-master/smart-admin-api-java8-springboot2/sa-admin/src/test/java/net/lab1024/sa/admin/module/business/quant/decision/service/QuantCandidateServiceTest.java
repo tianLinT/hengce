@@ -7,6 +7,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.dto.CandidateQ
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.CandidateQueryForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidatePoolVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayerValidationResultVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeQuoteVO;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
@@ -33,11 +34,15 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 @ExtendWith(MockitoExtension.class)
 class QuantCandidateServiceTest {
@@ -84,6 +89,8 @@ class QuantCandidateServiceTest {
         assertTrue(result.getCandidates().get(0).getTotalScore() >= 70);
         assertEquals("未匹配强流入板块", result.getCandidates().get(0).getCapitalFlowStatus());
         assertEquals(1, result.getLocalDataSecurityCount());
+        assertEquals("MISSING", result.getMultiHorizonEvidenceStatus());
+        assertTrue(result.getMultiHorizonEvidenceNote().contains("不可用"));
         assertTrue(result.getDiagnostics().stream().anyMatch(item -> item.contains("最高综合评分")));
     }
 
@@ -131,6 +138,34 @@ class QuantCandidateServiceTest {
 
         assertEquals(1, result.getQualifiedCount());
         assertEquals(0, result.getExcludedNameCount());
+    }
+
+    @Test
+    void unqualifiedEvidenceMustKeepCandidatesObserveOnlyAndSkipFormalSnapshot() {
+        List<CandidateQuoteRowDTO> rows = uptrendRows(80);
+        mockCandidateRows(rows);
+        when(quantFundFlowService.topInflowSectors(8)).thenReturn(Collections.emptyList());
+        QuantCandidateEvidenceService evidenceService = mock(QuantCandidateEvidenceService.class);
+        QuantCandidateRankSnapshotService snapshotService = mock(QuantCandidateRankSnapshotService.class);
+        FactorLayerValidationResultVO validation = new FactorLayerValidationResultVO();
+        validation.setMethodVersion(QuantFactorLayerValidationService.METHOD_VERSION);
+        when(evidenceService.load(any(), eq("STOCK"))).thenReturn(
+                QuantCandidateEvidenceService.LoadResult.unqualified(validation, "固定留出未通过"));
+        when(snapshotService.load(any(), any(), eq("STOCK"), any(LocalDate.class), anyList()))
+                .thenReturn(new QuantCandidateRankSnapshotService.HistoryResult(Collections.emptyMap(), true));
+        ReflectionTestUtils.setField(service, "candidateEvidenceService", evidenceService);
+        ReflectionTestUtils.setField(service, "candidateRankSnapshotService", snapshotService);
+
+        CandidatePoolVO result = service.scan(new CandidateQueryForm()).getData();
+
+        assertEquals("UNQUALIFIED", result.getMultiHorizonEvidenceStatus());
+        assertFalse(result.getBuyAllowed());
+        assertTrue(result.getBuyBlockReason().contains("固定留出未通过"));
+        assertEquals("仅观察", result.getCandidates().get(0).getCandidateLevel());
+        assertEquals(result.getCandidates().get(0).getRawRecommendationScore(),
+                result.getCandidates().get(0).getRecommendationScore());
+        assertEquals(BigDecimal.ZERO.setScale(2), result.getCandidates().get(0).getTurnoverPenalty());
+        verify(snapshotService, never()).save(any(), any(), any(), any(), any(), anyList(), anyList());
     }
     @Test
     void shouldReScoreCloseCandidatesWithRealtimeQuoteDuringTradingSession() {

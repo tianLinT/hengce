@@ -20,9 +20,10 @@
       <span>盘中正式日K检查到上一交易日</span>
     </div>
     <div class="status-history-coverage">
-      <div><strong>历史状态可靠覆盖 {{ statusCoverage.coveragePct || 0 }}%</strong><span>{{ statusCoverage.startDate || '--' }} 至 {{ statusCoverage.endDate || '--' }}</span><a-tag v-if="statusCoverage.partialResult" color="orange">部分结果</a-tag><a-button type="text" size="small" :loading="statusCoverageRefreshing" @click="loadStatusCoverage">刷新</a-button></div>
+      <div><strong>历史状态完整连续覆盖 {{ statusCoverage.coveragePct || 0 }}%</strong><span>{{ statusCoverage.startDate || '--' }} 至 {{ statusCoverage.endDate || '--' }}</span><a-tag v-if="statusCoverage.partialResult" color="orange">部分结果</a-tag><a-button type="text" size="small" :loading="statusCoverageRefreshing" @click="loadStatusCoverage">刷新</a-button></div>
       <a-range-picker v-model:value="statusCoverageRange" :disabled-date="disableIndustryDate" size="small" style="width:100%;margin-top:7px" @change="loadStatusCoverage" />
-      <p>在市股票 {{ statusCoverage.coveredStockCount || 0 }}/{{ statusCoverage.listedStockCount || 0 }} · 可靠记录 {{ statusCoverage.reliableRecordCount || 0 }} · 推断记录 {{ statusCoverage.inferredRecordCount || 0 }}</p>
+      <p>完整 {{ statusCoverage.coveredStockCount || 0 }} · 部分 {{ statusCoverage.partialCoveredStockCount || 0 }} · 缺失 {{ statusCoverage.missingStockCount || 0 }} · 需验证 {{ statusCoverage.requiredStockCount || 0 }}</p>
+      <p v-if="statusCoverage.earliestReliableDate || statusCoverage.unqueriedStockCount">最早可靠记录 {{ statusCoverage.earliestReliableDate || '--' }}<template v-if="statusCoverage.unqueriedStockCount"> · 未查询 {{ statusCoverage.unqueriedStockCount }}</template></p>
       <small>{{ statusCoverage.message || '历史ST/退市状态覆盖诊断' }}<template v-if="statusCoverage.totalBatchCount">（已查询 {{ statusCoverage.queriedBatchCount || 0 }}/{{ statusCoverage.totalBatchCount }} 批）</template></small>
     </div>
     <div class="financial-backfill">
@@ -35,6 +36,19 @@
         <a-button size="small" danger :disabled="!financialStatus.running" @click="stopFinancialBackfill">停止任务</a-button>
         <a-button size="small" type="text" :loading="financialRefreshing" @click="loadFinancialStatus">刷新</a-button>
       </div>
+    </div>
+    <div class="industry-backfill">
+      <div class="financial-head"><strong>历史ST状态回填</strong><span>{{ statusBackfill.message || 'BaoStock优先，沪深交易所官方证据回退' }}</span></div>
+      <a-range-picker v-model:value="statusBackfillRange" :disabled="statusBackfill.running" :disabled-date="disableIndustryDate" style="width:100%;margin-top:8px" />
+      <a-progress :percent="Number(statusBackfill.progressPct || 0)" :show-info="false" size="small" :status="statusBackfill.running ? 'active' : Number(statusBackfill.coveragePct || 0) >= 90 ? 'success' : 'normal'" />
+      <div class="financial-progress"><span>连续覆盖 {{ statusBackfill.coveragePct || 0 }}%</span><span>进度 {{ statusBackfill.processedCount || 0 }}/{{ statusBackfill.totalCount || 0 }}</span><span>成功 {{ statusBackfill.successCount || 0 }} · 失败 {{ statusBackfill.failedCount || 0 }}</span><span>BaoStock {{ statusBackfill.baostockSuccessCount || 0 }} · 深交所 {{ statusBackfill.szseSuccessCount || 0 }} · 上交所 {{ statusBackfill.sseSuccessCount || 0 }}</span><span>官方退市边界 {{ statusBackfill.officialExitCount || 0 }}</span><span>北交所暂不覆盖 {{ statusBackfill.fallbackUnsupportedMarketCount || 0 }}</span><span>已覆盖跳过 {{ statusBackfill.skippedCoveredCount || 0 }}</span></div>
+      <div class="financial-actions">
+        <a-button size="small" type="primary" :loading="statusBackfillLoading" :disabled="statusBackfill.running" @click="startStatusBackfill(false)">{{ statusBackfill.canResume ? '继续' : '开始' }}</a-button>
+        <a-button size="small" :disabled="statusBackfill.running || !statusBackfill.canRetry" @click="startStatusBackfill(true)">重试失败</a-button>
+        <a-button size="small" danger :disabled="!statusBackfill.running" @click="pauseStatusBackfill">暂停</a-button>
+        <a-button size="small" type="text" :loading="statusBackfillRefreshing" @click="loadStatusBackfill">刷新</a-button>
+      </div>
+      <small v-if="statusBackfill.lastError" class="industry-error">最近失败：{{ statusBackfill.lastError }}</small>
     </div>
     <div class="industry-backfill">
       <div class="financial-head"><strong>历史行业回填</strong><span>{{ industryStatus.message || '按月末观察日补齐历史行业，供回放使用' }}</span></div>
@@ -124,9 +138,14 @@ const coverage = reactive({ totalCount: 0, availableCount: 0, partialCount: 0, p
 const typeOptions = [{ label: 'A股', value: 'STOCK' }, { label: 'ETF', value: 'ETF' }, { label: '可转债', value: 'CONVERTIBLE_BOND' }, { label: '指数', value: 'INDEX' }, { label: '基金', value: 'FUND' }];
 const coverageTypes = computed(() => (coverage.typeCoverages || []).filter((item) => Number(item.totalCount || 0) > 0));
 const financialStatus = reactive({ running: false, coveragePct: 0, progressPct: 0, remainingCount: 0, estimatedRemainingSeconds: null, targetReached: false, phase: 'NOT_STARTED', processedCount: 0, totalCount: 0, successCount: 0, failedCount: 0, message: '' });
-const statusCoverage = reactive({ coveragePct: 0, listedStockCount: 0, coveredStockCount: 0, reliableRecordCount: 0, inferredRecordCount: 0, partialResult: false, queriedBatchCount: 0, totalBatchCount: 0, message: '' });
+const statusCoverage = reactive({ coveragePct: 0, listedStockCount: 0, requiredStockCount: 0, coveredStockCount: 0, partialCoveredStockCount: 0, missingStockCount: 0, unqueriedStockCount: 0, reliableRecordCount: 0, inferredRecordCount: 0, earliestReliableDate: '', partialResult: false, queriedBatchCount: 0, totalBatchCount: 0, message: '' });
 const statusCoverageRange = ref([dayjs().subtract(4, 'year'), dayjs().subtract(1, 'day')]);
 const statusCoverageRefreshing = ref(false);
+const statusBackfillEnd = dayjs().subtract(21, 'day');
+const statusBackfillRange = ref([statusBackfillEnd.subtract(4, 'year'), statusBackfillEnd]);
+const statusBackfill = reactive({ running: false, paused: false, canResume: false, canRetry: false, coveragePct: 0, progressPct: 0, totalCount: 0, processedCount: 0, successCount: 0, failedCount: 0, baostockSuccessCount: 0, szseSuccessCount: 0, sseSuccessCount: 0, officialExitCount: 0, fallbackUnsupportedMarketCount: 0, skippedCoveredCount: 0, lastError: '', message: '' });
+const statusBackfillLoading = ref(false);
+const statusBackfillRefreshing = ref(false);
 const industryStatus = reactive({ running: false, rangeStart: '', rangeEnd: '', stepMonths: 3, totalSnapshots: 0, processedSnapshots: 0, successSnapshots: 0, failedSnapshots: 0, currentSnapshotDate: '', lastError: '', message: '' });
 const industryRange = ref([dayjs().subtract(4, 'year'), dayjs().subtract(1, 'day')]);
 const industryStepMonths = ref(3);
@@ -149,7 +168,7 @@ async function query(append = false) {
     errorMessage.value = '';
     const r = await quantApi.securities(form), d = r.data || {};
     rows.value = append ? [...rows.value, ...(d.list || [])] : d.list || [];
-    total.value = d.total || rows.value.length; await Promise.all([loadCoverage(), loadStatusCoverage()]);
+    total.value = d.total || rows.value.length; await loadCoverage();
   } catch (error) {
     errorMessage.value = error?.msg || error?.message || '行情服务暂时不可用，请稍后重试。';
   } finally {
@@ -168,6 +187,23 @@ async function loadIndustryStatus() {
   industryRefreshing.value = true;
   try { Object.assign(industryStatus, (await quantApi.industryHistoryBackfillStatus()).data || {}); }
   catch (e) {} finally { industryRefreshing.value = false; }
+}
+async function loadStatusBackfill() {
+  statusBackfillRefreshing.value = true;
+  try { Object.assign(statusBackfill, (await quantApi.securityStatusHistoryBackfillStatus()).data || {}); }
+  catch (e) {} finally { statusBackfillRefreshing.value = false; }
+}
+async function startStatusBackfill(retryFailedOnly) {
+  if (!statusBackfillRange.value || statusBackfillRange.value.length !== 2) { message.warning('请选择历史ST状态回填区间'); return; }
+  statusBackfillLoading.value = true;
+  try {
+    const [startDate, endDate] = statusBackfillRange.value;
+    const result = await quantApi.securityStatusHistoryBackfillStart({ startDate: startDate.format('YYYY-MM-DD'), endDate: endDate.format('YYYY-MM-DD'), retryFailedOnly });
+    message.success(result?.msg || '历史ST状态回填已启动'); await loadStatusBackfill();
+  } catch (e) {} finally { statusBackfillLoading.value = false; }
+}
+async function pauseStatusBackfill() {
+  try { const result = await quantApi.securityStatusHistoryBackfillPause(); message.info(result?.msg || '暂停请求已提交'); await loadStatusBackfill(); } catch (e) {}
 }
 function disableIndustryDate(value) { return value && value.isAfter(dayjs().subtract(1, 'day'), 'day'); }
 async function startIndustryBackfill() {
@@ -211,7 +247,7 @@ function qualityMetrics(item) {
   if (!metrics.length && item.qualityStatus === 'COMPLETE') return [{ label: '无异常', value: '', className: 'ok' }];
   return metrics.length ? metrics.map(([label, value, className]) => ({ label, value, className })) : [{ label: '未检查明细', value: '', className: 'muted' }];
 }
-onMounted(() => { query(); loadFinancialStatus(); loadIndustryStatus(); financialTimer = window.setInterval(() => { loadFinancialStatus(); loadIndustryStatus(); }, 15000); });
+onMounted(() => { query(); loadStatusCoverage(); loadStatusBackfill(); loadFinancialStatus(); loadIndustryStatus(); financialTimer = window.setInterval(() => { loadStatusBackfill(); loadFinancialStatus(); loadIndustryStatus(); }, 15000); });
 onBeforeUnmount(() => { if (financialTimer) window.clearInterval(financialTimer); });
 </script>
 

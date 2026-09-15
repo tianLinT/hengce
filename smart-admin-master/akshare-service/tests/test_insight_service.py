@@ -79,13 +79,16 @@ class InsightDataServiceTest(unittest.TestCase):
         self.assertNotIn("相关信息", section["rows"][0])
 
     @patch("app.insight_service.ak.stock_financial_abstract")
-    def test_financial_keeps_latest_eight_periods(self, financial):
+    def test_financial_keeps_latest_twenty_periods(self, financial):
         columns = ["选项", "指标"] + [
             "20260331", "20251231", "20250930", "20250630", "20250331",
-            "20241231", "20240930", "20240630", "20240331",
+            "20241231", "20240930", "20240630", "20240331", "20231231",
+            "20230930", "20230630", "20230331", "20221231", "20220930",
+            "20220630", "20220331", "20211231", "20210930", "20210630",
+            "20210331",
         ]
         financial.return_value = pd.DataFrame(
-            [["常用指标", "归母净利润"] + list(range(9))],
+            [["常用指标", "归母净利润"] + list(range(21))],
             columns=columns,
         )
 
@@ -97,9 +100,27 @@ class InsightDataServiceTest(unittest.TestCase):
         )
 
         section = result["sections"][0]
-        self.assertEqual(10, len(section["columns"]))
-        self.assertNotIn("20240331", section["columns"])
+        self.assertEqual(22, len(section["columns"]))
+        self.assertNotIn("20210331", section["columns"])
         self.assertEqual("000001.SZ", result["symbol"])
+        self.assertEqual("AVAILABLE", section["status"])
+
+    @patch("app.insight_service.ak.stock_financial_abstract")
+    def test_financial_returns_structured_timeout_reason(self, financial):
+        financial.side_effect = TimeoutError("request timed out")
+
+        result = InsightDataService().company(
+            symbol="000001.SZ",
+            view="financial",
+            limit=100,
+            force_refresh=True,
+        )
+
+        section = result["sections"][0]
+        self.assertEqual("ERROR", section["status"])
+        self.assertEqual("TIMEOUT", section["errorCategory"])
+        self.assertEqual([], section["rows"])
+        self.assertIn("请求超时", result["warnings"][0])
 
 
     @patch("app.insight_service.ak.stock_fund_flow_industry")

@@ -16,7 +16,9 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 /** 日 K 短事务持久化，事务内不执行任何远程行情请求。 */
@@ -47,6 +49,51 @@ public class QuantKlinePersistenceService {
                 .filter(item -> item != null).max(LocalDate::compareTo).orElse(null);
         return new KlineSyncResultDTO(klines.size(), completedKlines.size(), earliestDate, latestDate,
                 null, null);
+    }
+
+    /**
+     * 将多只标的的日K合并到同一个短事务中，避免每只标的单独发起写库请求。
+     * 远程请求在事务外完成，批次失败时由上层按批次重试。
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = Exception.class)
+    public Map<Long, KlineSyncResultDTO> persistBatch(List<BatchItem> items) {
+        Map<Long, List<TickFlowKlineDTO>> completedBySecurity = new LinkedHashMap<>();
+        Map<Long, Integer> returnedBySecurity = new LinkedHashMap<>();
+        List<QuantDailyQuoteEntity> entities = new ArrayList<>();
+        for (BatchItem item : items) {
+            List<TickFlowKlineDTO> klines = item.getKlines() == null ? new ArrayList<>() : item.getKlines();
+            List<TickFlowKlineDTO> completed = klines.stream()
+                    .filter(kline -> dataQualityService.isCompletedDailyK(kline.getTradeDate()))
+                    .collect(Collectors.toList());
+            completedBySecurity.put(item.getSecurityId(), completed);
+            returnedBySecurity.put(item.getSecurityId(), klines.size());
+            entities.addAll(toEntities(item.getSecurityId(), item.getAdjustType(), completed));
+        }
+        for (int from = 0; from < entities.size(); from += QuantKlineSyncConstants.DATABASE_BATCH_SIZE) {
+            dailyQuoteDao.upsertBatch(entities.subList(from,
+                    Math.min(from + QuantKlineSyncConstants.DATABASE_BATCH_SIZE, entities.size())));
+        }
+
+        Map<Long, KlineSyncResultDTO> resultMap = new LinkedHashMap<>();
+        for (BatchItem item : items) {
+            List<TickFlowKlineDTO> completed = completedBySecurity.get(item.getSecurityId());
+            LocalDate earliestDate = completed.stream().map(TickFlowKlineDTO::getTradeDate)
+                    .filter(date -> date != null).min(LocalDate::compareTo).orElse(null);
+            LocalDate latestDate = completed.stream().map(TickFlowKlineDTO::getTradeDate)
+                    .filter(date -> date != null).max(LocalDate::compareTo).orElse(null);
+            resultMap.put(item.getSecurityId(), new KlineSyncResultDTO(
+                    returnedBySecurity.get(item.getSecurityId()), completed.size(), earliestDate, latestDate,
+                    null, null));
+        }
+        return resultMap;
+    }
+
+    @lombok.Data
+    @lombok.AllArgsConstructor
+    public static class BatchItem {
+        private Long securityId;
+        private String adjustType;
+        private List<TickFlowKlineDTO> klines;
     }
 
     private List<QuantDailyQuoteEntity> toEntities(Long securityId, String adjustType,

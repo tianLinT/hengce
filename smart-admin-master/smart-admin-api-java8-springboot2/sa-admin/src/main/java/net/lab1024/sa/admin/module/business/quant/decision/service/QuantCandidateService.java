@@ -218,20 +218,28 @@ public class QuantCandidateService {
         candidateCrossSectionService.rank(qualified, fullMarketComparable);
         QuantCandidateRankingStabilityEngine.Result stabilityResult =
                 new QuantCandidateRankingStabilityEngine.Result(Collections.emptyList(), Collections.emptyList(), false);
+        QuantCandidateEvidenceService.LoadResult evidenceLoad = fixedConfig == null
+                ? (candidateEvidenceService == null
+                    ? QuantCandidateEvidenceService.LoadResult.missing("候选证据服务不可用")
+                    : candidateEvidenceService.load(activeVersionId, securityType))
+                : QuantCandidateEvidenceService.LoadResult.simulation();
         boolean rankingHistoryAvailable = true;
         String strategyKey = activeVersionId == null ? "CURRENT" : "VERSION:" + activeVersionId;
         if (fixedConfig == null) {
             QuantFactorConfigEntity rankingConfig = factorConfigService == null ? null : factorConfigService.getConfig();
-            FactorLayerValidationResultVO validation = candidateEvidenceService == null
-                    ? null : candidateEvidenceService.latest(activeVersionId, securityType);
+            FactorLayerValidationResultVO validation = evidenceLoad.getValidation();
             QuantCandidateRankSnapshotService.HistoryResult history = candidateRankSnapshotService == null
                     ? new QuantCandidateRankSnapshotService.HistoryResult(Collections.emptyMap(), false)
                     : candidateRankSnapshotService.load(requestOwnerId(), strategyKey, securityType, completedDate,
                     qualified.stream().map(QuantCandidateVO::getSecurityId).filter(item -> item != null)
                             .collect(Collectors.toList()));
             rankingHistoryAvailable = history.isStorageAvailable();
-            stabilityResult = candidateRankingStabilityEngine.rank(
-                    qualified, rankingConfig, validation, history.getHistories(), fullMarketComparable);
+            if (validation == null) {
+                preserveCrossSectionRanking(qualified);
+            } else {
+                stabilityResult = candidateRankingStabilityEngine.rank(
+                        qualified, rankingConfig, validation, history.getHistories(), fullMarketComparable);
+            }
         } else {
             for (QuantCandidateVO candidate : qualified) {
                 candidate.setRawRecommendationScore(candidate.getRecommendationScore());
@@ -254,7 +262,7 @@ public class QuantCandidateService {
         List<QuantCandidateIndustryStatsVO> industryStats = buildIndustryStats(qualified, resultList);
         for (int i = 0; i < resultList.size(); i++) resultList.get(i).setRank(i + 1);
         if (fixedConfig == null && candidateRankSnapshotService != null && "CLOSE".equals(mode)
-                && fullMarketComparable) {
+                && fullMarketComparable && "AVAILABLE".equals(evidenceLoad.getStatus())) {
             rankingHistoryAvailable = candidateRankSnapshotService.save(
                     requestOwnerId(), strategyKey, activeVersionId, securityType,
                     completedDate, qualified, resultList) && rankingHistoryAvailable;
@@ -303,6 +311,9 @@ public class QuantCandidateService {
         result.setRankingMethodVersion(QuantCandidateRankingStabilityEngine.METHOD_VERSION);
         result.setRankingHistoryAvailable(rankingHistoryAvailable);
         result.setStrategyVersionId(activeVersionId);
+        result.setMultiHorizonEvidenceStatus(evidenceLoad.getStatus());
+        result.setMultiHorizonEvidenceMethodVersion(evidenceLoad.getMethodVersion());
+        result.setMultiHorizonEvidenceNote(evidenceLoad.getNote());
         result.setHorizonEvidences(stabilityResult.getHorizonEvidences());
         result.setGroupStabilities(stabilityResult.getGroupStabilities());
         result.setChallengerModelAvailable(mlResult.isModelAvailable());
@@ -325,13 +336,14 @@ public class QuantCandidateService {
                     + "只；本次入选覆盖" + selectedIndustryCount + "个行业，避免单一行业霸榜");
         }
         if (fixedConfig == null && !stabilityResult.isMultiHorizonAvailable()) {
-            result.getDiagnostics().add(0, "当前启用策略缺少至少两个有效的5/10/20日横截面验证周期，候选分未做多周期调整");
+            result.getDiagnostics().add(0, evidenceLoad.getNote() + "；当前缺少至少两个有效的5/10/20日验证周期，候选分未做多周期调整");
         }
         if (fixedConfig == null && !rankingHistoryAvailable) {
             result.getDiagnostics().add(0, "候选排名历史不可用，连续性和换手判断已降级；请执行20260829候选排名快照增量SQL");
         }
         if (fixedConfig == null && stabilityResult.isMultiHorizonAvailable()) {
-            result.getDiagnostics().add(0, "候选已按5/10/20日证据、连续观察、排名跳变和换手惩罚生成稳定推荐分");
+            result.getDiagnostics().add(0, "已使用" + evidenceLoad.getMethodVersion()
+                    + "的5/10/20日证据、连续观察、排名跳变和换手惩罚生成稳定推荐分");
         }
         if (fixedConfig == null && mlResult.isModelAvailable()) {
             result.getDiagnostics().add(0, "挑战者模型" + mlResult.getModelVersion() + "已旁路预测"
@@ -350,6 +362,7 @@ public class QuantCandidateService {
             }
         }
         applyPoolBuyGate(result, resultList, gateResult);
+        applyEvidenceQualificationGate(result, resultList, fixedConfig, evidenceLoad);
         result.setCandidates(resultList);
         return ResponseDTO.ok(result);
     }
@@ -857,6 +870,38 @@ public class QuantCandidateService {
             candidate.setBuyBlockReason(reason);
             candidate.setCandidateLevel("仅观察");
             candidate.getRisks().add(0, reason);
+        }
+    }
+
+    private void applyEvidenceQualificationGate(CandidatePoolVO pool, List<QuantCandidateVO> candidates,
+                                                QuantFactorConfigEntity fixedConfig,
+                                                QuantCandidateEvidenceService.LoadResult evidenceLoad) {
+        if (fixedConfig != null || evidenceLoad == null || "AVAILABLE".equals(evidenceLoad.getStatus())) return;
+        String reason = "当前验证证据未达到正式排序门槛：" + evidenceLoad.getNote();
+        pool.setBuyAllowed(false);
+        pool.setBuyBlockReason(StringUtils.isBlank(pool.getBuyBlockReason())
+                ? reason : pool.getBuyBlockReason() + "；" + reason);
+        pool.getDiagnostics().add(0, reason + "；本次列表仅作研究观察，不写入正式候选快照");
+        pool.setDataNote(StringUtils.defaultString(pool.getDataNote()) + " " + reason + "，候选仅作研究观察。");
+        for (QuantCandidateVO candidate : candidates) {
+            candidate.setBuyAllowed(false);
+            candidate.setBuyBlockReason(StringUtils.isBlank(candidate.getBuyBlockReason())
+                    ? reason : candidate.getBuyBlockReason() + "；" + reason);
+            candidate.setCandidateLevel("仅观察");
+            candidate.getRisks().add(0, reason);
+        }
+    }
+
+    private void preserveCrossSectionRanking(List<QuantCandidateVO> candidates) {
+        for (QuantCandidateVO candidate : candidates) {
+            candidate.setRawRecommendationScore(candidate.getRecommendationScore());
+            candidate.setStabilityAdjustedScore(candidate.getRecommendationScore());
+            candidate.setMultiHorizonScore(null);
+            candidate.setHorizonScores(Collections.emptyList());
+            candidate.setTurnoverPenalty(BigDecimal.ZERO.setScale(2));
+            candidate.setRecommendationConfidence(BigDecimal.ZERO.setScale(2));
+            candidate.setConfidenceLevel("LOW");
+            candidate.setStabilityStatus("EVIDENCE_MISSING");
         }
     }
 

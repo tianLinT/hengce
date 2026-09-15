@@ -6,6 +6,8 @@ import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantCandidateRankSnapshotDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantCandidateRankSnapshotEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidateForwardValidationVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
@@ -23,11 +25,15 @@ public class QuantCandidateForwardValidationService {
     private static final int BASELINE_DRIFT_DAYS = 60;
     private static final int MIN_DRIFT_WINDOW_DAYS = 10;
     private static final int MIN_FACTOR_OUTCOME_SAMPLES = 10;
+    private static final int MIN_HORIZON_SAMPLES = 50;
+    private static final int TWO_WEEK_TRIAL_LIMIT = 5;
     private static final List<String> FACTOR_CODES = Arrays.asList(
             "TREND", "MOMENTUM", "VOLUME", "RISK", "STABILITY", "FUNDAMENTAL");
 
     @Resource
     private QuantCandidateRankSnapshotDao snapshotDao;
+    @Resource
+    private QuantMarketService quantMarketService;
 
     public CandidateForwardValidationVO summary(String securityType, Integer lookbackDays) {
         String type = normalizeType(securityType);
@@ -79,6 +85,7 @@ public class QuantCandidateForwardValidationService {
         fillDailyAndConcentration(result, byDate);
         result.setInvalidationReasons(namedCounts(reasonCounts(rows), rows.size(), 8));
         result.setTopIndustries(namedCounts(industryCounts(rows), rows.size(), 8));
+        fillTwoWeekTrial(result, byDate);
         fillChallenger(result, rows);
         result.setDrift(buildDrift(rows, byDate));
         fillConclusion(result);
@@ -435,6 +442,11 @@ public class QuantCandidateForwardValidationService {
             if ("INDUSTRY".equalsIgnoreCase(benchmarkType(row, horizon))) industryBenchmark++;
         }
         summary.setSampleCount(count);
+        summary.setPendingCount(Math.max(0, rows.size() - count));
+        summary.setMaturityPct(rows.isEmpty() ? BigDecimal.ZERO : decimal(count * 100.0 / rows.size()));
+        summary.setMinimumSampleCount(MIN_HORIZON_SAMPLES);
+        summary.setRemainingToMinimumCount(Math.max(0, MIN_HORIZON_SAMPLES - count));
+        summary.setSampleQualified(count >= MIN_HORIZON_SAMPLES);
         if (count > 0) {
             summary.setHitRatePct(decimal(hit * 100.0 / count));
             summary.setAverageReturnPct(decimal(stockTotal / count));
@@ -442,7 +454,7 @@ public class QuantCandidateForwardValidationService {
             summary.setAverageExcessPct(decimal(excessTotal / count));
             summary.setIndustryBenchmarkRatePct(decimal(industryBenchmark * 100.0 / count));
         }
-        summary.setEvidenceStatus(count < 50 ? "INSUFFICIENT" : excessTotal > 0 && hit * 2 >= count ? "POSITIVE" : "WEAK");
+        summary.setEvidenceStatus(count < MIN_HORIZON_SAMPLES ? "INSUFFICIENT" : excessTotal > 0 && hit * 2 >= count ? "POSITIVE" : "WEAK");
         return summary;
     }
 
@@ -474,6 +486,163 @@ public class QuantCandidateForwardValidationService {
         result.setAverageIndustryConcentrationPct(decimal(total / Math.max(byDate.size(), 1)));
         result.setMaximumIndustryConcentrationPct(decimal(maximum));
         result.setDailyTrends(new ArrayList<>(trends.subList(Math.max(0, trends.size() - 60), trends.size())));
+    }
+
+    private void fillTwoWeekTrial(CandidateForwardValidationVO result,
+                                  Map<LocalDate, List<QuantCandidateRankSnapshotEntity>> byDate) {
+        if (byDate.isEmpty()) {
+            result.getTwoWeekTrial().setNote("尚无正式候选快照，无法建立两周观察篮子。");
+            result.getLatestCompletedTwoWeekTrial().setNote("尚无已完成的两周观察结果。");
+            return;
+        }
+        List<LocalDate> dates = new ArrayList<>(byDate.keySet());
+        Collections.sort(dates);
+        LocalDate currentDate = dates.get(dates.size() - 1);
+        List<QuantCandidateRankSnapshotEntity> currentRows = selectTrialRows(byDate.get(currentDate));
+
+        LocalDate completedDate = null;
+        List<QuantCandidateRankSnapshotEntity> completedRows = Collections.emptyList();
+        for (int index = dates.size() - 2; index >= 0; index--) {
+            LocalDate date = dates.get(index);
+            List<QuantCandidateRankSnapshotEntity> candidateRows = selectTrialRows(byDate.get(date));
+            if (!candidateRows.isEmpty() && candidateRows.stream().allMatch(this::tenDayMatured)) {
+                completedDate = date;
+                completedRows = candidateRows;
+                break;
+            }
+        }
+
+        Set<Long> securityIds = new LinkedHashSet<>();
+        currentRows.stream().map(QuantCandidateRankSnapshotEntity::getSecurityId)
+                .filter(Objects::nonNull).forEach(securityIds::add);
+        completedRows.stream().map(QuantCandidateRankSnapshotEntity::getSecurityId)
+                .filter(Objects::nonNull).forEach(securityIds::add);
+        Map<Long, QuantSecurityEntity> securities = loadSecurities(securityIds);
+        result.setTwoWeekTrial(buildTwoWeekTrial(currentDate, currentRows, securities));
+        if (completedDate == null) {
+            result.getLatestCompletedTwoWeekTrial().setNote("尚无完整满10个交易日的跨行业观察结果。");
+        } else {
+            CandidateForwardValidationVO.TwoWeekTrialVO completed =
+                    buildTwoWeekTrial(completedDate, completedRows, securities);
+            completed.setNote("最近一期完整两周观察结果；仅用于检验推荐稳定性，不代表买入建议。");
+            result.setLatestCompletedTwoWeekTrial(completed);
+        }
+    }
+
+    private List<QuantCandidateRankSnapshotEntity> selectTrialRows(
+            List<QuantCandidateRankSnapshotEntity> snapshotRows) {
+        if (snapshotRows == null || snapshotRows.isEmpty()) return Collections.emptyList();
+        List<QuantCandidateRankSnapshotEntity> latestRows = new ArrayList<>(snapshotRows);
+        latestRows.sort(Comparator
+                .comparing(QuantCandidateRankSnapshotEntity::getRankNo,
+                        Comparator.nullsLast(Integer::compareTo))
+                .thenComparing(QuantCandidateRankSnapshotEntity::getSnapshotId,
+                        Comparator.nullsLast(Long::compareTo)));
+
+        Set<String> selectedIndustries = new LinkedHashSet<>();
+        Set<Long> selectedSecurityIds = new LinkedHashSet<>();
+        List<QuantCandidateRankSnapshotEntity> selected = new ArrayList<>();
+        for (QuantCandidateRankSnapshotEntity row : latestRows) {
+            if (row.getSecurityId() == null || selectedSecurityIds.contains(row.getSecurityId())) continue;
+            String industry = normalizedIndustry(row.getIndustryName());
+            if (!selectedIndustries.add(industry)) continue;
+            selectedSecurityIds.add(row.getSecurityId());
+            selected.add(row);
+            if (selected.size() >= TWO_WEEK_TRIAL_LIMIT) break;
+        }
+        return selected;
+    }
+
+    private CandidateForwardValidationVO.TwoWeekTrialVO buildTwoWeekTrial(
+            LocalDate snapshotDate,
+            List<QuantCandidateRankSnapshotEntity> selected,
+            Map<Long, QuantSecurityEntity> securities) {
+        CandidateForwardValidationVO.TwoWeekTrialVO trial = new CandidateForwardValidationVO.TwoWeekTrialVO();
+        trial.setSnapshotDate(snapshotDate);
+        if (selected.isEmpty()) {
+            trial.setNote("最近正式快照缺少可识别标的，未建立两周观察篮子。");
+            return trial;
+        }
+
+        int matured = 0;
+        int hit = 0;
+        double returnTotal = 0;
+        double benchmarkTotal = 0;
+        double excessTotal = 0;
+        for (QuantCandidateRankSnapshotEntity row : selected) {
+            QuantSecurityEntity security = securities.get(row.getSecurityId());
+            CandidateForwardValidationVO.TwoWeekPositionVO position =
+                    new CandidateForwardValidationVO.TwoWeekPositionVO();
+            position.setSecurityId(row.getSecurityId());
+            position.setSymbol(security == null ? null : security.getSymbol());
+            position.setSecurityName(security == null ? "标的#" + row.getSecurityId() : security.getSecurityName());
+            position.setIndustryName(normalizedIndustry(row.getIndustryName()));
+            position.setRankNo(row.getRankNo());
+            position.setEntryClose(row.getQuoteClose());
+            position.setRecommendationScore(row.getStableRecommendationScore() == null
+                    ? row.getRawRecommendationScore() : row.getStableRecommendationScore());
+            position.setOutcomeTradeDate(row.getForward10TradeDate());
+            position.setReturnPct(row.getForward10ReturnPct());
+            position.setBenchmarkPct(row.getForward10BenchmarkPct());
+            position.setExcessPct(row.getForward10ExcessPct());
+            position.setBenchmarkType(row.getForward10BenchmarkType());
+            boolean positionMatured = tenDayMatured(row);
+            position.setStatus(positionMatured ? "MATURED" : "OBSERVING");
+            if (positionMatured) {
+                matured++;
+                returnTotal += row.getForward10ReturnPct().doubleValue();
+                benchmarkTotal += row.getForward10BenchmarkPct().doubleValue();
+                excessTotal += row.getForward10ExcessPct().doubleValue();
+                if (row.getForward10ExcessPct().signum() > 0) hit++;
+            }
+            trial.getPositions().add(position);
+        }
+        trial.setSelectedCount(trial.getPositions().size());
+        trial.setIndustryCount((int) selected.stream().map(row -> normalizedIndustry(row.getIndustryName()))
+                .distinct().count());
+        trial.setMaturedCount(matured);
+        trial.setMaturityPct(decimal(matured * 100.0 / trial.getSelectedCount()));
+        if (matured > 0) {
+            trial.setHitRatePct(decimal(hit * 100.0 / matured));
+            trial.setAverageReturnPct(decimal(returnTotal / matured));
+            trial.setAverageBenchmarkPct(decimal(benchmarkTotal / matured));
+            trial.setAverageExcessPct(decimal(excessTotal / matured));
+        }
+        if (matured == trial.getSelectedCount()) {
+            trial.setStatus("COMPLETED");
+            trial.setNote("已按入选日收盘价完成10个交易日等权模拟持有；结果只用于前向观察，不代表买入建议。");
+        } else if (matured > 0) {
+            trial.setStatus("PARTIAL");
+            trial.setNote("部分标的已到10个交易日目标日，其余标的继续等待完整行情回填。");
+        } else {
+            trial.setStatus("OBSERVING");
+            trial.setNote("按最近正式候选快照建立跨行业观察篮子，固定持有10个交易日，不产生真实委托。");
+        }
+        return trial;
+    }
+
+    private boolean tenDayMatured(QuantCandidateRankSnapshotEntity row) {
+        return row.getForward10ReturnPct() != null
+                && row.getForward10BenchmarkPct() != null
+                && row.getForward10ExcessPct() != null;
+    }
+
+    private Map<Long, QuantSecurityEntity> loadSecurities(Set<Long> securityIds) {
+        if (quantMarketService == null || securityIds.isEmpty()) return Collections.emptyMap();
+        try {
+            List<QuantSecurityEntity> rows = quantMarketService.getSecurities(new ArrayList<>(securityIds));
+            if (rows == null) return Collections.emptyMap();
+            return rows.stream().filter(item -> item != null && item.getSecurityId() != null)
+                    .collect(java.util.stream.Collectors.toMap(QuantSecurityEntity::getSecurityId,
+                            item -> item, (first, second) -> first, LinkedHashMap::new));
+        } catch (Exception exception) {
+            log.warn("load two-week trial security metadata failed, keep security ids", exception);
+            return Collections.emptyMap();
+        }
+    }
+
+    private String normalizedIndustry(String industryName) {
+        return industryName == null || industryName.trim().isEmpty() ? "行业待补充" : industryName.trim();
     }
 
     private void fillChallenger(CandidateForwardValidationVO result, List<QuantCandidateRankSnapshotEntity> rows) {

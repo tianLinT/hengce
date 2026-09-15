@@ -157,6 +157,21 @@
           <span v-for="action in recommendationResult.nextActions" :key="action">{{ action }}</span>
         </div>
       </div>
+      <section v-if="forwardObservationLoaded" class="forward-readiness-panel">
+        <header>
+          <div><strong>正式候选前向观察</strong><span>{{ forwardObservation.startDate || '--' }} 至 {{ forwardObservation.endDate || '--' }} · 仅展示真实快照结果</span></div>
+          <a-space>
+            <a-tag :color="forwardObservationColor(forwardObservation.conclusion)">{{ forwardObservation.conclusion || '等待样本' }}</a-tag>
+            <a-button size="small" :loading="forwardObservationLoading" @click="loadForwardObservation"><ReloadOutlined />刷新</a-button>
+          </a-space>
+        </header>
+        <div class="forward-readiness-metrics">
+          <div><span>正式快照日</span><strong>{{ forwardObservation.snapshotDays || 0 }}</strong><small>至少20日后才评价</small></div>
+          <div><span>入选记录</span><strong>{{ forwardObservation.selectedCount || 0 }}</strong><small>当前策略版本</small></div>
+          <div v-for="item in forwardObservation.horizons || []" :key="item.holdingDays"><span>T+{{ item.holdingDays }}成熟</span><strong>{{ item.sampleCount || 0 }}</strong><small>成熟率 {{ pctText(item.maturityPct) }} · 待成熟 {{ item.pendingCount || 0 }}</small></div>
+        </div>
+        <a-alert type="info" show-icon :message="forwardObservation.note || '前向样本只用于观察，不作为自动调参依据。'" />
+      </section>
       <a-skeleton v-if="recommendationLoading && !recommendations.length" active :paragraph="{ rows: 3 }" />
       <a-empty
         v-else-if="!recommendations.length"
@@ -417,7 +432,7 @@
           <a-select-option value="399673.SZ">创业板50</a-select-option>
           <a-select-option value="899050.BJ">北证50</a-select-option>
         </a-select>
-        <a-range-picker v-model:value="layerDateRange" class="layer-date" />
+                  <a-range-picker v-model:value="layerDateRange" value-format="YYYY-MM-DD" class="layer-date" />
         <a-input-number v-model:value="layerForm.sampleLimit" class="layer-control" :min="20" :max="1000" addon-before="样本" />
         <a-input-number v-model:value="layerForm.layerCount" class="layer-control" :min="3" :max="10" addon-before="分层" />
         <a-tooltip title="单组从买入到卖出的预计总成本，包含佣金、印花税和滑点">
@@ -459,7 +474,8 @@
         <div class="universe-audit-grid">
           <div><span>区间候选</span><strong>{{ layerResult.historicalUniverseCandidateCount ?? '--' }}</strong><small>存在真实日K的标的</small></div>
           <div><span>可用观察</span><strong>{{ layerResult.historicalEligibleObservationCount ?? '--' }}</strong><small>通过状态与停牌过滤</small></div>
-          <div><span>可靠状态覆盖</span><strong>{{ pctText(layerResult.historicalStatusCoveragePct) }}</strong><small>其余按上市日与日K推断</small></div>
+          <div><span>评分观察覆盖</span><strong>{{ pctText(layerResult.historicalStatusCoveragePct) }}</strong><small>参与评分的逐日观察口径</small></div>
+          <div v-if="layerResult.historicalContinuousCoverageRequired"><span>四年连续覆盖</span><strong>{{ pctText(layerResult.historicalContinuousCoveragePct) }}</strong><small>{{ layerResult.historicalContinuousCoveredStockCount ?? 0 }}/{{ layerResult.historicalContinuousRequiredStockCount ?? 0 }}只 · {{ layerResult.historicalContinuousCoverageStartDate || '--' }}至{{ layerResult.historicalContinuousCoverageEndDate || '--' }}</small></div>
           <div><span>评分日行业覆盖</span><strong>{{ pctText(layerResult.historicalIndustryCoveragePct) }}</strong><small>只接受可靠历史行业</small></div>
           <div><span>行业缺口观察</span><strong>{{ layerResult.historicalIndustryUnknownObservationCount ?? 0 }}</strong><small>不使用当前行业倒灌</small></div>
           <div><span>未来标签</span><strong>{{ layerResult.forwardLabelCount ?? '--' }}</strong><small>含敏感性扰动周期</small></div>
@@ -473,6 +489,13 @@
           <div><span>停牌排除</span><strong>{{ layerResult.suspendedExcludedCount ?? 0 }}</strong><small>无有效成交价量</small></div>
         </div>
         <a-alert :type="layerResult.historicalUniverseStatus === 'AVAILABLE' ? 'success' : 'warning'" show-icon :message="layerResult.survivorBiasNote" />
+        <a-alert
+          v-if="layerResult.historicalContinuousCoverageNote"
+          class="industry-history-alert"
+          :type="layerResult.historicalContinuousCoverageStatus === 'AVAILABLE' || layerResult.historicalContinuousCoverageStatus === 'NOT_REQUIRED' ? 'success' : 'warning'"
+          show-icon
+          :message="layerResult.historicalContinuousCoverageNote"
+        />
         <a-alert class="industry-history-alert" :type="layerResult.historicalIndustryStatus === 'AVAILABLE' ? 'success' : 'warning'" show-icon :message="layerResult.historicalIndustryNote" />
         <a-alert v-if="layerResult.forwardLabelAuditNote" class="industry-history-alert" type="info" show-icon :message="layerResult.forwardLabelAuditNote" />
         <a-alert v-if="layerResult.tradingCalendarNote" class="industry-history-alert" :type="layerResult.tradingCalendarStatus === 'QUOTE_RECOVERED' ? 'warning' : 'success'" show-icon :message="layerResult.tradingCalendarNote" />
@@ -490,6 +513,27 @@
           <small>RankIC {{ metricNumber(horizonTotal(horizon)?.rankIcMean) }} · ICIR {{ metricNumber(horizonTotal(horizon)?.icir) }}</small>
         </button>
       </div>
+      <section v-if="layerResult?.factorDirectionAudits?.length" class="factor-direction-audit">
+        <header>
+          <div><strong>六因子方向与标准化审计</strong><span>合并多周期方向和分数分布证据，只提示风险，不自动调整权重</span></div>
+          <a-tag color="blue">{{ layerResult.methodVersion }}</a-tag>
+        </header>
+        <div class="factor-direction-grid">
+          <div v-for="item in layerResult.factorDirectionAudits" :key="item.factorCode" class="factor-direction-item">
+            <div><strong>{{ item.factorName }}</strong><a-tag :color="factorAuditColor(item.status)">{{ factorAuditLabel(item.status) }}</a-tag></div>
+            <span>正向 {{ item.positiveHorizonCount || 0 }}/{{ item.evidenceHorizonCount || 0 }} · 负向 {{ item.negativeHorizonCount || 0 }} · 近期负窗 {{ item.recentNegativeWindowCount || 0 }}/{{ item.recentWindowCount || 0 }}</span>
+            <span>升权资格：{{ item.weightIncreaseAllowed ? '可进入样本外验证' : '未开放' }}</span>
+            <span>简单反向扣费通过 {{ item.reversalQualifiedHorizonCount || 0 }}/{{ item.reversalEvaluatedHorizonCount || 0 }} 个周期</span>
+            <div v-if="factorDistribution(item.factorCode)" class="factor-distribution-line">
+              <span>覆盖 {{ pctText(factorDistribution(item.factorCode).coveragePct) }} · P05/P50/P95 {{ metricNumber(factorDistribution(item.factorCode).p05ScorePct) }}/{{ metricNumber(factorDistribution(item.factorCode).medianScorePct) }}/{{ metricNumber(factorDistribution(item.factorCode).p95ScorePct) }} · 边界 {{ pctText(factorDistribution(item.factorCode).boundaryRatePct) }}</span>
+              <a-tag :color="factorDistributionColor(factorDistribution(item.factorCode).status)">{{ factorDistributionLabel(factorDistribution(item.factorCode).status) }}</a-tag>
+            </div>
+            <small>{{ item.conclusion }}</small>
+            <small v-if="item.reversalConclusion">{{ item.reversalConclusion }}</small>
+            <small v-if="factorDistribution(item.factorCode)?.conclusion">{{ factorDistribution(item.factorCode).conclusion }}</small>
+          </div>
+        </div>
+      </section>
       <div v-if="activeHorizonResult" class="horizon-context">
         <strong>T+{{ activeHorizonResult.holdingDays }} 日横截面结果</strong>
         <span>{{ activeHorizonResult.returnMetricName || '未来相对收益' }}；{{ benchmarkStatusText(activeHorizonResult) }}</span>
@@ -592,6 +636,90 @@
           </div>
         </div>
       </div>
+      <section v-if="layerResult?.technicalChallengerValidation" class="challenger-block">
+        <header class="walk-forward-header">
+          <div>
+            <h3>连续值技术挑战者</h3>
+            <p>{{ layerResult.technicalChallengerValidation.methodVersion }} · 研究隔离，不改变当前生产评分</p>
+          </div>
+          <a-tag :color="walkForwardColor(layerResult.technicalChallengerValidation.conclusion)">
+            {{ layerResult.technicalChallengerValidation.conclusionLabel || '待判断' }}
+          </a-tag>
+        </header>
+        <div class="walk-forward-protocol">
+          <span>可评估候选 <strong>{{ layerResult.technicalChallengerValidation.evaluatedCandidateCount ?? layerResult.technicalChallengerValidation.candidateCount ?? 0 }}/{{ layerResult.technicalChallengerValidation.candidateCount || 0 }}组</strong></span>
+          <span>最低评分覆盖 <strong>{{ pctText(layerResult.technicalChallengerValidation.minimumCandidateCoveragePct) }}</strong></span>
+          <span>训练 <strong>{{ layerResult.technicalChallengerValidation.trainingTradingDays || 0 }}日</strong></span>
+          <span>标签隔离 <strong>{{ layerResult.technicalChallengerValidation.labelEmbargoTradingDays || 0 }}日</strong></span>
+          <span>样本外 <strong>{{ layerResult.technicalChallengerValidation.validationTradingDays || 0 }}日</strong></span>
+          <span>逐窗通过 <strong>{{ layerResult.technicalChallengerValidation.qualifiedWindowCount || 0 }}/{{ layerResult.technicalChallengerValidation.completedWindowCount || 0 }}</strong></span>
+          <span>冻结挑战者 <strong>{{ layerResult.technicalChallengerValidation.selectedCandidateName || '--' }}</strong></span>
+        </div>
+        <a-alert
+          v-if="layerResult.technicalChallengerValidation.unavailableCandidateNames?.length"
+          class="walk-forward-alert"
+          type="error"
+          show-icon
+          :message="`候选评分不完整：${layerResult.technicalChallengerValidation.unavailableCandidateNames.join('、')}`"
+        />
+        <div v-if="layerResult.technicalChallengerValidation.fixedHoldout" class="challenger-holdout">
+          <div class="challenger-holdout-title">
+            <strong>126日固定留出</strong>
+            <span>{{ layerResult.technicalChallengerValidation.fixedHoldout.holdoutStartDate || '--' }} 至 {{ layerResult.technicalChallengerValidation.fixedHoldout.holdoutEndDate || '--' }}</span>
+            <span>开发区合格候选 {{ layerResult.technicalChallengerValidation.fixedHoldout.developmentQualifiedCandidateCount || 0 }}组 · 冻结 {{ layerResult.technicalChallengerValidation.fixedHoldout.selectedCandidateName || '--' }}</span>
+            <a-tag :color="layerResult.technicalChallengerValidation.fixedHoldout.qualified ? 'green' : 'red'">
+              {{ layerResult.technicalChallengerValidation.fixedHoldout.qualified ? '全部周期通过' : '未通过' }}
+            </a-tag>
+          </div>
+          <div class="challenger-segments">
+            <div v-for="item in layerResult.technicalChallengerValidation.fixedHoldout.horizonResults || []" :key="item.dimensionCode">
+              <strong>{{ item.dimensionName }}</strong>
+              <span>净差 {{ signedPct(item.netSpreadPct) }}</span>
+              <span>Top-10 {{ signedPct(item.netTopKReturnPct) }}</span>
+              <span>IC {{ metricNumber(item.rankIc) }}</span>
+              <a-tag :color="item.qualified ? 'green' : 'red'">{{ item.qualified ? '通过' : '失败' }}</a-tag>
+            </div>
+          </div>
+          <div class="challenger-regimes">
+            <span v-for="item in layerResult.technicalChallengerValidation.fixedHoldout.marketRegimeResults || []" :key="item.dimensionCode">
+              {{ item.dimensionName }} <b :class="{ positive: item.qualified, negative: !item.qualified }">{{ item.qualified ? '通过' : '观察' }}</b>
+              · {{ item.validDateCount || 0 }}日 · IC {{ metricNumber(item.rankIc) }}
+            </span>
+          </div>
+          <details
+            v-if="layerResult.technicalChallengerValidation.fixedHoldout.developmentCandidateAudits?.length"
+            class="challenger-candidate-audit"
+          >
+            <summary>查看开发区全部候选训练审计（{{ layerResult.technicalChallengerValidation.fixedHoldout.developmentCandidateAudits.length }}组）</summary>
+            <div>
+              <span
+                v-for="audit in layerResult.technicalChallengerValidation.fixedHoldout.developmentCandidateAudits"
+                :key="audit.candidateCode"
+                :class="{ selected: audit.candidateCode === layerResult.technicalChallengerValidation.fixedHoldout.selectedCandidateCode }"
+              >
+                <b>{{ audit.candidateName }}</b>
+                <em>{{ audit.fullyQualified ? '3/3周期通过' : `${audit.qualifiedHorizonCount || 0}/3周期通过` }}</em>
+                <small>最弱目标 {{ metricNumber(audit.robustObjective) }}</small>
+              </span>
+            </div>
+          </details>
+        </div>
+        <div v-if="layerResult.technicalChallengerValidation.windows?.length" class="challenger-windows">
+          <div v-for="item in layerResult.technicalChallengerValidation.windows" :key="item.sequenceNo">
+            <span>#{{ item.sequenceNo }} {{ item.validationStartDate }} 至 {{ item.validationEndDate }}</span>
+            <strong>{{ item.selectedCandidateName }}</strong>
+            <div class="challenger-window-horizons">
+              <span>训练合格候选 {{ item.trainingQualifiedCandidateCount || 0 }}组 · 入选候选训练门槛 {{ item.selectedTrainingQualified ? '通过' : `仅${item.selectedTrainingQualifiedHorizonCount || 0}/3周期通过` }}</span>
+              <span v-for="horizon in item.horizonResults || []" :key="horizon.dimensionCode">
+                {{ horizon.dimensionName }} · 净差 {{ signedPct(horizon.netSpreadPct) }} · Top-10 {{ signedPct(horizon.netTopKReturnPct) }} · IC {{ metricNumber(horizon.rankIc) }}
+              </span>
+              <span v-if="!item.horizonResults?.length">T+5 · 净差 {{ signedPct(item.validationNetSpreadPct) }} · Top-10 {{ signedPct(item.validationNetTopKReturnPct) }} · IC {{ metricNumber(item.validationRankIc) }}</span>
+            </div>
+            <a-tag :color="item.qualified ? 'green' : 'red'">{{ item.qualified ? '通过' : '失败' }}</a-tag>
+          </div>
+        </div>
+        <a-alert class="walk-forward-alert" :type="layerResult.technicalChallengerValidation.conclusion === 'READY_FOR_FORWARD' ? 'success' : 'warning'" show-icon :message="layerResult.technicalChallengerValidation.note" />
+      </section>
       <section v-if="layerResult?.walkForwardValidation" class="walk-forward-block">
         <header class="walk-forward-header">
           <div>
@@ -605,11 +733,19 @@
           <span>标签隔离 <strong>{{ layerResult.walkForwardValidation.labelEmbargoTradingDays }}日</strong></span>
           <span>样本外 <strong>{{ layerResult.walkForwardValidation.validationTradingDays }}日</strong></span>
           <span>滚动 <strong>{{ layerResult.walkForwardValidation.stepTradingDays }}日</strong></span>
-          <span>搜索 <strong>有界粗搜 + 局部细搜</strong></span>
+          <span>搜索 <strong>{{ layerResult.walkForwardValidation.weightSearchEnabled === false ? '当前基线（冻结）' : '有界粗搜 + 局部细搜' }}</strong></span>
           <span>粗搜 <strong>{{ layerResult.walkForwardValidation.coarseCandidateCount || 0 }}组</strong></span>
           <span>细搜 <strong>{{ layerResult.walkForwardValidation.fineCandidateCount || 0 }}组</strong></span>
           <span>单项最大偏移 <strong>{{ layerResult.walkForwardValidation.maximumWeightDrift || 0 }}点</strong></span>
         </div>
+        <a-alert
+          v-if="layerResult.walkForwardValidation.weightSearchEnabled === false"
+          class="walk-forward-alert"
+          type="warning"
+          show-icon
+          message="多因子权重搜索已冻结"
+          :description="layerResult.walkForwardValidation.weightSearchNote"
+        />
         <div
           v-if="layerResult.walkForwardValidation.fixedHoldoutValidation"
           class="fixed-holdout"
@@ -803,6 +939,7 @@
                 </div>
               </header>
               <div v-if="isCrossSectionMethod(run)" class="evidence-run-ic">RankIC {{ metricNumber(run.totalRankIcMean) }} · ICIR {{ metricNumber(run.totalIcir) }} · 正IC {{ pctText(run.totalPositiveIcRatePct) }} · 单调性 {{ pctText(run.totalMonotonicityPct) }}</div>
+              <div v-if="run.negativeFactorNames?.length" class="evidence-run-ic negative">持续负向因子：{{ run.negativeFactorNames.join('、') }}</div>
               <p>{{ run.conclusion || '暂无结论' }}</p>
               <div class="evidence-risk-tags">
                 <a-tag v-for="risk in run.riskTags" :key="risk" :color="riskTagColor(risk)">{{ risk }}</a-tag>
@@ -1010,7 +1147,14 @@
   const recommendationLoading = ref(false);
   const recommendationResult = ref({ recommendations: [] });
   const recommendationRuns = ref([]);
-  const layerDateRange = ref([dayjs().subtract(4, 'year'), dayjs().subtract(7, 'day')]);
+  const forwardObservationLoading = ref(false);
+  const forwardObservationLoaded = ref(false);
+  const forwardObservation = ref({ horizons: [] });
+  const defaultLayerEndDate = dayjs().subtract(21, 'day');
+  const layerDateRange = ref([
+    defaultLayerEndDate.subtract(4, 'year').format('YYYY-MM-DD'),
+    defaultLayerEndDate.format('YYYY-MM-DD'),
+  ]);
   const layerForm = reactive({
     securityType: 'STOCK',
     sampleLimit: 200,
@@ -1155,16 +1299,31 @@
     if (status === 'INSUFFICIENT_DATA') return '数据不足';
     return status === 'MISSING' || !status ? '缺少结果' : '未通过';
   }
-  function walkForwardColor(value) { return ({ READY_FOR_FORWARD: 'green', UNSTABLE: 'red', NEED_MORE_DATA: 'orange', DISABLED: 'default' })[value] || 'default'; }
+  function walkForwardColor(value) { return ({ READY_FOR_FORWARD: 'green', UNSTABLE: 'red', NEED_MORE_DATA: 'orange', SEARCH_FROZEN: 'gold', DISABLED: 'default' })[value] || 'default'; }
+  function walkForwardLabel(value) { return ({ READY_FOR_FORWARD: '可前向观察', UNSTABLE: '未通过', NEED_MORE_DATA: '数据不足', SEARCH_FROZEN: '覆盖不足已冻结', DISABLED: '未启用' })[value] || '待确认'; }
   function walkWindowColor(status, qualified) { return status === 'INSUFFICIENT_DATA' ? 'orange' : qualified ? 'green' : 'red'; }
   function walkWindowLabel(status, qualified) { return status === 'INSUFFICIENT_DATA' ? '数据不足' : qualified ? '样本外达标' : '样本外失败'; }
+  function factorDistribution(code) { return (layerResult.value?.factorScoreDistributionAudits || []).find((item) => item.factorCode === code); }
+  function factorDistributionColor(value) { return ({ HEALTHY: 'green', LOW_VARIANCE: 'orange', SATURATED: 'volcano', LOW_COVERAGE: 'orange', INVALID_RANGE: 'red', INSUFFICIENT: 'default' })[value] || 'default'; }
+  function factorDistributionLabel(value) { return ({ HEALTHY: '分布正常', LOW_VARIANCE: '区分度不足', SATURATED: '边界饱和', LOW_COVERAGE: '覆盖不足', INVALID_RANGE: '分数越界', INSUFFICIENT: '样本不足' })[value] || '待确认'; }
 
   function restoreDefaults() {
     Object.assign(form, defaults);
     message.info('已恢复默认值；需要保存为新版本并启用后才会生效');
   }
 
-  async function load() { Object.assign(form, (await quantDecisionApi.getFactorConfig()).data); await Promise.all([loadVersions(), loadRecommendations()]); }
+  async function load() { Object.assign(form, (await quantDecisionApi.getFactorConfig()).data); await Promise.all([loadVersions(), loadRecommendations(), loadForwardObservation()]); }
+  async function loadForwardObservation() {
+    forwardObservationLoading.value = true;
+    try {
+      forwardObservation.value = (await quantDecisionApi.getCandidateForwardValidation({ securityType: 'STOCK', lookbackDays: 180 })).data || { horizons: [] };
+      forwardObservationLoaded.value = true;
+    } catch (error) {
+      forwardObservationLoaded.value = false;
+    } finally {
+      forwardObservationLoading.value = false;
+    }
+  }
   async function loadRecommendations() {
     recommendationLoading.value = true;
     try {
@@ -1288,6 +1447,9 @@
   function recommendationMethodLabel(value) {
     return ({ DYNAMIC_FACTOR_WEIGHT_V1: '动态权重 V1' })[value] || value || '--';
   }
+  function forwardObservationColor(value) {
+    return ({ '阶段表现为正': 'green', '阶段表现偏弱': 'orange', '漂移预警': 'red', '样本积累中': 'blue', '等待正式样本': 'default' })[value] || 'default';
+  }
   function recommendationTrainingRange(result = {}) {
     if (!result.trainingStartDate || !result.trainingEndDate) return '暂无有效验证';
     return result.trainingStartDate + ' 至 ' + result.trainingEndDate;
@@ -1360,6 +1522,8 @@
   function historicalStatusLabel(status) { return ({ AVAILABLE: '历史状态可用', PARTIAL: '部分状态覆盖', INFERRED: '历史状态推断' })[status] || '状态待确认'; }
   function historicalStatusColor(status) { return status === 'AVAILABLE' ? 'green' : status === 'PARTIAL' ? 'blue' : 'orange'; }
   function tradingCalendarLabel(status) { return status === 'QUOTE_RECOVERED' ? '行情恢复' : status === 'OFFICIAL_WITH_QUOTE_REPAIR' ? '正式日历' : '待确认'; }
+  function factorAuditLabel(status) { return ({ CONSISTENT_POSITIVE: '持续正向', MIXED: '方向混合', NEGATIVE: '持续负向', INSUFFICIENT: '样本不足' })[status] || '待确认'; }
+  function factorAuditColor(status) { return ({ CONSISTENT_POSITIVE: 'green', MIXED: 'orange', NEGATIVE: 'red', INSUFFICIENT: 'default' })[status] || 'default'; }
   function layerAlertType(result) {
     const totalItem = horizonTotal(activeHorizonResult.value);
     const walkForwardReady = result?.walkForwardValidation?.conclusion === 'READY_FOR_FORWARD';
@@ -1386,6 +1550,13 @@
     if ((result?.groupStabilities || []).some((item) => Number(item.observationCount || 0) >= 100 && Number(item.spreadPct || 0) <= 0)) riskTags.push('分组不稳');
     if (result?.walkForwardValidation?.conclusion === 'NEED_MORE_DATA') riskTags.push('Walk-forward窗口不足');
     if (result?.walkForwardValidation?.conclusion === 'UNSTABLE') riskTags.push('Walk-forward未通过');
+    if (result?.walkForwardValidation?.conclusion === 'SEARCH_FROZEN') riskTags.push('覆盖不足已冻结搜索');
+    const negativeFactorNames = (result?.factorDirectionAudits || [])
+      .filter((item) => item.status === 'NEGATIVE')
+      .map((item) => item.factorName || item.factorCode)
+      .filter(Boolean);
+    if (negativeFactorNames.length) riskTags.push('存在持续负向因子');
+    if ((result?.factorScoreDistributionAudits || []).some((item) => !['HEALTHY', 'INSUFFICIENT'].includes(item.status))) riskTags.push('因子标准化异常');
     return {
       ...run,
       resultParseFailed,
@@ -1397,6 +1568,7 @@
       totalIcir: totalItem?.icir,
       totalPositiveIcRatePct: totalItem?.positiveIcRatePct,
       totalMonotonicityPct: totalItem?.monotonicityPct,
+      negativeFactorNames,
       riskTags: riskTags.slice(0, 4),
     };
   }
@@ -1404,7 +1576,7 @@
     if (!value) return null;
     try { return JSON.parse(value); } catch (e) { return null; }
   }
-  function riskTagColor(value) { return ({ 样本不足: 'orange', 高分未跑赢: 'red', 结果解析失败: 'red', RankIC为负: 'red', ICIR为负: 'volcano', 参数敏感: 'volcano', 分组不稳: 'purple', 'Walk-forward窗口不足': 'orange', 'Walk-forward未通过': 'red', 缺少滚动验证: 'orange', 滚动验证未通过: 'red', 滚动参数敏感: 'volcano', 超额收益不足: 'red', 缺少分层验证: 'orange', 分层样本不足: 'orange', 分层参数敏感: 'volcano', '环境/行业不稳': 'purple', 本地回测样本不足: 'orange', 回测验证失败: 'red', 回测标的样本偏少: 'orange', 回测天数偏少: 'orange', 交易样本偏少: 'orange', 收益依赖少数交易: 'volcano', 回撤偏大: 'red', 样本外回撤偏大: 'red', 盈亏结构偏弱: 'purple', 盈亏比样本偏少: 'volcano', 历史未跑赢基准: 'red', 样本外收益偏弱: 'red', 样本外未跑赢基准: 'red', 样本外交易偏少: 'orange', 更容易集中到热门行业: 'volcano' })[value] || 'default'; }
+  function riskTagColor(value) { return ({ 样本不足: 'orange', 高分未跑赢: 'red', 结果解析失败: 'red', RankIC为负: 'red', ICIR为负: 'volcano', 参数敏感: 'volcano', 分组不稳: 'purple', 'Walk-forward窗口不足': 'orange', 'Walk-forward未通过': 'red', 存在持续负向因子: 'red', 因子标准化异常: 'volcano', 缺少滚动验证: 'orange', 滚动验证未通过: 'red', 滚动参数敏感: 'volcano', 超额收益不足: 'red', 缺少分层验证: 'orange', 分层样本不足: 'orange', 分层参数敏感: 'volcano', '环境/行业不稳': 'purple', 本地回测样本不足: 'orange', 回测验证失败: 'red', 回测标的样本偏少: 'orange', 回测天数偏少: 'orange', 交易样本偏少: 'orange', 收益依赖少数交易: 'volcano', 回撤偏大: 'red', 样本外回撤偏大: 'red', 盈亏结构偏弱: 'purple', 盈亏比样本偏少: 'volcano', 历史未跑赢基准: 'red', 样本外收益偏弱: 'red', 样本外未跑赢基准: 'red', 样本外交易偏少: 'orange', 更容易集中到热门行业: 'volcano' })[value] || 'default'; }
   async function loadVersions() {
     versions.value = (await quantDecisionApi.listStrategyVersions()).data || [];
     const maxPage = Math.max(1, Math.ceil(filteredVersions.value.length / versionPageSize.value));
@@ -1525,8 +1697,8 @@
         ...layerForm,
         roundTripCostRate: Number(layerCostPct.value || 0) / 100,
         strategyVersionId,
-        startDate: startDate ? startDate.format('YYYY-MM-DD') : undefined,
-        endDate: endDate ? endDate.format('YYYY-MM-DD') : undefined,
+        startDate: startDate || undefined,
+        endDate: endDate || undefined,
       });
       layerTaskStatus.value = response.data || { running: true, status: 'RUNNING', message: '横截面因子验证正在后台运行' };
       message.success('验证任务已提交，可在当前页面等待结果');
@@ -1651,6 +1823,16 @@
   .recommendation-readiness-metrics em { color: #7a8089; font-size: 12px; font-style: normal; }
   .recommendation-readiness-metrics b { color: #172033; font-size: 16px; }
   .recommendation-readiness-metrics small { min-width: 0; color: #7c858f; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .forward-readiness-panel { margin: 0 0 16px; padding: 14px; border: 1px solid #dbe5ef; border-left: 4px solid #1677ff; border-radius: 10px; background: #f8fbff; }
+  .forward-readiness-panel > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .forward-readiness-panel > header > div { display: flex; flex-direction: column; gap: 3px; }
+  .forward-readiness-panel > header strong { color: #172033; font-size: 16px; }
+  .forward-readiness-panel > header span { color: #7a8089; font-size: 12px; }
+  .forward-readiness-metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+  .forward-readiness-metrics > div { min-width: 0; padding: 9px 10px; border: 1px solid #e3edf7; border-radius: 8px; background: #fff; }
+  .forward-readiness-metrics span, .forward-readiness-metrics small { display: block; color: #7a8089; font-size: 12px; }
+  .forward-readiness-metrics strong { display: block; margin: 4px 0 2px; color: #172033; font-size: 18px; }
+  .forward-readiness-metrics small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .financial-audit-weak { margin-top: 8px; padding: 8px 10px; border: 1px dashed rgba(212, 136, 6, .28); border-radius: 6px; background: rgba(255, 251, 230, .66); display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
   .financial-audit-weak strong { margin-right: 2px; color: #8c5a00; font-size: 12px; }
   .financial-audit-weak span { padding: 2px 7px; border-radius: 4px; background: #fff; color: #6f5220; font-size: 12px; line-height: 20px; }
@@ -1817,6 +1999,16 @@
   .horizon-summary-item span { color: #69737f; font-size: 12px; }
   .horizon-summary-item strong { font-size: 20px; }
   .horizon-summary-item small { color: #87909b; }
+  .factor-direction-audit { margin-top: 14px; padding: 14px 0; border-top: 1px solid #e8edf2; border-bottom: 1px solid #e8edf2; }
+  .factor-direction-audit > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .factor-direction-audit > header > div { display: flex; flex-direction: column; gap: 3px; }
+  .factor-direction-audit > header strong { color: #27313d; font-size: 14px; }
+  .factor-direction-audit > header span { color: #7a8592; font-size: 11px; }
+  .factor-direction-grid { margin-top: 10px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 14px; }
+  .factor-direction-item { min-width: 0; padding: 8px 0; display: grid; gap: 5px; }
+  .factor-direction-item > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .factor-direction-item > span, .factor-direction-item > small { color: #687482; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+  .factor-distribution-line > span { color: #687482; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
   .horizon-context { margin-top: 12px; padding: 9px 12px; border-left: 3px solid #1677ff; background: #f6f9fc; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
   .horizon-context span { color: #68717d; font-size: 12px; }
   .factor-layer-list { margin-top: 14px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -1860,6 +2052,30 @@
   .parameter-sensitivity-metrics b.positive { color: #168f63; }
   .parameter-sensitivity-metrics b.negative { color: #b42330; }
   .parameter-sensitivity-item small { color: #87909b; line-height: 1.5; }
+  .challenger-block { margin-top: 16px; padding-top: 14px; border-top: 1px solid #edf0f3; }
+  .challenger-holdout { margin-top: 10px; padding: 12px 0; border-top: 1px solid #e6ebf0; border-bottom: 1px solid #e6ebf0; }
+  .challenger-holdout-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  .challenger-holdout-title span { color: #77818d; font-size: 11px; }
+  .challenger-segments { margin-top: 9px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .challenger-segments > div { min-width: 0; padding: 9px; border: 1px solid #e8edf2; border-radius: 5px; display: grid; gap: 3px; }
+  .challenger-segments span { color: #707b87; font-size: 11px; }
+  .challenger-regimes { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px 16px; color: #707b87; font-size: 11px; }
+  .challenger-regimes b.positive { color: #168f63; }
+  .challenger-regimes b.negative { color: #cf1322; }
+  .challenger-candidate-audit { margin-top: 10px; color: #596675; font-size: 11px; }
+  .challenger-candidate-audit summary { cursor: pointer; user-select: none; }
+  .challenger-candidate-audit > div { margin-top: 8px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .challenger-candidate-audit span { min-width: 0; padding: 7px 8px; border: 1px solid #e7ebef; border-radius: 5px; display: grid; gap: 2px; }
+  .challenger-candidate-audit span.selected { border-color: #91caff; background: #f5faff; }
+  .challenger-candidate-audit b { color: #273442; overflow-wrap: anywhere; }
+  .challenger-candidate-audit em, .challenger-candidate-audit small { color: #77818d; font-style: normal; }
+  .challenger-windows { margin-top: 10px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid #edf0f3; }
+  .challenger-windows > div { min-width: 0; padding: 9px 10px 9px 0; border-bottom: 1px solid #edf0f3; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; }
+  .challenger-windows span { min-width: 0; color: #77818d; font-size: 11px; overflow-wrap: anywhere; }
+  .challenger-windows strong { color: #273442; font-size: 12px; }
+  .challenger-window-horizons { min-width: 0; display: grid; gap: 2px; }
+  .challenger-window-horizons span { display: block; }
+  .challenger-windows :deep(.ant-tag) { grid-column: 2; grid-row: 1 / span 3; margin: 0; align-self: center; }
   .walk-forward-block { margin-top: 16px; padding-top: 14px; border-top: 1px solid #edf0f3; }
   .walk-forward-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
   .walk-forward-header h3 { margin: 0; font-size: 15px; }
@@ -1961,6 +2177,7 @@
   .no-evidence { color: #a0a7b0; font-size: 12px; }
   @media (max-width: 1100px) { .recommendation-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); } .recommendation-grid, .recommendation-history-list { grid-template-columns: 1fr; }
     .recommendation-readiness-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .forward-readiness-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .config-workspace { grid-template-columns: 1fr; gap: 0; }
     .config-workspace .strategy-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 28px; }
     .fundamental-segment-list { grid-template-columns: 1fr; }
@@ -1974,6 +2191,8 @@
     .config-workspace .strategy-grid { grid-template-columns: 1fr; }
   }
   @media (max-width: 640px) {
+    .forward-readiness-panel > header { align-items: stretch; flex-direction: column; }
+    .forward-readiness-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .factor-config-page { padding: 12px; }
     .recommendation-readiness-metrics { grid-template-columns: 1fr; }
     .page-header { align-items: stretch; gap: 12px; flex-direction: column; }
@@ -1994,11 +2213,13 @@
     .layer-form { display: grid; grid-template-columns: 1fr; }
     .layer-control, .layer-cost-control, .layer-date { width: 100%; }
     .horizon-summary { grid-template-columns: 1fr; }
+    .factor-direction-grid { grid-template-columns: 1fr; }
     .universe-audit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .factor-layer-list { grid-template-columns: 1fr; }
     .factor-ic-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .layer-buckets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .correlation-list, .group-stability-list, .parameter-sensitivity-list { grid-template-columns: 1fr; }
+    .challenger-segments, .challenger-windows, .challenger-candidate-audit > div { grid-template-columns: 1fr; }
     .fixed-holdout-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .walk-forward-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .fixed-holdout-horizon { grid-template-columns: repeat(2, minmax(0, 1fr)); }

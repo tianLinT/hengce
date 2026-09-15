@@ -28,7 +28,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class QuantCandidateRankingStabilityEngine {
 
-    static final String METHOD_VERSION = "MULTI_HORIZON_STABILITY_V2";
+    static final String METHOD_VERSION = "MULTI_HORIZON_STABILITY_V3";
     private static final List<Integer> HORIZONS = Arrays.asList(5, 10, 20);
     private static final Map<Integer, BigDecimal> HORIZON_WEIGHTS = new HashMap<>();
     private static final List<String> FACTOR_CODES = Arrays.asList(

@@ -123,7 +123,25 @@ public class QuantMonitorOverviewVO {
         private List<ServiceHealth> services = new ArrayList<>();
         private RuntimeHealth runtime = new RuntimeHealth();
         private SyncSummary latestSync = new SyncSummary();
+        private CandidateObservationHealth candidateObservation = new CandidateObservationHealth();
         private List<String> suggestions = new ArrayList<>();
+    }
+
+    @Data
+    public static class CandidateObservationHealth {
+        /** READY / WAITING_SNAPSHOT / JOB_DISABLED / JOB_MISSING / STORAGE_UNAVAILABLE。 */
+        private String status = "STORAGE_UNAVAILABLE";
+        private Boolean jobRegistered = false;
+        private Boolean jobEnabled = false;
+        private String triggerValue;
+        private LocalDateTime lastExecuteTime;
+        private LocalDate latestSnapshotDate;
+        private Integer snapshotDayCount = 0;
+        private Integer stockSnapshotCount = 0;
+        private Integer etfSnapshotCount = 0;
+        private Integer matured10Count = 0;
+        private Boolean observationStarted = false;
+        private String message;
     }
 
     @Data

@@ -12,6 +12,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -73,5 +75,20 @@ class QuantSecurityDataClientTest {
         assertEquals("TickFlow", result.getDataSource());
         assertEquals(1, result.getItems().size());
         verify(tickFlowClient).getDailyKlines("510050.SH", 5, "forward");
+    }
+
+    @Test
+    void shouldKeepBothFailureReasonsWhenFallbackAlsoFails() {
+        when(akshareClient.isConfigured()).thenReturn(true);
+        when(akshareClient.getDailyKlines("000016.SZ", "STOCK", 1500, "forward", false))
+                .thenThrow(new IllegalStateException("AKShare connection reset"));
+        when(tickFlowClient.getDailyKlines("000016.SZ", 1500, "forward"))
+                .thenThrow(new IllegalStateException("TickFlow circuit open"));
+
+        RuntimeException exception = assertThrows(RuntimeException.class, () ->
+                securityDataClient.getDailyKlines("000016.SZ", "STOCK", 1500, "forward"));
+
+        assertTrue(exception.getMessage().contains("AKShare connection reset"));
+        assertTrue(exception.getMessage().contains("TickFlow circuit open"));
     }
 }

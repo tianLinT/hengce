@@ -18,6 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.times;
 
 @ExtendWith(MockitoExtension.class)
 class QuantFinancialDataAuditServiceTest {
@@ -84,7 +86,28 @@ class QuantFinancialDataAuditServiceTest {
 
         assertEquals("ERROR", result.getStatus());
         assertEquals(cutoff.minusDays(450), result.getFreshnessCutoffDate());
-        assertTrue(result.getNote().contains("审计读取失败"));
+        assertTrue(result.getNote().contains("核心查询失败"));
+    }
+
+    @Test
+    void preservesCoreCoverageWhenIndustryAggregationIsUnavailable() {
+        LocalDate cutoff = LocalDate.of(2026, 9, 2);
+        when(securityDao.countListedSecurities("STOCK")).thenReturn(100);
+        when(financialMetricDao.countUsableStockSecurities(cutoff)).thenReturn(95);
+        when(financialMetricDao.countFreshUsableStockSecurities(
+                eq(cutoff), eq(cutoff.minusDays(450)))).thenReturn(94);
+        when(financialMetricDao.countCompleteStockSecurities(cutoff)).thenReturn(93);
+        when(financialMetricDao.sumLatestPopulatedFields(cutoff)).thenReturn(650);
+        when(financialMetricDao.selectIndustryFinancialCoverage(cutoff))
+                .thenThrow(new IllegalStateException("temporary aggregation timeout"));
+
+        QuantFinancialDataAuditVO result = service.audit(cutoff);
+
+        assertEquals("PARTIAL", result.getStatus());
+        assertEquals(new BigDecimal("95.00"), result.getUsableCoveragePct());
+        assertEquals(1, result.getFailedChecks().size());
+        assertEquals("industryCoverage", result.getFailedChecks().get(0));
+        verify(financialMetricDao, times(2)).selectIndustryFinancialCoverage(cutoff);
     }
 
     private QuantFinancialIndustryCoverageDTO industry(String name, int listed, int usable) {

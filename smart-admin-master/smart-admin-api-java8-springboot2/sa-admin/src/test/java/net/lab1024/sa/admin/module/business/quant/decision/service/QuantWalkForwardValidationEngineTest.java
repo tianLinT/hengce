@@ -200,6 +200,31 @@ class QuantWalkForwardValidationEngineTest {
     }
 
     @Test
+    void frozenWeightSearchMustEvaluateOnlyCurrentBaseline() {
+        LocalDate start = LocalDate.of(2025, 1, 1);
+        Map<Integer, List<QuantWalkForwardValidationEngine.Observation>> horizons = new LinkedHashMap<>();
+        horizons.put(5, observations(start, 400, false));
+        horizons.put(10, observations(start, 400, false));
+        horizons.put(20, observations(start, 400, false));
+
+        FactorLayerValidationResultVO.WalkForwardValidationVO result = engine.evaluate(
+                horizons, 5, config(), form(), 20, false,
+                false, "FROZEN_MULTIPLE", "财务和历史状态覆盖不足。");
+
+        String baseSignature = "TREND=24,MOMENTUM=16,VOLUME=12,RISK=16,STABILITY=12,FUNDAMENTAL=20";
+        assertFalse(result.getWeightSearchEnabled());
+        assertEquals("FROZEN_MULTIPLE", result.getWeightSearchStatus());
+        assertEquals(1, result.getCoarseCandidateCount());
+        assertEquals(0, result.getFineCandidateCount());
+        assertEquals(1, result.getParameterCandidateCount());
+        assertEquals("SEARCH_FROZEN", result.getConclusion());
+        assertTrue(result.getNote().contains("仅评估当前基线权重"));
+        assertTrue(result.getWindows().stream().allMatch(
+                window -> baseSignature.equals(window.getSelectedWeightSignature())));
+        assertEquals(baseSignature, result.getFixedHoldoutValidation().getSelectedWeightSignature());
+    }
+
+    @Test
     void correlatedFactorPenaltyMustIncreaseWhenBothSignalsAreOverweighted() {
         List<QuantWalkForwardValidationEngine.Observation> source = observations(
                 LocalDate.of(2025, 1, 1), 5, false);

@@ -52,6 +52,12 @@ public class QuantIntradayDecisionVO {
     private String priceBasis;
     private Long adjustFactorSnapshotId;
     private String executionNote;
+    private String secondaryConfirmationMode;
+    private String secondaryConfirmationStatus;
+    private Integer secondaryConfirmationBars;
+    private LocalDateTime secondaryConfirmationTime;
+    private String secondaryConfirmationNote;
+    private Boolean secondaryConfirmationPassed;
     private QuantIntradayFeatureVO features;
     private List<String> reasons = new ArrayList<>();
     private List<String> risks = new ArrayList<>();

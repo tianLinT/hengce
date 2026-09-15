@@ -6,7 +6,9 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDa
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowInstrumentDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceHealthService;
+import net.lab1024.sa.base.common.exception.BusinessException;
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
@@ -88,6 +90,7 @@ public class QuantSecurityDataClient {
     /** 查询单个标的日K；forceRefresh用于人工同步时绕过AKShare缓存。 */
     public QuantKlineDataResultDTO getDailyKlines(String symbol, String securityType,
                                                    int count, String adjustType, boolean forceRefresh) {
+        String akshareFailure = null;
         if (akshareClient.isConfigured()) {
             try {
                 QuantKlineDataResultDTO result = akshareClient.getDailyKlines(
@@ -96,12 +99,22 @@ public class QuantSecurityDataClient {
                 log.warn("AKShare日K为空，切换TickFlow：{}", symbol);
                 dataSourceHealthService.recordFallback(AkshareMarketDataClient.SOURCE_CODE, "AKShare日K为空，已切换TickFlow：" + symbol);
             } catch (RuntimeException exception) {
+                akshareFailure = exception.getMessage();
                 log.warn("AKShare日K不可用，切换TickFlow：{} {}", symbol, exception.getMessage());
                 dataSourceHealthService.recordFallback(AkshareMarketDataClient.SOURCE_CODE, "AKShare日K不可用，已切换TickFlow：" + symbol + " " + exception.getMessage());
             }
         }
-        List<TickFlowKlineDTO> items = tickFlowClient.getDailyKlines(symbol, count, adjustType);
-        return new QuantKlineDataResultDTO(items, "TickFlow");
+        try {
+            List<TickFlowKlineDTO> items = tickFlowClient.getDailyKlines(symbol, count, adjustType);
+            return new QuantKlineDataResultDTO(items, "TickFlow");
+        } catch (RuntimeException tickFlowFailure) {
+            if (StringUtils.isBlank(akshareFailure)) throw tickFlowFailure;
+            throw new BusinessException("AKShare首选源失败："
+                    + StringUtils.abbreviate(akshareFailure, 420)
+                    + "；TickFlow回退源失败："
+                    + StringUtils.abbreviate(StringUtils.defaultString(tickFlowFailure.getMessage(),
+                    tickFlowFailure.getClass().getSimpleName()), 420));
+        }
     }
 
     /** 根据本次实际来源返回批量任务的最小请求间隔。 */

@@ -8,6 +8,7 @@ import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Delete;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -27,6 +28,29 @@ public interface QuantFinancialMetricDao extends BaseMapper<QuantFinancialMetric
             "operating_cash_revenue_ratio=VALUES(operating_cash_revenue_ratio), industry_name=VALUES(industry_name), " +
             "source_fetched_at=VALUES(source_fetched_at), update_time=VALUES(update_time)")
     int upsert(@Param("item") QuantFinancialMetricEntity item);
+
+    @Delete("DELETE FROM t_quant_financial_metric WHERE security_id=#{securityId} " +
+            "AND report_date=#{reportDate} AND provider=#{provider} AND disclosure_date<>#{disclosureDate}")
+    int deleteSupersededDisclosureRows(@Param("securityId") Long securityId,
+                                       @Param("reportDate") LocalDate reportDate,
+                                       @Param("provider") String provider,
+                                       @Param("disclosureDate") LocalDate disclosureDate);
+
+    @Insert("INSERT IGNORE INTO t_quant_financial_metric " +
+            "(security_id, report_date, disclosure_date, roe_pct, revenue_growth_pct, net_profit_growth_pct, " +
+            "gross_margin_pct, net_margin_pct, debt_ratio_pct, operating_cash_revenue_ratio, industry_name, " +
+            "provider, source_fetched_at, update_time) SELECT f.security_id, f.report_date, d.disclosure_date, " +
+            "f.roe_pct, f.revenue_growth_pct, f.net_profit_growth_pct, f.gross_margin_pct, f.net_margin_pct, " +
+            "f.debt_ratio_pct, f.operating_cash_revenue_ratio, f.industry_name, f.provider, f.source_fetched_at, NOW() " +
+            "FROM t_quant_financial_metric f INNER JOIN t_quant_financial_disclosure d " +
+            "ON d.security_id=f.security_id AND d.report_date=f.report_date AND d.provider='CNINFO' " +
+            "WHERE f.provider='AKSHARE' AND f.disclosure_date<>d.disclosure_date")
+    int insertMetricsWithActualDisclosure();
+
+    @Delete("DELETE f FROM t_quant_financial_metric f INNER JOIN t_quant_financial_disclosure d " +
+            "ON d.security_id=f.security_id AND d.report_date=f.report_date AND d.provider='CNINFO' " +
+            "WHERE f.provider='AKSHARE' AND f.disclosure_date<>d.disclosure_date")
+    int deleteMetricsWithPlaceholderDisclosure();
 
     /**
      * 查询每只标的最新披露财务记录中的行业，用于批量回测分层；行业缺失时由业务层归入“未分类”。
@@ -134,4 +158,11 @@ public interface QuantFinancialMetricDao extends BaseMapper<QuantFinancialMetric
             "(f.operating_cash_revenue_ratio IS NOT NULL)) >= 2")
     int countUsableSecurity(@Param("securityId") Long securityId,
                             @Param("cutoffDate") LocalDate cutoffDate);
+
+    @Select("SELECT COUNT(DISTINCT report_date) FROM t_quant_financial_metric WHERE security_id=#{securityId} " +
+            "AND disclosure_date<=#{cutoffDate} AND ((roe_pct IS NOT NULL) + (revenue_growth_pct IS NOT NULL) + " +
+            "(net_profit_growth_pct IS NOT NULL) + (gross_margin_pct IS NOT NULL) + (net_margin_pct IS NOT NULL) + " +
+            "(debt_ratio_pct IS NOT NULL) + (operating_cash_revenue_ratio IS NOT NULL)) >= 2")
+    int countUsableReportPeriods(@Param("securityId") Long securityId,
+                                 @Param("cutoffDate") LocalDate cutoffDate);
 }

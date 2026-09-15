@@ -128,6 +128,42 @@ def security_industries(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+@app.get("/api/security/financial-disclosures")
+def financial_disclosures(
+    report_date: str = Query(..., alias="reportDate", pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    force_refresh: bool = Query(False, alias="forceRefresh"),
+) -> dict:
+    try:
+        return SECURITY_SYNC_DATA_SERVICE.financial_disclosures(
+            report_date=report_date,
+            force_refresh=force_refresh,
+        )
+    except SecuritySyncDataError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/security/status-history")
+def security_status_history(
+    symbols: str = Query(..., min_length=1),
+    start_date: str = Query(..., alias="startDate", pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    end_date: str = Query(..., alias="endDate", pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    symbol_windows: str = Query("", alias="symbolWindows"),
+    force_refresh: bool = Query(False, alias="forceRefresh"),
+) -> dict:
+    try:
+        return SECURITY_SYNC_DATA_SERVICE.status_histories(
+            symbols=[item.strip() for item in symbols.split(",") if item.strip()],
+            start_date=start_date,
+            end_date=end_date,
+            symbol_windows=[
+                item.strip() for item in symbol_windows.split(",") if item.strip()
+            ],
+            force_refresh=force_refresh,
+        )
+    except SecuritySyncDataError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.get("/api/security/{symbol}/enrichment")
 def security_enrichment(
     symbol: str,

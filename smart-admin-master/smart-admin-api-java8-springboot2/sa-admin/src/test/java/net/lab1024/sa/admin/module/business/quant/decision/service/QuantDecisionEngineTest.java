@@ -82,6 +82,39 @@ class QuantDecisionEngineTest {
         List<QuantDailyQuoteEntity> invalidRange = uptrendQuotes(80);
         invalidRange.get(70).setLowPrice(invalidRange.get(70).getHighPrice().add(BigDecimal.ONE));
         assertFalse(engine.evaluate(invalidRange, 79, defaultConfig()).isSufficient());
+
+        List<QuantDailyQuoteEntity> invalidDrawdownRange = uptrendQuotes(80);
+        invalidDrawdownRange.get(61).setHighPrice(null);
+        assertFalse(engine.evaluate(invalidDrawdownRange, 79, defaultConfig()).isSufficient());
+
+        List<QuantDailyQuoteEntity> missingQuote = uptrendQuotes(80);
+        missingQuote.set(30, null);
+        assertFalse(engine.evaluate(missingQuote, 79, defaultConfig()).isSufficient());
+    }
+
+    @Test
+    void momentumRsiBandsMustNotReverseAtOversoldBoundary() {
+        int belowThirty = ReflectionTestUtils.invokeMethod(engine, "momentumScore",
+                new BigDecimal("29.99"), new BigDecimal("-0.06"));
+        int thirty = ReflectionTestUtils.invokeMethod(engine, "momentumScore",
+                new BigDecimal("30.00"), new BigDecimal("-0.06"));
+        int forty = ReflectionTestUtils.invokeMethod(engine, "momentumScore",
+                new BigDecimal("40.00"), new BigDecimal("-0.06"));
+
+        assertEquals(2, belowThirty);
+        assertEquals(4, thirty);
+        assertEquals(7, forty);
+        assertTrue(belowThirty <= thirty && thirty <= forty);
+    }
+
+    @Test
+    void mildFivePercentDeclineMustUseSameMomentumBandAtBoundary() {
+        int justAboveBoundary = ReflectionTestUtils.invokeMethod(engine, "momentumScore",
+                new BigDecimal("50"), new BigDecimal("-0.0499"));
+        int exactBoundary = ReflectionTestUtils.invokeMethod(engine, "momentumScore",
+                new BigDecimal("50"), new BigDecimal("-0.05"));
+
+        assertEquals(justAboveBoundary, exactBoundary);
     }
 
     @Test

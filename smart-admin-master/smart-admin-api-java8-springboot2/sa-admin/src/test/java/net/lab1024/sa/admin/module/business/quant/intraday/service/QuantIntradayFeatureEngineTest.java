@@ -71,6 +71,25 @@ class QuantIntradayFeatureEngineTest {
         assertEquals("INSUFFICIENT_BARS", result.getQualityStatus());
     }
 
+    @Test
+    void longSeriesShouldExposeReadOnlyTechnicalIndicators() {
+        QuantIntradayFeatureVO result = engine.evaluate(
+                barsAt(LocalTime.of(9, 35), 35, 5, new BigDecimal("10.00"), new BigDecimal("0.02")), config());
+
+        assertTrue(result.isSufficient());
+        assertNotNull(result.getMacd());
+        assertNotNull(result.getMacdSignal());
+        assertNotNull(result.getMacdHistogram());
+        assertNotNull(result.getKdjK());
+        assertNotNull(result.getKdjD());
+        assertNotNull(result.getKdjJ());
+        assertNotNull(result.getBollingerUpper());
+        assertNotNull(result.getBollingerMiddle());
+        assertNotNull(result.getBollingerLower());
+        assertTrue(result.getBollingerUpper().compareTo(result.getBollingerMiddle()) >= 0);
+        assertTrue(result.getBollingerMiddle().compareTo(result.getBollingerLower()) >= 0);
+    }
+
     private QuantIntradayStrategyConfigEntity config() {
         QuantIntradayStrategyConfigEntity config = new QuantIntradayStrategyConfigEntity();
         config.setMainPeriod("5");

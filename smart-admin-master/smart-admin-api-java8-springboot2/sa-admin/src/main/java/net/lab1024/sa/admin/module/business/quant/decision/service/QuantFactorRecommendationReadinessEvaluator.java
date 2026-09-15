@@ -85,6 +85,10 @@ public class QuantFactorRecommendationReadinessEvaluator {
             add(result.getBlockingReasons(), "持续负向因子超过2项，继续调权容易把失效信号包装成推荐参数。");
             add(result.getNextActions(), "先检查负向因子的方向、标准化、缺失值和行业中性处理，再重新验证。");
         }
+        if (requiresContinuousStockCoverage(validation) && !hasQualifiedContinuousCoverage(validation)) {
+            add(result.getBlockingReasons(), "缺少至少四年且达到90%的全市场历史状态连续覆盖证据，不能生成推荐参数候选。");
+            add(result.getNextActions(), "先在标的中心补齐四年历史状态，并确认连续覆盖诊断完整且达到90%，再重新运行当前协议验证。");
+        }
         if (!Boolean.TRUE.equals(result.getTrainingQualified())) {
             add(result.getBlockingReasons(), holdout == null
                     ? "缺少固定留出前训练区验收结果，不能生成观察版本候选。"
@@ -100,13 +104,31 @@ public class QuantFactorRecommendationReadinessEvaluator {
         if (!Boolean.TRUE.equals(result.getWalkForwardQualified())) {
             add(result.getBlockingReasons(), walkForward == null
                     ? "缺少严格训练窗、隔离带和样本外窗口的 Walk-forward 结果。"
+                    : Boolean.FALSE.equals(walkForward.getWeightSearchEnabled())
+                    ? "财务或历史状态覆盖未达到门槛，多因子权重搜索已冻结。"
                     : "Walk-forward 结论未通过，当前参数不具备前向观察资格。");
             add(result.getNextActions(), walkForward == null
                     ? "启用严格 Walk-forward，并至少完成多个独立样本外窗口。"
+                    : Boolean.FALSE.equals(walkForward.getWeightSearchEnabled())
+                    ? "先完成权重搜索门禁提示的数据补齐，再重新运行当前协议验证。"
                     : "查看失败窗口的净高低差、净超额、RankIC、回撤与行业集中度，修复后重新验证。");
         }
         if (Boolean.TRUE.equals(validation == null ? null : validation.getParameterSensitivityRisk())) {
             add(result.getReadinessWarnings(), "附近参数扰动存在方向反转，当前配置对参数较敏感。");
+        }
+        List<String> distributionRisks = new ArrayList<>();
+        if (validation != null) {
+            for (FactorLayerValidationResultVO.FactorScoreDistributionAuditVO audit
+                    : safe(validation.getFactorScoreDistributionAudits())) {
+                if (audit == null || "HEALTHY".equals(audit.getStatus())
+                        || "INSUFFICIENT".equals(audit.getStatus())) continue;
+                distributionRisks.add(audit.getFactorName() == null ? audit.getFactorCode() : audit.getFactorName());
+            }
+        }
+        if (!distributionRisks.isEmpty()) {
+            add(result.getReadinessWarnings(), "因子标准化分布存在异常："
+                    + String.join("、", distributionRisks) + "；需人工复核后再决定是否保留该因子。");
+            add(result.getNextActions(), "检查异常因子的分数覆盖、5%/95%分位、离散度、边界饱和和越界记录。");
         }
 
         boolean available = result.getBlockingReasons().isEmpty();
@@ -138,6 +160,25 @@ public class QuantFactorRecommendationReadinessEvaluator {
             if (decimal(window.getRankIcMean()).signum() > 0 || decimal(window.getIcir()).signum() > 0) return false;
         }
         return true;
+    }
+
+    private boolean requiresContinuousStockCoverage(FactorLayerValidationResultVO validation) {
+        if (validation == null) return false;
+        return Boolean.TRUE.equals(validation.getHistoricalContinuousCoverageRequired())
+                || "STOCK".equalsIgnoreCase(validation.getSecurityType())
+                || "ALL".equalsIgnoreCase(validation.getSecurityType());
+    }
+
+    private boolean hasQualifiedContinuousCoverage(FactorLayerValidationResultVO validation) {
+        if (validation == null) return false;
+        java.time.LocalDate start = validation.getHistoricalContinuousCoverageStartDate();
+        java.time.LocalDate end = validation.getHistoricalContinuousCoverageEndDate();
+        return Boolean.TRUE.equals(validation.getHistoricalContinuousCoverageRequired())
+                && "AVAILABLE".equals(validation.getHistoricalContinuousCoverageStatus())
+                && !Boolean.TRUE.equals(validation.getHistoricalContinuousCoveragePartialResult())
+                && validation.getHistoricalContinuousCoveragePct() != null
+                && validation.getHistoricalContinuousCoveragePct().compareTo(new BigDecimal("90")) >= 0
+                && start != null && end != null && !start.isAfter(end.minusYears(4));
     }
 
     private BigDecimal percentage(int numerator, int denominator) {

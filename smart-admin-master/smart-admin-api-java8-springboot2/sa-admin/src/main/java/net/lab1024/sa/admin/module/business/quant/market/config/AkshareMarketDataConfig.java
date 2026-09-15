@@ -34,4 +34,10 @@ public class AkshareMarketDataConfig {
 
     /** 运行监控页主动探活缓存秒数，避免频繁打到Python服务。 */
     private int healthProbeCacheSeconds = 30;
+
+    /** 健康快照超过该分钟数后不再视为可用。 */
+    private long healthSnapshotStaleMinutes = 30L;
+
+    /** 允许行情服务与Java后端存在的最大未来时钟偏差。 */
+    private long healthSnapshotFutureToleranceMinutes = 5L;
 }

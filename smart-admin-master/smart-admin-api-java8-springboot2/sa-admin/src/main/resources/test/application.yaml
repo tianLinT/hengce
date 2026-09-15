@@ -29,6 +29,8 @@ akshare-market:
   industry-read-timeout-millis: 180000
   cache-seconds: 5
   health-probe-cache-seconds: 30
+  health-snapshot-stale-minutes: ${AKSHARE_HEALTH_SNAPSHOT_STALE_MINUTES:30}
+  health-snapshot-future-tolerance-minutes: ${AKSHARE_HEALTH_SNAPSHOT_FUTURE_TOLERANCE_MINUTES:5}
 
 # PushPlus在预发/测试环境默认关闭，避免测试数据发送到真实微信。
 quant:

@@ -49,24 +49,55 @@ public interface QuantSecurityDao extends BaseMapper<QuantSecurityEntity> {
 
     /**
      * 历史验证不能只取今天仍上市且质量为 COMPLETE 的标的，否则会产生明显幸存者偏差。
-     * 这里按验证区间内真实存在的日K恢复候选全集，具体上市/ST/停牌状态由业务层按日期判断。
+     * 这里只按证券主数据恢复候选全集；区间内是否有足够日K由业务层批量读取后判断，避免
+     * 对日K表执行逐证券相关子查询，在四年区间上触发数据库通信超时。
      */
     @Select("SELECT s.* FROM t_quant_security s WHERE " +
-            "(#{securityType} = 'ALL' OR s.security_type = #{securityType}) AND " +
-            "(s.listing_date IS NULL OR s.listing_date <= #{endDate}) AND EXISTS (" +
-            "SELECT 1 FROM t_quant_daily_quote q WHERE q.security_id = s.security_id " +
-            "AND q.adjust_type = #{adjustType} AND q.trade_date BETWEEN #{startDate} AND #{endDate}) " +
+            "s.deleted_flag = 0 AND (#{securityType} = 'ALL' OR s.security_type = #{securityType}) AND " +
+            "NOT (s.security_type = 'STOCK' AND s.market = 'SH' AND s.code LIKE '92%' AND EXISTS (" +
+            "SELECT 1 FROM t_quant_security canonical WHERE canonical.deleted_flag = 0 " +
+            "AND canonical.security_type = 'STOCK' AND canonical.code = s.code AND canonical.market = 'BJ')) AND " +
+            "(s.listing_date IS NULL OR s.listing_date <= #{endDate}) " +
             "ORDER BY s.security_type, s.market, s.symbol")
     List<QuantSecurityEntity> selectHistoricalValidationUniverse(@Param("securityType") String securityType,
                                                                   @Param("startDate") LocalDate startDate,
                                                                   @Param("endDate") LocalDate endDate,
                                                                   @Param("adjustType") String adjustType);
 
+    /** 旧版代码规则曾把920xxx北交所股票重复保存为沪股；保留记录和外键，仅退出业务全集。 */
+    @Update("UPDATE t_quant_security legacy INNER JOIN t_quant_security canonical " +
+            "ON canonical.code = legacy.code AND canonical.security_type = 'STOCK' " +
+            "AND canonical.market = 'BJ' AND canonical.deleted_flag = 0 " +
+            "SET legacy.listed_flag = 0, legacy.deleted_flag = 1, " +
+            "legacy.master_data_status = 'NO_COVERAGE', " +
+            "legacy.master_data_message = '历史错误市场归属：已由同代码北交所记录替代', legacy.update_time = NOW() " +
+            "WHERE legacy.security_type = 'STOCK' AND legacy.market = 'SH' " +
+            "AND legacy.code LIKE '92%' AND legacy.deleted_flag = 0")
+    int retireLegacyBseMarketDuplicates();
+
     /** 查询行业范围统计所需的全部在市标的。 */
     @Select("SELECT s.* FROM t_quant_security s WHERE s.deleted_flag = 0 AND s.listed_flag = 1 " +
             "AND (#{securityType} = 'ALL' OR s.security_type = #{securityType}) " +
             "ORDER BY s.security_type, s.market, s.symbol")
     List<QuantSecurityEntity> selectListedSecurities(@Param("securityType") String securityType);
+
+    /**
+     * 直接查询截至指定日期仍缺少可用财务指标的在市股票，避免在应用层维护大规模已覆盖ID集合。
+     */
+    @Select("SELECT s.* FROM t_quant_security s LEFT JOIN (SELECT f.security_id " +
+            "FROM t_quant_financial_metric f INNER JOIN (SELECT security_id, MAX(disclosure_date) AS disclosure_date " +
+            "FROM t_quant_financial_metric WHERE disclosure_date <= #{cutoffDate} GROUP BY security_id) latest " +
+            "ON latest.security_id = f.security_id AND latest.disclosure_date = f.disclosure_date WHERE " +
+            "((f.roe_pct IS NOT NULL) + " +
+            "(f.revenue_growth_pct IS NOT NULL) + (f.net_profit_growth_pct IS NOT NULL) + " +
+            "(f.gross_margin_pct IS NOT NULL) + (f.net_margin_pct IS NOT NULL) + " +
+            "(f.debt_ratio_pct IS NOT NULL) + (f.operating_cash_revenue_ratio IS NOT NULL)) >= 2 " +
+            "GROUP BY f.security_id) usable ON usable.security_id = s.security_id " +
+            "WHERE s.deleted_flag = 0 AND s.listed_flag = 1 AND s.security_type = 'STOCK' " +
+            "AND usable.security_id IS NULL " +
+            "ORDER BY CASE WHEN s.industry_name IS NULL OR TRIM(s.industry_name) = '' THEN 1 ELSE 0 END, " +
+            "s.industry_name, s.market, s.symbol")
+    List<QuantSecurityEntity> selectFinancialBackfillCandidates(@Param("cutoffDate") LocalDate cutoffDate);
 
     @Select("SELECT COUNT(*) FROM t_quant_security WHERE deleted_flag = 0 AND listed_flag = 1 " +
             "AND (#{securityType} = 'ALL' OR security_type = #{securityType})")

@@ -33,6 +33,8 @@ public class QuantFinancialDataAuditVO {
     /** AVAILABLE / PARTIAL / INSUFFICIENT / ERROR。 */
     private String status;
     private String note;
+    /** 读取失败的审计项；空集合表示所有审计项均成功读取。 */
+    private List<String> failedChecks = new ArrayList<>();
     private List<IndustryCoverageVO> weakIndustries = new ArrayList<>();
 
     @Data

@@ -46,17 +46,28 @@ public interface QuantDailyQuoteDao extends BaseMapper<QuantDailyQuoteEntity> {
                                                                @Param("tradeDate") LocalDate tradeDate,
                                                                @Param("count") int count);
 
+    /** 全量质量巡检按小批标的一次读取，避免逐只往返数据库。 */
     @Select({"<script>",
-            "SELECT q.* FROM t_quant_daily_quote q",
+            "SELECT q.* FROM t_quant_daily_quote q FORCE INDEX (idx_quant_daily_quote_security_adjust_date)",
             "WHERE q.adjust_type = #{adjustType}",
             "AND q.security_id IN <foreach collection='securityIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
-            "AND q.trade_date IN (",
-            "  SELECT trade_date FROM (",
-            "    SELECT DISTINCT trade_date FROM t_quant_daily_quote",
-            "    WHERE adjust_type = #{adjustType} AND trade_date &lt;= #{scoreDate}",
+            "ORDER BY q.security_id, q.trade_date",
+            "</script>"})
+    List<QuantDailyQuoteEntity> selectQualityCheckQuotes(@Param("securityIds") List<Long> securityIds,
+                                                          @Param("adjustType") String adjustType);
+
+    @Select({"<script>",
+            "SELECT q.* FROM t_quant_daily_quote q FORCE INDEX (idx_quant_daily_quote_security_adjust_date)",
+            "WHERE q.adjust_type = #{adjustType}",
+            "AND q.security_id IN <foreach collection='securityIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
+            "AND q.trade_date &gt;= (",
+            "  SELECT MIN(recent_dates.trade_date) FROM (",
+            "    SELECT trade_date FROM t_quant_trade_calendar",
+            "    WHERE market = 'CN' AND trading_day_flag = 1 AND trade_date &lt;= #{scoreDate}",
             "    ORDER BY trade_date DESC LIMIT #{lookbackDays}",
             "  ) recent_dates",
             ")",
+            "AND q.trade_date &lt;= #{scoreDate}",
             "ORDER BY q.security_id, q.trade_date",
             "</script>"})
     List<QuantDailyQuoteEntity> selectRecentQuotesForPercentile(@Param("securityIds") List<Long> securityIds,
@@ -65,7 +76,7 @@ public interface QuantDailyQuoteDao extends BaseMapper<QuantDailyQuoteEntity> {
                                                                  @Param("lookbackDays") int lookbackDays);
 
     @Select({"<script>",
-            "SELECT q.* FROM t_quant_daily_quote q",
+            "SELECT q.* FROM t_quant_daily_quote q FORCE INDEX (idx_quant_daily_quote_security_adjust_date)",
             "WHERE q.adjust_type = #{adjustType}",
             "AND q.security_id IN <foreach collection='securityIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
             "AND q.trade_date &gt;= #{startDate}",

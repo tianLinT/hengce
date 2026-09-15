@@ -1,6 +1,7 @@
 package net.lab1024.sa.admin.module.business.quant.monitor.service;
 
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantDataSourceHealthVO;
+import net.lab1024.sa.admin.module.business.quant.market.config.AkshareMarketDataConfig;
 import net.lab1024.sa.admin.module.business.quant.monitor.domain.vo.QuantMonitorOverviewVO;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.RedisConnectionFailureException;
@@ -19,6 +20,7 @@ import java.io.IOException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Map;
@@ -34,11 +36,19 @@ import java.util.List;
 @Service
 public class QuantOpsHealthService {
 
+    static final long DEFAULT_AKSHARE_STALE_MINUTES = 30L;
+    static final long DEFAULT_FUTURE_TOLERANCE_MINUTES = 5L;
+    static final String CLOSE_CONFIRMATION_JOB_CLASS =
+            "net.lab1024.sa.admin.module.business.quant.decision.job.QuantDailyCloseConfirmationJob";
+
     @Resource
     private JdbcTemplate jdbcTemplate;
 
     @Resource
     private RedisConnectionFactory redisConnectionFactory;
+
+    @Resource
+    private AkshareMarketDataConfig akshareMarketDataConfig;
 
     public QuantMonitorOverviewVO.OpsHealth build(List<QuantDataSourceHealthVO> dataSources) {
         QuantMonitorOverviewVO.OpsHealth ops = new QuantMonitorOverviewVO.OpsHealth();
@@ -49,8 +59,63 @@ public class QuantOpsHealthService {
         ops.getServices().add(redis());
         ops.getServices().add(akshare(dataSources));
         ops.setLatestSync(latestSync());
+        ops.setCandidateObservation(candidateObservation());
         applyOverallStatus(ops);
         return ops;
+    }
+
+    QuantMonitorOverviewVO.CandidateObservationHealth candidateObservation() {
+        QuantMonitorOverviewVO.CandidateObservationHealth health =
+                new QuantMonitorOverviewVO.CandidateObservationHealth();
+        try {
+            List<Map<String, Object>> jobs = jdbcTemplate.queryForList(
+                    "SELECT enabled_flag, trigger_value, last_execute_time FROM t_smart_job "
+                            + "WHERE BINARY job_class = BINARY ? ORDER BY enabled_flag DESC, job_id LIMIT 1",
+                    CLOSE_CONFIRMATION_JOB_CLASS);
+            if (!jobs.isEmpty()) {
+                Map<String, Object> job = jobs.get(0);
+                health.setJobRegistered(true);
+                health.setJobEnabled(number(job.get("enabled_flag")) > 0);
+                health.setTriggerValue(text(job.get("trigger_value")));
+                health.setLastExecuteTime(localDateTime(job.get("last_execute_time")));
+            }
+
+            List<Map<String, Object>> snapshots = jdbcTemplate.queryForList(
+                    "SELECT COUNT(DISTINCT quote_date) snapshot_day_count, MAX(quote_date) latest_snapshot_date, "
+                            + "COALESCE(SUM(CASE WHEN security_type='STOCK' THEN 1 ELSE 0 END),0) stock_snapshot_count, "
+                            + "COALESCE(SUM(CASE WHEN security_type='ETF' THEN 1 ELSE 0 END),0) etf_snapshot_count, "
+                            + "COALESCE(SUM(CASE WHEN forward10_return_pct IS NOT NULL "
+                            + "AND forward10_benchmark_pct IS NOT NULL AND forward10_excess_pct IS NOT NULL "
+                            + "THEN 1 ELSE 0 END),0) matured10_count "
+                            + "FROM t_quant_candidate_rank_snapshot WHERE owner_id=0 AND selected_flag=1");
+            if (!snapshots.isEmpty()) {
+                Map<String, Object> snapshot = snapshots.get(0);
+                health.setSnapshotDayCount(number(snapshot.get("snapshot_day_count")));
+                health.setLatestSnapshotDate(localDate(snapshot.get("latest_snapshot_date")));
+                health.setStockSnapshotCount(number(snapshot.get("stock_snapshot_count")));
+                health.setEtfSnapshotCount(number(snapshot.get("etf_snapshot_count")));
+                health.setMatured10Count(number(snapshot.get("matured10_count")));
+            }
+            int total = health.getStockSnapshotCount() + health.getEtfSnapshotCount();
+            health.setObservationStarted(total > 0);
+            if (!Boolean.TRUE.equals(health.getJobRegistered())) {
+                health.setStatus("JOB_MISSING");
+                health.setMessage("收盘确认任务尚未注册，请执行20260908任务升级SQL。");
+            } else if (!Boolean.TRUE.equals(health.getJobEnabled())) {
+                health.setStatus("JOB_DISABLED");
+                health.setMessage("收盘确认任务已注册但未启用，真实候选不会自动积累。");
+            } else if (total == 0) {
+                health.setStatus("WAITING_SNAPSHOT");
+                health.setMessage("任务已启用，等待完整日K后生成首个正式候选快照。");
+            } else {
+                health.setStatus("READY");
+                health.setMessage("真实候选观察已启动，继续等待5/10/20交易日结果成熟。");
+            }
+        } catch (DataAccessException exception) {
+            health.setStatus("STORAGE_UNAVAILABLE");
+            health.setMessage("候选观察状态读取失败：" + exception.getClass().getSimpleName());
+        }
+        return health;
     }
 
     private QuantMonitorOverviewVO.ServiceHealth backend() {
@@ -136,7 +201,40 @@ public class QuantOpsHealthService {
         } else {
             service.setMessage(source.getNote());
         }
+        LocalDateTime now = LocalDateTime.now();
+        if (isTooFarInFuture(source, now)) {
+            service.setStatus("UNKNOWN");
+            service.setMessage("AKShare 健康快照时间晚于Java服务器超过" + futureToleranceMinutes()
+                    + "分钟，请先校准服务时钟");
+        } else if (isStale(source, now)) {
+            service.setStatus("UNKNOWN");
+            service.setMessage("AKShare 健康快照已超过" + staleMinutes()
+                    + "分钟未更新，禁止把旧状态当作可用行情");
+        }
         return service;
+    }
+
+    boolean isStale(QuantDataSourceHealthVO source, LocalDateTime now) {
+        if (source == null || source.getLastCheckTime() == null || now == null) return true;
+        if (isTooFarInFuture(source, now)) return true;
+        if (source.getLastCheckTime().isAfter(now)) return false;
+        return Duration.between(source.getLastCheckTime(), now)
+                .compareTo(Duration.ofMinutes(staleMinutes())) > 0;
+    }
+
+    boolean isTooFarInFuture(QuantDataSourceHealthVO source, LocalDateTime now) {
+        if (source == null || source.getLastCheckTime() == null || now == null) return false;
+        return source.getLastCheckTime().isAfter(now.plusMinutes(futureToleranceMinutes()));
+    }
+
+    long staleMinutes() {
+        return akshareMarketDataConfig == null ? DEFAULT_AKSHARE_STALE_MINUTES
+                : Math.max(1L, akshareMarketDataConfig.getHealthSnapshotStaleMinutes());
+    }
+
+    long futureToleranceMinutes() {
+        return akshareMarketDataConfig == null ? DEFAULT_FUTURE_TOLERANCE_MINUTES
+                : Math.max(0L, akshareMarketDataConfig.getHealthSnapshotFutureToleranceMinutes());
     }
 
     private QuantMonitorOverviewVO.RuntimeHealth runtime() {
@@ -218,6 +316,11 @@ public class QuantOpsHealthService {
         if ("FAILED".equalsIgnoreCase(sync.getSyncStatus())) {
             status = "DEGRADED";
             suggestions.add("最近同步任务失败：" + sync.getMessage());
+        }
+        QuantMonitorOverviewVO.CandidateObservationHealth observation = ops.getCandidateObservation();
+        if (observation != null && !"READY".equals(observation.getStatus())) {
+            if (!"DOWN".equals(status)) status = "DEGRADED";
+            suggestions.add(observation.getMessage());
         }
         if (suggestions.isEmpty()) {
             suggestions.add("应用内健康正常；若 PC/移动端打不开，请到服务器执行 bash scripts/health-check.sh 查看 Nginx 和 Docker 状态");
@@ -357,6 +460,27 @@ public class QuantOpsHealthService {
 
     private BigDecimal percent(long used, long total) {
         return total <= 0 ? BigDecimal.ZERO : BigDecimal.valueOf(used * 100.0 / total).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private int number(Object value) {
+        if (value instanceof Boolean) return Boolean.TRUE.equals(value) ? 1 : 0;
+        return value instanceof Number ? ((Number) value).intValue() : 0;
+    }
+
+    private String text(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
+
+    private LocalDate localDate(Object value) {
+        if (value instanceof LocalDate) return (LocalDate) value;
+        if (value instanceof java.sql.Date) return ((java.sql.Date) value).toLocalDate();
+        return null;
+    }
+
+    private LocalDateTime localDateTime(Object value) {
+        if (value instanceof LocalDateTime) return (LocalDateTime) value;
+        if (value instanceof java.sql.Timestamp) return ((java.sql.Timestamp) value).toLocalDateTime();
+        return null;
     }
 
     private BigDecimal loadPercent(double load) {

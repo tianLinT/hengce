@@ -48,20 +48,21 @@ public class QuantDecisionEngine {
         if (quotes == null || index < 59 || index >= quotes.size()) {
             return metrics;
         }
-        BigDecimal close = quotes.get(index).getClosePrice();
-        if (close == null || close.signum() <= 0) {
+        if (!hasCompleteTechnicalInput(quotes, index)) {
             return metrics;
         }
+        BigDecimal close = quotes.get(index).getClosePrice();
 
         metrics.setClose(close);
         metrics.setMa20(sma(quotes, index, 20));
         metrics.setMa60(sma(quotes, index, 60));
         metrics.setRsi14(rsi(quotes, index, 14));
         metrics.setAtr14(atr(quotes, index, 14));
+        metrics.setReturn5(returnPct(quotes, index, 5));
         metrics.setReturn20(returnPct(quotes, index, 20));
         metrics.setVolumeRatio(volumeRatio(quotes, index));
         metrics.setDrawdown20(drawdown(quotes, index, 20));
-        if (!hasCompleteTechnicalEvidence(quotes, index, metrics)) {
+        if (!hasCompleteTechnicalEvidence(metrics)) {
             return metrics;
         }
         metrics.setSufficient(true);
@@ -150,28 +151,21 @@ public class QuantDecisionEngine {
     }
 
     /** 缺失行情不能按数值零参与评分，否则空 ATR/回撤会被误判成最低风险。 */
-    private boolean hasCompleteTechnicalEvidence(List<QuantDailyQuoteEntity> quotes, int index, Metrics metrics) {
+    private boolean hasCompleteTechnicalInput(List<QuantDailyQuoteEntity> quotes, int index) {
         QuantDailyQuoteEntity quote = quotes.get(index);
-        if (quote == null || quote.getHighPrice() == null || quote.getLowPrice() == null
-                || quote.getOpenPrice() == null || quote.getVolume() == null || quote.getVolume() <= 0) {
-            return false;
-        }
-        if (quote.getOpenPrice().signum() <= 0 || quote.getHighPrice().signum() <= 0
-                || quote.getLowPrice().signum() <= 0 || quote.getHighPrice().compareTo(quote.getLowPrice()) < 0
-                || quote.getHighPrice().compareTo(metrics.getClose()) < 0
-                || quote.getLowPrice().compareTo(metrics.getClose()) > 0) {
+        if (quote == null || quote.getOpenPrice() == null || quote.getOpenPrice().signum() <= 0) {
             return false;
         }
         for (int i = index - 59; i <= index; i++) {
-            BigDecimal historicalClose = quotes.get(i).getClosePrice();
+            QuantDailyQuoteEntity historical = quotes.get(i);
+            if (historical == null) return false;
+            BigDecimal historicalClose = historical.getClosePrice();
             if (historicalClose == null || historicalClose.signum() <= 0) return false;
         }
         for (int i = index - 19; i <= index; i++) {
-            Long historicalVolume = quotes.get(i).getVolume();
-            if (historicalVolume == null || historicalVolume <= 0) return false;
-        }
-        for (int i = index - 13; i <= index; i++) {
             QuantDailyQuoteEntity historical = quotes.get(i);
+            Long historicalVolume = historical.getVolume();
+            if (historicalVolume == null || historicalVolume <= 0) return false;
             BigDecimal high = historical.getHighPrice();
             BigDecimal low = historical.getLowPrice();
             BigDecimal historicalClose = historical.getClosePrice();
@@ -179,8 +173,14 @@ public class QuantDecisionEngine {
                     || high.compareTo(low) < 0 || high.compareTo(historicalClose) < 0
                     || low.compareTo(historicalClose) > 0) return false;
         }
+        if (quote.getHighPrice().compareTo(quote.getOpenPrice()) < 0
+                || quote.getLowPrice().compareTo(quote.getOpenPrice()) > 0) return false;
+        return true;
+    }
+
+    private boolean hasCompleteTechnicalEvidence(Metrics metrics) {
         return metrics.getMa20() != null && metrics.getMa60() != null && metrics.getRsi14() != null
-                && metrics.getAtr14() != null && metrics.getReturn20() != null
+                && metrics.getAtr14() != null && metrics.getReturn5() != null && metrics.getReturn20() != null
                 && metrics.getVolumeRatio() != null && metrics.getDrawdown20() != null;
     }
 
@@ -218,13 +218,14 @@ public class QuantDecisionEngine {
         double rsiValue = value(rsi);
         if (rsiValue >= 50 && rsiValue <= 68) score += 10;
         else if (rsiValue >= 40 && rsiValue < 50) score += 7;
+        else if (rsiValue >= 30 && rsiValue < 40) score += 4;
         else if (rsiValue > 68 && rsiValue <= 75) score += 5;
-        else if (rsiValue < 30) score += 3;
+        else if (rsiValue < 30) score += 2;
 
         double change = value(return20);
         if (change > 0 && change <= 0.15) score += 10;
         else if (change > 0.15 && change <= 0.25) score += 7;
-        else if (change > -0.05) score += 4;
+        else if (change >= -0.05) score += 4;
         return score;
     }
 
@@ -377,6 +378,7 @@ public class QuantDecisionEngine {
         private BigDecimal ma60;
         private BigDecimal rsi14;
         private BigDecimal atr14;
+        private BigDecimal return5;
         private BigDecimal return20;
         private BigDecimal volumeRatio;
         private BigDecimal drawdown20;

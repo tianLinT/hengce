@@ -12,11 +12,25 @@
         <div class="form-grid">
           <a-form-item><template #label><TermLabel label="版本名称" :help="termHelp.versionName" /></template><a-input v-model:value="configForm.versionName" maxlength="60" /></a-form-item>
           <a-form-item><template #label><TermLabel label="影子模式" :help="termHelp.shadowModeFlag" /></template><a-switch v-model:checked="configForm.shadowModeFlag" checked-children="开启" un-checked-children="关闭" /></a-form-item>
+          <a-form-item v-if="!configForm.shadowModeFlag"><template #label><TermLabel label="证据回放编号" :help="termHelp.evidenceReplayRunId" /></template><a-space-compact block><a-input-number v-model:value="configForm.evidenceReplayRunId" :min="1" placeholder="选择影子回放" /><a-button :loading="promotionChecking" @click="checkPromotionEvidence"><SafetyCertificateOutlined />预检</a-button></a-space-compact></a-form-item>
           <a-form-item><template #label><TermLabel label="连续确认K线" :help="termHelp.confirmBars" /></template><a-input-number v-model:value="configForm.confirmBars" :min="1" :max="6" /></a-form-item>
           <a-form-item><template #label><TermLabel label="状态冷却（分钟）" :help="termHelp.cooldownMinutes" /></template><a-input-number v-model:value="configForm.cooldownMinutes" :min="0" :max="120" /></a-form-item>
           <a-form-item><template #label><TermLabel label="行情新鲜度（秒）" :help="termHelp.freshnessSeconds" /></template><a-input-number v-model:value="configForm.freshnessSeconds" :min="30" :max="900" /></a-form-item>
           <a-form-item><template #label><TermLabel label="最大VWAP偏离（%）" :help="termHelp.maxVwapDeviationPct" /></template><a-input-number v-model:value="configForm.maxVwapDeviationPct" :min="0.5" :max="10" :step="0.1" /></a-form-item>
         </div>
+        <a-alert v-if="!configForm.shadowModeFlag && promotionReadiness" class="promotion-alert" show-icon
+          :type="promotionReadiness.ready ? 'success' : 'warning'" :message="promotionReadiness.message">
+          <template #description>
+            <div class="promotion-metrics">
+              <span>去重样本 {{ promotionReadiness.distinctSuccessSamples || 0 }}</span>
+              <span>有效收益 {{ promotionReadiness.outcomeSamples || 0 }}</span>
+              <span>确认组 {{ promotionReadiness.confirmedOutcomeSamples || 0 }} / {{ signedPct(promotionReadiness.confirmedAvgNetReturnPct) }} / 胜率 {{ formatPct(promotionReadiness.confirmedWinRatePct) }}</span>
+              <span>未通过组 {{ promotionReadiness.rejectedOutcomeSamples || 0 }} / {{ signedPct(promotionReadiness.rejectedAvgNetReturnPct) }} / 胜率 {{ formatPct(promotionReadiness.rejectedWinRatePct) }}</span>
+              <span>确认净提升 {{ signedPct(promotionReadiness.confirmationNetLiftPct) }}</span>
+            </div>
+            <div v-if="promotionReadiness.failures?.length" class="promotion-failures">{{ promotionReadiness.failures.join('；') }}</div>
+          </template>
+        </a-alert>
         <h4>因子权重 <small :class="{ invalid: weightTotal !== 100 }">合计 {{ weightTotal }}%</small></h4>
         <div class="weight-grid">
           <a-form-item v-for="item in weightFields" :key="item.key"><template #label><TermLabel :label="item.label" :help="item.help" /></template><a-input-number v-model:value="configForm[item.key]" :min="0" :max="100" /></a-form-item>
@@ -63,6 +77,7 @@
       </a-form>
       <div v-if="replayResult" class="replay-result">
         <template v-if="!batchResult">
+          <div><span>回放编号</span><strong>{{ replayResult.runId || '--' }}</strong><a-button v-if="replayResult.runId" type="link" size="small" @click="useReplayEvidence">用于正式版本证据</a-button></div>
           <div><span>有效K线</span><strong>{{ replayResult.barCount }}</strong></div><div><span>买入信号</span><strong>{{ replayResult.buySignalCount }}</strong></div>
           <div><span>减仓信号</span><strong>{{ replayResult.reduceSignalCount }}</strong></div><div><span>退出信号</span><strong>{{ replayResult.exitSignalCount }}</strong></div>
           <div><span>首次观察价</span><strong>{{ formatPrice(replayResult.firstBuyPrice) }}</strong></div><div><span>至收盘收益</span><strong>{{ signedPct(replayResult.closeReturnPct) }}</strong></div>
@@ -113,22 +128,24 @@
 </template>
 
 <script setup>
-import { computed, defineComponent, h, reactive, ref } from 'vue';
+import { computed, defineComponent, h, reactive, ref, watch } from 'vue';
 import dayjs from 'dayjs';
 import { message, Tooltip } from 'ant-design-vue';
-import { BarChartOutlined, HistoryOutlined, QuestionCircleOutlined, SettingOutlined } from '@ant-design/icons-vue';
+import { BarChartOutlined, HistoryOutlined, QuestionCircleOutlined, SafetyCertificateOutlined, SettingOutlined } from '@ant-design/icons-vue';
 import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
 
 const props = defineProps({ securityId: { type: [Number, String], default: undefined } });
 const configVisible = ref(false); const configLoading = ref(false); const configSaving = ref(false); const versions = ref([]);
+const promotionChecking = ref(false); const promotionReadiness = ref(null);
 const replayVisible = ref(false); const replayLoading = ref(false); const replayDate = ref(dayjs().subtract(1, 'day')); const replayResult = ref(null); const batchResult = ref(null);
 const replayMode = ref('single'); const replayConfigId = ref(undefined); const replayDateRange = ref([dayjs().subtract(10, 'day'), dayjs().subtract(1, 'day')]); const replayMaxRuns = ref(20);
 const statsVisible = ref(false); const statsLoading = ref(false); const statsLimit = ref(200); const stats = ref(null);
-const configForm = reactive({ versionName: '', shadowModeFlag: true, mainPeriod: '5', confirmBars: 2, cooldownMinutes: 15, freshnessSeconds: 120, vwapWeight: 20, trendWeight: 15, momentumWeight: 15, volumeWeight: 15, openingRangeWeight: 10, relativeStrengthWeight: 10, riskWeight: 15, buyScore: 72, addScore: 78, reduceScore: 48, sellScore: 35, maxVwapDeviationPct: 2.5 });
+const configForm = reactive({ versionName: '', shadowModeFlag: true, evidenceReplayRunId: undefined, mainPeriod: '5', confirmBars: 2, cooldownMinutes: 15, freshnessSeconds: 120, vwapWeight: 20, trendWeight: 15, momentumWeight: 15, volumeWeight: 15, openingRangeWeight: 10, relativeStrengthWeight: 10, riskWeight: 15, buyScore: 72, addScore: 78, reduceScore: 48, sellScore: 35, maxVwapDeviationPct: 2.5, vwapEnableTime: '09:45:00', minVolumeProgressPct: 5, minAvgMinuteAmount: 100000, maxParticipationPct: 5, resumeWarmupBars: 3, maxIntradayDrawdownPct: 3 });
 const termHelp = {
   versionName: '本次参数快照的名称。保存后会生成新版本，旧版本继续保留用于历史决策和回放追溯。',
   shadowModeFlag: '开启后仍计算并记录信号，但不允许作为操作参考。建议新参数先用影子模式观察。',
-  confirmBars: '价格连续位于VWAP上方的已完成5分钟K数量。数值越大，信号越稳健但越滞后；通常使用2至3根。',
+  evidenceReplayRunId: '关闭影子模式前必须引用本人同参数影子回放。系统按标的和交易日去重，并要求首个买入确认组的扣费后平均收益为正且不低于未通过组。',
+  confirmBars: '5分钟主信号的连续确认数量，同时作为主信号后1分钟二次确认根数。数值越大，信号越稳健但越滞后；通常使用2至3根。',
   cooldownMinutes: '相同试仓或加仓信号再次成为操作参考前的等待时间，用于防止重复追单；退出和止损风险不会因此被隐藏。',
   freshnessSeconds: '允许行情抓取和传输延迟的宽限时间。系统还会叠加当前K线周期判断；过小易误报过期，过大可能使用旧行情。',
   maxVwapDeviationPct: '当前价高于VWAP的最大允许幅度。超过后即使趋势成立也提示等待回踩，同时影响价格位置风险评分；越小越保守。',
@@ -175,6 +192,7 @@ const marketColumns = [
 ];
 const weightTotal = computed(() => weightFields.reduce((sum, item) => sum + Number(configForm[item.key] || 0), 0));
 const versionOptions = computed(() => versions.value.map((item) => ({ value: item.configId, label: `V${item.versionNo || '-'} ${item.versionName || ''}${item.activeFlag ? '（当前）' : ''}` })));
+watch(configForm, () => { promotionReadiness.value = null; }, { deep: true });
 
 async function ensureVersions() {
   if (versions.value.length) return;
@@ -193,13 +211,35 @@ async function openConfig() {
 }
 async function saveConfig() {
   if (!configForm.versionName?.trim()) return message.warning('请输入版本名称');
+  if (!configForm.shadowModeFlag && !configForm.evidenceReplayRunId) return message.warning('关闭影子模式前请选择合格的证据回放');
   if (weightTotal.value !== 100) return message.warning('盘中因子权重合计必须为100%');
   if (!(configForm.sellScore < configForm.reduceScore && configForm.reduceScore < configForm.buyScore && configForm.buyScore <= configForm.addScore)) return message.warning('阈值必须满足：退出 < 减仓 < 试仓 <= 加仓');
   configSaving.value = true;
-  try { await quantDecisionApi.saveIntradayConfig({ ...configForm, versionName: configForm.versionName.trim() }); message.success('新版本已创建并启用'); configVisible.value = false; versions.value = []; }
+  try {
+    if (!configForm.shadowModeFlag && !(await checkPromotionEvidence(false))) return;
+    await quantDecisionApi.saveIntradayConfig({ ...configForm, versionName: configForm.versionName.trim() }); message.success('新版本已创建并启用'); configVisible.value = false; versions.value = [];
+  }
   finally { configSaving.value = false; }
 }
+async function checkPromotionEvidence(showResult = true) {
+  if (!configForm.evidenceReplayRunId) { if (showResult) message.warning('请先选择证据回放'); return false; }
+  promotionChecking.value = true;
+  try {
+    promotionReadiness.value = (await quantDecisionApi.checkIntradayPromotionReadiness({ ...configForm, versionName: configForm.versionName?.trim() || '证据预检' })).data;
+    if (showResult) message[promotionReadiness.value?.ready ? 'success' : 'warning'](promotionReadiness.value?.message || '证据预检完成');
+    return Boolean(promotionReadiness.value?.ready);
+  } finally { promotionChecking.value = false; }
+}
 async function openReplay() { replayResult.value = null; batchResult.value = null; replayVisible.value = true; await ensureVersions(); }
+async function useReplayEvidence() {
+  const runId = replayResult.value?.runId;
+  if (!runId) return;
+  replayVisible.value = false;
+  await openConfig();
+  configForm.shadowModeFlag = false;
+  configForm.evidenceReplayRunId = runId;
+  message.info('已带入证据回放编号；保存时会自动核验完整样本门槛和参数一致性');
+}
 async function runReplay() {
   if (!props.securityId) return message.warning('请选择标的');
   replayLoading.value = true;
@@ -236,6 +276,9 @@ function signedPct(value) { return value === undefined || value === null ? '--' 
 .config-form h4 { margin: 4px 0 8px; }
 .config-form h4 small { margin-left: 8px; color: #07885a; font-weight: 400; }
 .config-form h4 small.invalid { color: #b42330; }
+.promotion-alert { margin: 2px 0 14px; }
+.promotion-metrics { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px 14px; }
+.promotion-failures { margin-top: 6px; color: #9f2d38; }
 .config-form :deep(.ant-input-number), .replay-form :deep(.ant-picker), .replay-form :deep(.ant-input-number), .replay-form :deep(.ant-select) { width: 100%; }
 .config-form :deep(.term-label) { display: inline-flex; align-items: center; gap: 5px; }
 .config-form :deep(.term-help-icon) { color: #8b929b; cursor: help; font-size: 13px; }

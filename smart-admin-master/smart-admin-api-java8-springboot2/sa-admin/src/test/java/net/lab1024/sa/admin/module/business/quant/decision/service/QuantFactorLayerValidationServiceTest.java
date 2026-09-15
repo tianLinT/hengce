@@ -5,6 +5,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecu
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityIndustryHistoryDao;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantSecurityStatusHistoryCoverageVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.FactorLayerValidationForm;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -22,7 +23,10 @@ import java.util.TreeMap;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayerValidationResultVO;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
@@ -129,16 +133,28 @@ class QuantFactorLayerValidationServiceTest {
     }
 
     @Test
+    void validationEndDateMustUseLastAvailableTradingDay() {
+        List<LocalDate> tradingDates = Arrays.asList(
+                LocalDate.of(2026, 8, 18), LocalDate.of(2026, 8, 19));
+
+        assertEquals(LocalDate.of(2026, 8, 19), service.floorTradingDate(
+                tradingDates, LocalDate.of(2026, 8, 22)));
+        assertEquals(LocalDate.of(2026, 8, 18), service.floorTradingDate(
+                tradingDates, LocalDate.of(2026, 8, 18)));
+        assertNull(service.floorTradingDate(tradingDates, LocalDate.of(2026, 8, 17)));
+    }
+
+    @Test
     void validationQuoteLoadShouldBatchLargeUniverse() {
         QuantDailyQuoteDao quoteDao = mock(QuantDailyQuoteDao.class);
         QuantDailyQuoteEntity first = quote(1L);
-        QuantDailyQuoteEntity last = quote(501L);
+        QuantDailyQuoteEntity last = quote(101L);
         LocalDate start = LocalDate.of(2025, 1, 1);
         LocalDate end = LocalDate.of(2026, 1, 1);
         when(quoteDao.selectBySecurityIdsAndDateRange(anyList(), eq(start), eq(end), eq("forward")))
                 .thenReturn(Collections.singletonList(first), Collections.singletonList(last));
         ReflectionTestUtils.setField(service, "quantDailyQuoteDao", quoteDao);
-        List<Long> ids = ids(501);
+        List<Long> ids = ids(101);
 
         List<QuantDailyQuoteEntity> result = service.loadValidationQuotes(ids, start, end, "forward");
 
@@ -156,7 +172,12 @@ class QuantFactorLayerValidationServiceTest {
                 .thenThrow(new IllegalStateException("second batch unavailable"));
         ReflectionTestUtils.setField(service, "quantDailyQuoteDao", quoteDao);
 
-        assertEquals(Collections.emptyList(), service.loadValidationQuotes(ids(501), start, end, "forward"));
+        QuantFactorLayerValidationService.ValidationQuoteLoadException exception = assertThrows(
+                QuantFactorLayerValidationService.ValidationQuoteLoadException.class,
+                () -> service.loadValidationQuotes(ids(101), start, end, "forward"));
+
+        assertTrue(exception.getMessage().contains("第2/2批"));
+        assertTrue(exception.getMessage().contains("second batch unavailable"));
     }
 
     @Test
@@ -179,9 +200,84 @@ class QuantFactorLayerValidationServiceTest {
         verify(historyDao, times(2)).selectEffectiveRange(anyList(), eq(start), eq(end));
     }
 
+    @Test
+    void stockWeightSearchShouldRemainFrozenWhenContinuousCoverageIsBelowNinetyPercent() {
+        QuantSecurityStatusHistoryCoverageVO coverage = coverage("89.99", false);
+
+        QuantFactorLayerValidationService.WeightSearchGate gate = service.weightSearchGate(
+                true, true, new java.math.BigDecimal("95"),
+                "STOCK", "AVAILABLE", new java.math.BigDecimal("99.50"), coverage,
+                new java.math.BigDecimal("70"));
+
+        assertFalse(gate.isEnabled());
+        assertEquals("FROZEN_HISTORY", gate.getStatus());
+        assertTrue(gate.getNote().contains("完整连续覆盖未达到90%"));
+        assertTrue(gate.getNote().contains("89.99%"));
+    }
+
+    @Test
+    void partialContinuousCoverageDiagnosticMustNotUnlockWeightSearch() {
+        QuantSecurityStatusHistoryCoverageVO coverage = coverage("95.00", true);
+
+        QuantFactorLayerValidationService.WeightSearchGate gate = service.weightSearchGate(
+                true, true, new java.math.BigDecimal("95"),
+                "ALL", "AVAILABLE", new java.math.BigDecimal("98.00"), coverage,
+                new java.math.BigDecimal("70"));
+
+        assertFalse(gate.isEnabled());
+        assertEquals("FROZEN_HISTORY", gate.getStatus());
+        assertTrue(gate.getNote().contains("诊断不完整"));
+    }
+
+    @Test
+    void etfWeightSearchShouldNotDependOnStockContinuousCoverage() {
+        QuantFactorLayerValidationService.WeightSearchGate gate = service.weightSearchGate(
+                true, true, java.math.BigDecimal.ZERO,
+                "ETF", "AVAILABLE", new java.math.BigDecimal("91.00"), null,
+                new java.math.BigDecimal("70"));
+
+        assertTrue(gate.isEnabled());
+        assertEquals("AVAILABLE", gate.getStatus());
+    }
+
+    @Test
+    void stockWeightSearchMustRemainFrozenWhenHistoricalFundamentalCoverageIsLow() {
+        QuantFactorLayerValidationService.WeightSearchGate gate = service.weightSearchGate(
+                true, false, new java.math.BigDecimal("0.44"),
+                "STOCK", "AVAILABLE", new java.math.BigDecimal("95.47"),
+                coverage("91.47", false), new java.math.BigDecimal("70"));
+
+        assertFalse(gate.isEnabled());
+        assertEquals("FROZEN_FINANCIAL", gate.getStatus());
+        assertTrue(gate.getNote().contains("历史评分观察基本面覆盖低于70%"));
+        assertTrue(gate.getNote().contains("0.44%"));
+    }
+
+    @Test
+    void continuousCoverageGateShouldAlwaysAuditAtLeastFourYears() {
+        FactorLayerValidationForm shortRange = new FactorLayerValidationForm();
+        shortRange.setStartDate(LocalDate.of(2025, 1, 1));
+        shortRange.setEndDate(LocalDate.of(2026, 8, 19));
+        assertEquals(LocalDate.of(2022, 8, 19), service.continuousCoverageStartDate(shortRange));
+
+        FactorLayerValidationForm longRange = new FactorLayerValidationForm();
+        longRange.setStartDate(LocalDate.of(2020, 1, 1));
+        longRange.setEndDate(LocalDate.of(2026, 8, 19));
+        assertEquals(LocalDate.of(2020, 1, 1), service.continuousCoverageStartDate(longRange));
+    }
+
     private List<Long> ids(int count) {
         List<Long> result = new ArrayList<>();
         for (long id = 1; id <= count; id++) result.add(id);
+        return result;
+    }
+
+    private QuantSecurityStatusHistoryCoverageVO coverage(String percentage, boolean partialResult) {
+        QuantSecurityStatusHistoryCoverageVO result = new QuantSecurityStatusHistoryCoverageVO();
+        result.setRequiredStockCount(100);
+        result.setCoveredStockCount(new java.math.BigDecimal(percentage).intValue());
+        result.setCoveragePct(new java.math.BigDecimal(percentage));
+        result.setPartialResult(partialResult);
         return result;
     }
 

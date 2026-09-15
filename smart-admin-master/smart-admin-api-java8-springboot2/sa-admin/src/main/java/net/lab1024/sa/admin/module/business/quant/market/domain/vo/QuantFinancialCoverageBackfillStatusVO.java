@@ -9,6 +9,8 @@ import java.time.LocalDateTime;
 @Data
 public class QuantFinancialCoverageBackfillStatusVO {
     private boolean running;
+    /** true表示重新抓取全部在市股票的历史报告期，而非只补当前覆盖缺口。 */
+    private boolean historicalMode;
     private boolean stopRequested;
     private int listedStockCount;
     private int initialCoveredStockCount;
@@ -21,13 +23,21 @@ public class QuantFinancialCoverageBackfillStatusVO {
     private int successCount;
     private int failedCount;
     private int consecutiveFailureCount;
+    /** 上游返回的财务表为空。 */
+    private int emptyDataCount;
+    /** 有财务表，但标准化后不足两项有效指标。 */
+    private int insufficientMetricCount;
+    /** 财务数据已返回，但未成功保存到标准化表。 */
+    private int storageFailureCount;
+    /** 请求本地财务服务失败。 */
+    private int requestFailureCount;
     /** 已处理队列占比，便于前端判断任务是否接近收敛。 */
     private BigDecimal progressPct;
-    /** 当前队列中尚未处理的标的数量。 */
+    /** 距离目标覆盖率仍需成功补齐的标的数量。 */
     private int remainingCount;
     /** 根据当前处理速度估算的剩余秒数；任务未运行或样本不足时为空。 */
     private Long estimatedRemainingSeconds;
-    /** NOT_STARTED/RUNNING/TARGET_REACHED/COMPLETED_WITH_FAILURES/STOPPED/NO_DATA。 */
+    /** NOT_STARTED/RUNNING/TARGET_REACHED/DATABASE_UNAVAILABLE/COMPLETED_WITH_FAILURES/STOPPED/NO_DATA。 */
     private String phase;
     private boolean targetReached;
     private String currentSymbol;

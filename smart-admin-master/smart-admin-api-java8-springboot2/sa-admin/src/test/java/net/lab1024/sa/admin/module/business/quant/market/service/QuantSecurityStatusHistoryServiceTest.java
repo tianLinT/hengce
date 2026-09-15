@@ -27,15 +27,79 @@ import static org.mockito.Mockito.when;
 
 class QuantSecurityStatusHistoryServiceTest {
 
+    @Test
+    void legacy920ShanghaiDuplicateShouldNotEnterCoverageDenominator() {
+        QuantSecurityStatusHistoryService service = new QuantSecurityStatusHistoryService();
+        QuantSecurityEntity legacy = stockWithId(1L, LocalDate.of(2023, 1, 1));
+        legacy.setSymbol("920000.SH");
+        legacy.setCode("920000");
+        legacy.setMarket("SH");
+        QuantSecurityEntity canonical = stockWithId(2L, LocalDate.of(2023, 1, 1));
+        canonical.setSymbol("920000.BJ");
+        canonical.setCode("920000");
+        canonical.setMarket("BJ");
+
+        List<QuantSecurityEntity> result = service.removeLegacyBseDuplicates(
+                Arrays.asList(legacy, canonical));
+
+        assertEquals(1, result.size());
+        assertEquals("920000.BJ", result.get(0).getSymbol());
+    }
+
     private final QuantSecurityStatusHistoryService service = new QuantSecurityStatusHistoryService();
 
     @Test
     void stRuleShouldOnlyMatchRiskPrefixOrDelistingName() {
         assertTrue(service.isStOrDelistingName("STOCK", "ST测试"));
         assertTrue(service.isStOrDelistingName("STOCK", "*ST测试"));
+        assertTrue(service.isStOrDelistingName("STOCK", "GST 测试"));
+        assertTrue(service.isStOrDelistingName("STOCK", "SST测试"));
+        assertTrue(service.isStOrDelistingName("STOCK", "PT测试"));
         assertTrue(service.isStOrDelistingName("STOCK", "退市整理"));
         assertFalse(service.isStOrDelistingName("STOCK", "BEST科技"));
         assertFalse(service.isStOrDelistingName("ETF", "ST主题ETF"));
+    }
+
+    @Test
+    void shouldPersistOfficialDelistingDateWithoutInferringEarlierStState() {
+        QuantSecurityStatusHistoryDao historyDao = mock(QuantSecurityStatusHistoryDao.class);
+        ReflectionTestUtils.setField(service, "historyDao", historyDao);
+        QuantSecurityEntity security = stock(LocalDate.of(1991, 1, 14));
+        security.setSecurityId(3L);
+        security.setSymbol("000003.SZ");
+        security.setMarket("SZ");
+        security.setSecurityName("PT金田Ａ");
+        security.setListedFlag(false);
+
+        service.recordExchangeExitStatus(security, LocalDate.of(2002, 6, 14), "DELISTED");
+
+        org.mockito.ArgumentCaptor<List<QuantSecurityStatusHistoryEntity>> captor =
+                org.mockito.ArgumentCaptor.forClass(List.class);
+        org.mockito.Mockito.verify(historyDao).upsertHistoricalBatch(captor.capture());
+        QuantSecurityStatusHistoryEntity row = captor.getValue().get(0);
+        assertEquals(LocalDate.of(2002, 6, 14), row.getEffectiveStartDate());
+        assertFalse(row.getListedFlag());
+        assertFalse(row.getStFlag());
+        assertTrue(row.getReliableFlag());
+        assertEquals("SZSE_DELISTING_DATE", row.getStatusSource());
+        assertTrue(row.getStatusNote().contains("不推断此前ST状态"));
+    }
+
+    @Test
+    void shouldMarkShanghaiTerminationWithSseSource() {
+        QuantSecurityStatusHistoryDao historyDao = mock(QuantSecurityStatusHistoryDao.class);
+        ReflectionTestUtils.setField(service, "historyDao", historyDao);
+        QuantSecurityEntity security = stock(LocalDate.of(1999, 1, 1));
+        security.setSymbol("600001.SH");
+        security.setMarket("SH");
+
+        service.recordExchangeExitStatus(security, LocalDate.of(2023, 5, 23), "DELISTED");
+
+        org.mockito.ArgumentCaptor<List<QuantSecurityStatusHistoryEntity>> captor =
+                org.mockito.ArgumentCaptor.forClass(List.class);
+        org.mockito.Mockito.verify(historyDao).upsertHistoricalBatch(captor.capture());
+        assertEquals("SSE_DELISTING_DATE", captor.getValue().get(0).getStatusSource());
+        assertTrue(captor.getValue().get(0).getStatusNote().startsWith("上交所"));
     }
 
     @Test
@@ -185,10 +249,71 @@ class QuantSecurityStatusHistoryServiceTest {
 
         assertEquals(2, result.getListedStockCount());
         assertEquals(1, result.getCoveredStockCount());
+        assertEquals(0, result.getPartialCoveredStockCount());
+        assertEquals(1, result.getMissingStockCount());
         assertEquals(1, result.getUncoveredStockCount());
         assertEquals(1, result.getReliableRecordCount());
         assertEquals(1, result.getInferredRecordCount());
         assertEquals(new BigDecimal("50.00"), result.getCoveragePct());
+    }
+
+    @Test
+    void coverageShouldNotTreatSingleLateReliableRecordAsFullHistory() {
+        QuantSecurityStatusHistoryCoverageVO result = coverage(
+                stockWithId(1L, LocalDate.of(2020, 1, 1)),
+                historyWithRange(1L, LocalDate.of(2026, 3, 1), null, true));
+
+        assertEquals(0, result.getCoveredStockCount());
+        assertEquals(1, result.getPartialCoveredStockCount());
+        assertEquals(0, result.getMissingStockCount());
+        assertEquals(BigDecimal.ZERO.setScale(2), result.getCoveragePct());
+        assertEquals(LocalDate.of(2026, 3, 1), result.getEarliestReliableDate());
+    }
+
+    @Test
+    void coverageShouldAcceptAdjacentReliableSegmentsAsContinuous() {
+        QuantSecurityStatusHistoryCoverageVO result = coverage(
+                stockWithId(1L, LocalDate.of(2020, 1, 1)),
+                historyWithRange(1L, LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 31), true),
+                historyWithRange(1L, LocalDate.of(2026, 2, 1), null, true));
+
+        assertEquals(1, result.getCoveredStockCount());
+        assertEquals(0, result.getPartialCoveredStockCount());
+        assertEquals(new BigDecimal("100.00"), result.getCoveragePct());
+    }
+
+    @Test
+    void coverageShouldReportGapBetweenReliableSegmentsAsPartial() {
+        QuantSecurityStatusHistoryCoverageVO result = coverage(
+                stockWithId(1L, LocalDate.of(2020, 1, 1)),
+                historyWithRange(1L, LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 31), true),
+                historyWithRange(1L, LocalDate.of(2026, 2, 2), null, true));
+
+        assertEquals(0, result.getCoveredStockCount());
+        assertEquals(1, result.getPartialCoveredStockCount());
+    }
+
+    @Test
+    void coverageShouldStartAtListingDateInsideQueryRange() {
+        QuantSecurityStatusHistoryCoverageVO result = coverage(
+                stockWithId(1L, LocalDate.of(2026, 2, 1)),
+                historyWithRange(1L, LocalDate.of(2026, 2, 1), null, true));
+
+        assertEquals(1, result.getRequiredStockCount());
+        assertEquals(1, result.getCoveredStockCount());
+        assertEquals(new BigDecimal("100.00"), result.getCoveragePct());
+    }
+
+    @Test
+    void coverageShouldTreatInferredOnlyHistoryAsMissing() {
+        QuantSecurityStatusHistoryCoverageVO result = coverage(
+                stockWithId(1L, LocalDate.of(2020, 1, 1)),
+                historyWithRange(1L, LocalDate.of(2026, 1, 1), null, false));
+
+        assertEquals(0, result.getCoveredStockCount());
+        assertEquals(0, result.getPartialCoveredStockCount());
+        assertEquals(1, result.getMissingStockCount());
+        assertEquals(1, result.getInferredRecordCount());
     }
 
     @Test
@@ -248,6 +373,7 @@ class QuantSecurityStatusHistoryServiceTest {
         assertTrue(Boolean.TRUE.equals(result.getPartialResult()));
         assertEquals(0, result.getQueriedBatchCount());
         assertEquals(1, result.getTotalBatchCount());
+        assertEquals(1, result.getUnqueriedStockCount());
         assertTrue(result.getMessage().contains("部分结果"));
     }
 
@@ -313,6 +439,23 @@ class QuantSecurityStatusHistoryServiceTest {
         return result;
     }
 
+    private QuantSecurityEntity stockWithId(Long securityId, LocalDate listingDate) {
+        QuantSecurityEntity result = stock(listingDate);
+        result.setSecurityId(securityId);
+        return result;
+    }
+
+    private QuantSecurityStatusHistoryCoverageVO coverage(QuantSecurityEntity stock,
+                                                           QuantSecurityStatusHistoryEntity... histories) {
+        QuantSecurityDao securityDao = mock(QuantSecurityDao.class);
+        QuantSecurityStatusHistoryDao historyDao = mock(QuantSecurityStatusHistoryDao.class);
+        when(securityDao.selectList(any())).thenReturn(Collections.singletonList(stock));
+        when(historyDao.selectEffectiveRange(anyList(), any(), any())).thenReturn(Arrays.asList(histories));
+        ReflectionTestUtils.setField(service, "securityDao", securityDao);
+        ReflectionTestUtils.setField(service, "historyDao", historyDao);
+        return service.coverage(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 3, 31));
+    }
+
     private NavigableMap<LocalDate, BigDecimal> prices(LocalDate date, String close) {
         NavigableMap<LocalDate, BigDecimal> result = new TreeMap<>();
         result.put(date, new BigDecimal(close));
@@ -326,6 +469,14 @@ class QuantSecurityStatusHistoryServiceTest {
         result.setListedFlag(listed);
         result.setStFlag(st);
         result.setReliableFlag(reliable);
+        return result;
+    }
+
+    private QuantSecurityStatusHistoryEntity historyWithRange(Long securityId, LocalDate start,
+                                                               LocalDate end, boolean reliable) {
+        QuantSecurityStatusHistoryEntity result = history(start, true, false, reliable);
+        result.setSecurityId(securityId);
+        result.setEffectiveEndDate(end);
         return result;
     }
 }

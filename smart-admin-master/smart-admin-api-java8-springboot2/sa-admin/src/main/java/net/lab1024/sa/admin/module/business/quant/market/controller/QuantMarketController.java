@@ -26,8 +26,10 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituBatchRef
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituStockDataVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantIndustryBackfillStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantSecurityStatusHistoryCoverageVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantSecurityStatusBackfillStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantSecurityEnrichmentStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantFinancialCoverageBackfillStatusVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantFinancialDisclosureSyncResultVO;
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantKlineDrawingService;
@@ -40,7 +42,9 @@ import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityEn
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantIndustrySyncService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantIndustryHistoryBackfillService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantFinancialCoverageBackfillService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantFinancialDisclosureSyncService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityStatusHistoryService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityStatusHistoryBackfillService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituBatchRefreshService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituDataService;
@@ -68,6 +72,8 @@ public class QuantMarketController {
 
     @Resource
     private QuantMarketService marketService;
+    @Resource
+    private QuantFinancialDisclosureSyncService quantFinancialDisclosureSyncService;
     @Resource
     private QuantKlineDrawingService klineDrawingService;
     @Resource
@@ -98,6 +104,8 @@ public class QuantMarketController {
     private QuantFinancialCoverageBackfillService quantFinancialCoverageBackfillService;
     @Resource
     private QuantSecurityStatusHistoryService securityStatusHistoryService;
+    @Resource
+    private QuantSecurityStatusHistoryBackfillService securityStatusHistoryBackfillService;
 
     @PostMapping("/query")
     @Operation(summary = "分页查询标的", description = "按代码、名称、证券类型和市场查询本地A股、ETF、可转债及指数主数据。")
@@ -215,6 +223,16 @@ public class QuantMarketController {
         return ResponseDTO.okMsg(quantFinancialCoverageBackfillService.getStatus().getMessage());
     }
 
+    @PostMapping("/masterData/financial/history/backfill/start")
+    @Operation(summary = "启动四年历史基本面补齐", description = "重新抓取全部在市股票最近20个报告期，并按巨潮实际披露日保存；不会在当前覆盖达到70%时提前停止。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> startFinancialHistoryBackfill() {
+        if (!quantFinancialCoverageBackfillService.startHistoricalAsync()) {
+            return ResponseDTO.userErrorParam("基本面补齐任务正在执行，请勿重复启动");
+        }
+        return ResponseDTO.okMsg(quantFinancialCoverageBackfillService.getStatus().getMessage());
+    }
+
     @PostMapping("/masterData/financial/backfill/stop")
     @Operation(summary = "停止基本面覆盖补齐")
     @SaCheckPermission("quant:security:sync")
@@ -230,6 +248,17 @@ public class QuantMarketController {
     @SaCheckPermission("quant:security:query")
     public ResponseDTO<QuantFinancialCoverageBackfillStatusVO> financialCoverageBackfillStatus() {
         return ResponseDTO.ok(quantFinancialCoverageBackfillService.getStatus());
+    }
+
+    @PostMapping("/masterData/financial/disclosure/sync")
+    @Operation(summary = "同步财报实际披露日", description = "从巨潮资讯按报告期同步全市场实际披露日，并修正AKShare采集日占位值。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<QuantFinancialDisclosureSyncResultVO> syncFinancialDisclosures(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startReportDate,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endReportDate,
+            @RequestParam(defaultValue = "false") boolean forceRefresh) {
+        return ResponseDTO.ok(quantFinancialDisclosureSyncService.sync(
+                startReportDate, endReportDate, forceRefresh));
     }
 
     @PostMapping("/masterData/industry/history/backfill/start")
@@ -259,6 +288,36 @@ public class QuantMarketController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate) {
         return ResponseDTO.ok(securityStatusHistoryService.coverage(startDate, endDate));
+    }
+
+    @PostMapping("/masterData/status/history/backfill/start")
+    @Operation(summary = "启动历史ST状态回填", description = "BaoStock优先读取历史isST，连接失败时使用沪深交易所官方历史状态证据回退；已连续覆盖的股票自动跳过。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> startSecurityStatusHistoryBackfill(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
+            @RequestParam(defaultValue = "false") boolean retryFailedOnly) {
+        if (!securityStatusHistoryBackfillService.startAsync(startDate, endDate, retryFailedOnly)) {
+            return ResponseDTO.userErrorParam("历史ST状态回填任务正在执行，请勿重复启动");
+        }
+        return ResponseDTO.okMsg(retryFailedOnly ? "历史ST状态失败项重试已启动" : "历史ST状态回填已启动");
+    }
+
+    @PostMapping("/masterData/status/history/backfill/pause")
+    @Operation(summary = "暂停历史ST状态回填")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> pauseSecurityStatusHistoryBackfill() {
+        if (!securityStatusHistoryBackfillService.pause()) {
+            return ResponseDTO.userErrorParam("当前没有正在执行的历史ST状态回填任务");
+        }
+        return ResponseDTO.okMsg("暂停请求已提交，将在当前批次完成后暂停");
+    }
+
+    @GetMapping("/masterData/status/history/backfill/status")
+    @Operation(summary = "查询历史ST状态回填进度")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantSecurityStatusBackfillStatusVO> securityStatusHistoryBackfillStatus() {
+        return ResponseDTO.ok(securityStatusHistoryBackfillService.getStatus());
     }
 
     @PostMapping("/masterData/industry/history/backfill/stop")
@@ -332,7 +391,15 @@ public class QuantMarketController {
     @Operation(summary = "检查全部标的日K数据质量", description = "依据本地交易日历检查历史深度、最新日期、中间缺口、重复日和OHLC/成交量异常。")
     @SaCheckPermission("quant:security:sync")
     public ResponseDTO<String> checkDataQuality() {
-        return ResponseDTO.okMsg(quantDataQualityService.checkAll());
+        boolean started = quantDataQualityService.startAsync();
+        return ResponseDTO.okMsg(started ? "已启动后台数据质量检查" : "数据质量检查正在运行，请勿重复启动");
+    }
+
+    @GetMapping("/quality/status")
+    @Operation(summary = "查询全部标的日K数据质量检查进度")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineQualityCheckStatusVO> dataQualityStatus() {
+        return ResponseDTO.ok(quantDataQualityService.getStatus());
     }
 
     @PostMapping("/klines")

@@ -317,13 +317,27 @@ class InsightDataService:
                         if re.fullmatch(r"\d{8}", str(item))
                     ],
                     reverse=True,
-                )[:8]
+                )[:20]
                 frame = frame[fixed + periods]
+            section = frame_section("financial", "核心财务指标", frame, row_limit)
+            section["status"] = "AVAILABLE" if section["rows"] else "EMPTY"
+            sections.append(section)
+            if not section["rows"]:
+                warnings.append("核心财务指标暂时无数据")
+        except Exception as exc:
+            category, warning = financial_error(exc)
             sections.append(
-                frame_section("financial", "核心财务指标", frame, row_limit)
+                {
+                    "key": "financial",
+                    "title": "核心财务指标",
+                    "columns": [],
+                    "rows": [],
+                    "total": 0,
+                    "status": "ERROR",
+                    "errorCategory": category,
+                }
             )
-        except Exception:
-            warnings.append("核心财务指标暂时不可用")
+            warnings.append(warning)
 
     def _load_forecast(
         self,
@@ -459,6 +473,18 @@ def frame_section(
         "rows": rows,
         "total": int(len(frame.index)),
     }
+
+
+def financial_error(exc: Exception) -> Tuple[str, str]:
+    name = type(exc).__name__.lower()
+    detail = str(exc).lower()
+    if "timeout" in name or "timeout" in detail or "timed out" in detail:
+        return "TIMEOUT", "核心财务指标请求超时"
+    if "connection" in name or "connection" in detail or "network" in detail:
+        return "CONNECTION", "核心财务指标连接失败"
+    if isinstance(exc, (KeyError, IndexError, TypeError, ValueError)):
+        return "SCHEMA_CHANGED", "核心财务指标返回格式暂时无法识别"
+    return "UPSTREAM_ERROR", "核心财务指标暂时不可用"
 
 
 def json_value(value: Any) -> Any:

@@ -13,6 +13,7 @@ import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDataQualityDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.KlineSyncResultDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.KlineFetchResultDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDataResultDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowInstrumentDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
@@ -308,8 +309,75 @@ public class QuantMarketService {
         return syncDailyKlinesInternal(form, false);
     }
 
+    /** 仅拉取远程日K，供批量落库任务在事务外并发执行。 */
+    public KlineFetchResultDTO fetchDailyKlinesForTask(KlineQueryForm form) {
+        return fetchDailyKlines(form, false, true);
+    }
+
+    /**
+     * 批量任务复用已加载的证券对象，并跳过每只标的重复刷新交易日历。
+     */
+    public KlineFetchResultDTO fetchDailyKlinesForTask(QuantSecurityEntity security,
+                                                        KlineQueryForm form,
+                                                        boolean calendarPrepared) {
+        return fetchDailyKlines(security, form, false, !calendarPrepared);
+    }
+
+    /** 批量任务开始前准备一次交易日历，后续标的复用该结果。 */
+    public void prepareDailyKlineSyncCalendar() {
+        prepareCalendarSafely(null);
+    }
+
+    /** 将一批已拉取的日K统一写入数据库，再逐只刷新质量和缓存。 */
+    public Map<Long, KlineSyncResultDTO> persistDailyKlineBatch(List<KlineFetchResultDTO> fetchedItems) {
+        if (fetchedItems == null || fetchedItems.isEmpty()) return Collections.emptyMap();
+        List<QuantKlinePersistenceService.BatchItem> batchItems = fetchedItems.stream()
+                .map(item -> new QuantKlinePersistenceService.BatchItem(
+                        item.getSecurity().getSecurityId(), item.getForm().getAdjustType(),
+                        item.getRemoteResult().getItems()))
+                .collect(Collectors.toList());
+        RuntimeException lastException = null;
+        Map<Long, KlineSyncResultDTO> resultMap = null;
+        for (int attempt = 1; attempt <= QuantKlineSyncConstants.DATABASE_MAX_ATTEMPTS; attempt++) {
+            try {
+                resultMap = klinePersistenceService.persistBatch(batchItems);
+                break;
+            } catch (RuntimeException exception) {
+                lastException = exception;
+                if (!isCommunicationFailure(exception) || attempt >= QuantKlineSyncConstants.DATABASE_MAX_ATTEMPTS) {
+                    throw exception;
+                }
+                log.warn("批量日K写库发生数据库通信异常，第{}次写库将使用新事务重试", attempt + 1);
+            }
+        }
+        if (resultMap == null) throw lastException;
+        for (KlineFetchResultDTO fetched : fetchedItems) {
+            KlineSyncResultDTO result = resultMap.get(fetched.getSecurity().getSecurityId());
+            if (result == null) continue;
+            result.setDataSource(fetched.getRemoteResult().getDataSource());
+            attachQualitySafely(fetched.getSecurity(), fetched.getForm(), result);
+            evictKlineCache(fetched.getSecurity().getSecurityId(), fetched.getForm().getAdjustType());
+        }
+        return resultMap;
+    }
+
     private KlineSyncResultDTO syncDailyKlinesInternal(KlineQueryForm form, boolean forceRefresh) {
+        KlineFetchResultDTO fetched = fetchDailyKlines(form, forceRefresh, true);
+        return persistFetchedDailyKline(fetched);
+    }
+
+    private KlineFetchResultDTO fetchDailyKlines(KlineQueryForm form, boolean forceRefresh) {
+        return fetchDailyKlines(form, forceRefresh, true);
+    }
+
+    private KlineFetchResultDTO fetchDailyKlines(KlineQueryForm form, boolean forceRefresh,
+                                                  boolean prepareCalendar) {
         QuantSecurityEntity security = getSecurity(form.getSecurityId());
+        return fetchDailyKlines(security, form, forceRefresh, prepareCalendar);
+    }
+
+    private KlineFetchResultDTO fetchDailyKlines(QuantSecurityEntity security, KlineQueryForm form,
+                                                  boolean forceRefresh, boolean prepareCalendar) {
         QuantKlineDataResultDTO remoteResult;
         List<TickFlowKlineDTO> klines;
         try {
@@ -329,11 +397,20 @@ public class QuantMarketService {
             throw ex;
         }
 
-        prepareCalendarSafely(security);
+        if (prepareCalendar) {
+            prepareCalendarSafely(security);
+        }
+        return new KlineFetchResultDTO(security, form, remoteResult);
+    }
+
+    private KlineSyncResultDTO persistFetchedDailyKline(KlineFetchResultDTO fetched) {
+        QuantSecurityEntity security = fetched.getSecurity();
+        KlineQueryForm form = fetched.getForm();
+        QuantKlineDataResultDTO remoteResult = fetched.getRemoteResult();
         RuntimeException lastException = null;
         for (int attempt = 1; attempt <= QuantKlineSyncConstants.DATABASE_MAX_ATTEMPTS; attempt++) {
             try {
-                KlineSyncResultDTO result = klinePersistenceService.persist(security, form, klines);
+                KlineSyncResultDTO result = klinePersistenceService.persist(security, form, remoteResult.getItems());
                 attachQualitySafely(security, form, result);
                 result.setDataSource(remoteResult.getDataSource());
                 evictKlineCache(security.getSecurityId(), form.getAdjustType());
@@ -389,7 +466,8 @@ public class QuantMarketService {
             if (!isCommunicationFailure(ex)) {
                 throw ex;
             }
-            log.warn("{}同步交易日历时数据库连接中断，将在日K短事务中使用本地行情恢复", security.getSymbol());
+            log.warn("{}同步交易日历时数据库连接中断，将在日K短事务中使用本地行情恢复",
+                    security == null ? "批量任务" : security.getSymbol());
         }
     }
 

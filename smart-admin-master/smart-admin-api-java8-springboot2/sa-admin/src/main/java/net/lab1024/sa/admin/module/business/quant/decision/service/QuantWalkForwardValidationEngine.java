@@ -23,8 +23,8 @@ import java.util.stream.Collectors;
 /** 严格按训练、标签隔离和样本外区间执行横截面 Walk-forward。 */
 class QuantWalkForwardValidationEngine {
 
-    static final String METHOD_VERSION = "WALK_FORWARD_CROSS_SECTION_V4";
-    static final String SEARCH_METHOD_VERSION = "BOUNDED_COARSE_FINE_V2";
+    static final String METHOD_VERSION = "WALK_FORWARD_CROSS_SECTION_V5";
+    static final String SEARCH_METHOD_VERSION = "BOUNDED_COARSE_FINE_V3";
     private static final double HIGH_FACTOR_CORRELATION = 0.75D;
     private static final int MIN_DAILY_SAMPLE = 10;
     private static final int FIXED_HOLDOUT_DAYS = 126;
@@ -59,10 +59,22 @@ class QuantWalkForwardValidationEngine {
             Map<Integer, List<Observation>> horizonSources, int primaryHoldingDays,
             QuantFactorConfigEntity config, FactorLayerValidationForm form,
             int labelEmbargoDays, boolean fundamentalWeightSearchEnabled) {
+        return evaluate(horizonSources, primaryHoldingDays, config, form, labelEmbargoDays,
+                fundamentalWeightSearchEnabled, true, "AVAILABLE", "数据覆盖门禁允许权重搜索。");
+    }
+
+    FactorLayerValidationResultVO.WalkForwardValidationVO evaluate(
+            Map<Integer, List<Observation>> horizonSources, int primaryHoldingDays,
+            QuantFactorConfigEntity config, FactorLayerValidationForm form,
+            int labelEmbargoDays, boolean fundamentalWeightSearchEnabled,
+            boolean weightSearchEnabled, String weightSearchStatus, String weightSearchNote) {
         FactorLayerValidationResultVO.WalkForwardValidationVO result = new FactorLayerValidationResultVO.WalkForwardValidationVO();
         result.setMethodVersion(METHOD_VERSION);
         result.setSearchMethodVersion(SEARCH_METHOD_VERSION);
         result.setMaximumWeightDrift(MAX_WEIGHT_DRIFT);
+        result.setWeightSearchEnabled(weightSearchEnabled);
+        result.setWeightSearchStatus(weightSearchStatus);
+        result.setWeightSearchNote(weightSearchNote);
         int trainingDays = safe(form.getWalkForwardTrainingDays(), 504, 126, 1260);
         int validationDays = safe(form.getWalkForwardValidationDays(), 63, 21, 252);
         int stepDays = safe(form.getWalkForwardStepDays(), 21, 5, 126);
@@ -100,8 +112,9 @@ class QuantWalkForwardValidationEngine {
         HoldoutPartition partition = holdoutPartition(dates, embargoDays);
         List<Observation> developmentObservations = partition.developmentObservations(observations);
         Map<String, Integer> baseWeights = weights(config);
-        List<ParameterCandidate> coarseCandidates = coarseCandidates(
-                baseWeights, weightStep, fundamentalWeightSearchEnabled);
+        List<ParameterCandidate> coarseCandidates = weightSearchEnabled
+                ? coarseCandidates(baseWeights, weightStep, fundamentalWeightSearchEnabled)
+                : Collections.singletonList(new ParameterCandidate("BASE", "当前权重（覆盖门禁冻结）", baseWeights));
         result.setCoarseCandidateCount(coarseCandidates.size());
         result.setFineCandidateCount(0);
         result.setParameterCandidateCount(coarseCandidates.size());
@@ -117,11 +130,12 @@ class QuantWalkForwardValidationEngine {
             List<Observation> training = between(developmentObservations, range.trainingStart, range.trainingEnd);
             List<Observation> validation = between(developmentObservations, range.validationStart, range.validationEnd);
             CandidateSearchResult search = searchCandidates(training, baseWeights, coarseCandidates,
-                    weightStep, form, fundamentalWeightSearchEnabled);
+                    weightStep, form, fundamentalWeightSearchEnabled, weightSearchEnabled);
             ParameterCandidate selected = search.selected;
             result.setFineCandidateCount(Math.max(result.getFineCandidateCount(), search.fineCandidateCount));
             result.setParameterCandidateCount(Math.max(result.getParameterCandidateCount(), search.totalCandidateCount));
-            Metrics trainingMetrics = metrics(training, selected, form);
+            Metrics trainingMetrics = metrics(training, selected, form,
+                    form.getHoldingDays(), search.correlationProfile);
             Metrics validationMetrics = metrics(validation, selected, form);
             FactorLayerValidationResultVO.WalkForwardWindowVO window = toWindow(
                     range, selected, trainingMetrics, validationMetrics, trainingDays, validationDays);
@@ -133,8 +147,14 @@ class QuantWalkForwardValidationEngine {
         result.setFixedHoldoutValidation(evaluateFixedHoldout(
                 observationsByHorizon, primaryHoldingDays, observations, partition, baseWeights,
                 coarseCandidates, weightStep, trainingDays, form, result,
-                fundamentalWeightSearchEnabled));
+                fundamentalWeightSearchEnabled, weightSearchEnabled));
         summarize(result);
+        if (!weightSearchEnabled) {
+            result.setConclusion("SEARCH_FROZEN");
+            result.setConclusionLabel("权重搜索冻结");
+            result.setNote((weightSearchNote == null ? "数据覆盖未达到权重搜索门槛。" : weightSearchNote)
+                    + " 本批次仅评估当前基线权重，不生成新参数，也不能进入前向观察。");
+        }
         return result;
     }
 
@@ -197,7 +217,8 @@ class QuantWalkForwardValidationEngine {
             int trainingDays,
             FactorLayerValidationForm form,
             FactorLayerValidationResultVO.WalkForwardValidationVO walkForward,
-            boolean fundamentalWeightSearchEnabled) {
+            boolean fundamentalWeightSearchEnabled,
+            boolean weightSearchEnabled) {
         FactorLayerValidationResultVO.FixedHoldoutValidationVO result =
                 new FactorLayerValidationResultVO.FixedHoldoutValidationVO();
         result.setRequiredTradingDays(FIXED_HOLDOUT_DAYS);
@@ -246,11 +267,12 @@ class QuantWalkForwardValidationEngine {
         List<Observation> development = partition.developmentObservations(primaryObservations);
         CandidateSearchResult search = searchCandidates(
                 development, baseWeights, coarseCandidates, weightStep, form,
-                fundamentalWeightSearchEnabled);
+                fundamentalWeightSearchEnabled, weightSearchEnabled);
         walkForward.setFineCandidateCount(Math.max(walkForward.getFineCandidateCount(), search.fineCandidateCount));
         walkForward.setParameterCandidateCount(Math.max(
                 walkForward.getParameterCandidateCount(), search.totalCandidateCount));
-        Metrics developmentMetrics = metrics(development, search.selected, form);
+        Metrics developmentMetrics = metrics(development, search.selected, form,
+                form.getHoldingDays(), search.correlationProfile);
         result.setDevelopmentValidDateCount(developmentMetrics.validDateCount);
         result.setSelectedParameterCode(search.selected.code);
         result.setSelectedParameterName(search.selected.name);
@@ -371,25 +393,32 @@ class QuantWalkForwardValidationEngine {
                                                    List<ParameterCandidate> coarseCandidates,
                                                    int fineStep,
                                                    FactorLayerValidationForm form,
-                                                   boolean fundamentalWeightSearchEnabled) {
-        ParameterCandidate coarseBest = selectCandidate(training, coarseCandidates, form);
+                                                   boolean fundamentalWeightSearchEnabled,
+                                                   boolean weightSearchEnabled) {
+        FactorCorrelationProfile correlationProfile = correlationProfile(training);
+        ParameterCandidate coarseBest = selectCandidate(training, coarseCandidates, form, correlationProfile);
+        if (!weightSearchEnabled) {
+            return new CandidateSearchResult(coarseBest, 0, coarseCandidates.size(), correlationProfile);
+        }
         List<ParameterCandidate> fineCandidates = fineCandidates(
                 baseWeights, coarseBest, fineStep, fundamentalWeightSearchEnabled);
         List<ParameterCandidate> localCandidates = new ArrayList<>();
         localCandidates.add(coarseBest);
         localCandidates.addAll(fineCandidates);
-        ParameterCandidate selected = selectCandidate(training, localCandidates, form);
+        ParameterCandidate selected = selectCandidate(training, localCandidates, form, correlationProfile);
         return new CandidateSearchResult(selected, fineCandidates.size(),
-                coarseCandidates.size() + fineCandidates.size());
+                coarseCandidates.size() + fineCandidates.size(), correlationProfile);
     }
 
     private ParameterCandidate selectCandidate(List<Observation> training,
                                                List<ParameterCandidate> candidates,
-                                               FactorLayerValidationForm form) {
+                                               FactorLayerValidationForm form,
+                                               FactorCorrelationProfile correlationProfile) {
         ParameterCandidate best = candidates.get(0);
         BigDecimal bestObjective = null;
         for (ParameterCandidate candidate : candidates) {
-            Metrics metrics = metrics(training, candidate, form);
+            Metrics metrics = metrics(training, candidate, form,
+                    form.getHoldingDays(), correlationProfile);
             BigDecimal objective = objective(metrics);
             if (bestObjective == null || objective.compareTo(bestObjective) > 0
                     || (objective.compareTo(bestObjective) == 0 && candidate.code.compareTo(best.code) < 0)) {
@@ -408,6 +437,12 @@ class QuantWalkForwardValidationEngine {
 
     private Metrics metrics(List<Observation> observations, ParameterCandidate candidate,
                             FactorLayerValidationForm form, int holdingDays) {
+        return metrics(observations, candidate, form, holdingDays, correlationProfile(observations));
+    }
+
+    private Metrics metrics(List<Observation> observations, ParameterCandidate candidate,
+                            FactorLayerValidationForm form, int holdingDays,
+                            FactorCorrelationProfile correlationProfile) {
         List<QuantCrossSectionValidationEngine.Point> points = observations.stream()
                 .map(item -> new QuantCrossSectionValidationEngine.Point(
                         item.scoreDate, item.securityId, item.industryName, item.industryDiversificationEnabled,
@@ -443,7 +478,7 @@ class QuantWalkForwardValidationEngine {
                 value(form.getRoundTripCostRate()));
         result.industryConcentrationPct = concentrationDays == 0 ? null : concentrationTotal
                 .divide(BigDecimal.valueOf(concentrationDays), 2, RoundingMode.HALF_UP);
-        result.factorCorrelationPenalty = correlationPenalty(observations, candidate.weights);
+        result.factorCorrelationPenalty = correlationPenalty(correlationProfile, candidate.weights);
         result.objective = objective(result);
         return result;
     }
@@ -472,9 +507,14 @@ class QuantWalkForwardValidationEngine {
 
     BigDecimal correlationPenalty(List<Observation> observations, Map<String, Integer> weights) {
         if (observations == null || observations.isEmpty() || weights == null) return BigDecimal.ZERO.setScale(4);
+        return correlationPenalty(correlationProfile(observations), weights);
+    }
+
+    private FactorCorrelationProfile correlationProfile(List<Observation> observations) {
+        if (observations == null || observations.isEmpty()) return FactorCorrelationProfile.empty();
         Map<LocalDate, List<Observation>> byDate = observations.stream().collect(Collectors.groupingBy(
                 item -> item.scoreDate, TreeMap::new, Collectors.toList()));
-        BigDecimal penalty = BigDecimal.ZERO;
+        Map<String, Double> averageCorrelations = new LinkedHashMap<>();
         for (int leftIndex = 0; leftIndex < FACTOR_CODES.size(); leftIndex++) {
             String left = FACTOR_CODES.get(leftIndex);
             for (int rightIndex = leftIndex + 1; rightIndex < FACTOR_CODES.size(); rightIndex++) {
@@ -486,6 +526,21 @@ class QuantWalkForwardValidationEngine {
                 }
                 double averageCorrelation = dailyCorrelations.stream().mapToDouble(Double::doubleValue)
                         .average().orElse(0D);
+                averageCorrelations.put(correlationKey(left, right), averageCorrelation);
+            }
+        }
+        return new FactorCorrelationProfile(averageCorrelations);
+    }
+
+    private BigDecimal correlationPenalty(FactorCorrelationProfile profile, Map<String, Integer> weights) {
+        if (profile == null || weights == null) return BigDecimal.ZERO.setScale(4);
+        BigDecimal penalty = BigDecimal.ZERO;
+        for (int leftIndex = 0; leftIndex < FACTOR_CODES.size(); leftIndex++) {
+            String left = FACTOR_CODES.get(leftIndex);
+            for (int rightIndex = leftIndex + 1; rightIndex < FACTOR_CODES.size(); rightIndex++) {
+                String right = FACTOR_CODES.get(rightIndex);
+                double averageCorrelation = profile.averageCorrelations
+                        .getOrDefault(correlationKey(left, right), 0D);
                 if (averageCorrelation < HIGH_FACTOR_CORRELATION) continue;
                 double excess = (averageCorrelation - HIGH_FACTOR_CORRELATION)
                         / (1D - HIGH_FACTOR_CORRELATION);
@@ -494,6 +549,10 @@ class QuantWalkForwardValidationEngine {
             }
         }
         return penalty.setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private String correlationKey(String left, String right) {
+        return left + '|' + right;
     }
 
     private Double factorCorrelation(List<Observation> observations, String left, String right) {
@@ -907,11 +966,26 @@ class QuantWalkForwardValidationEngine {
         private final ParameterCandidate selected;
         private final int fineCandidateCount;
         private final int totalCandidateCount;
+        private final FactorCorrelationProfile correlationProfile;
 
-        private CandidateSearchResult(ParameterCandidate selected, int fineCandidateCount, int totalCandidateCount) {
+        private CandidateSearchResult(ParameterCandidate selected, int fineCandidateCount, int totalCandidateCount,
+                                      FactorCorrelationProfile correlationProfile) {
             this.selected = selected;
             this.fineCandidateCount = fineCandidateCount;
             this.totalCandidateCount = totalCandidateCount;
+            this.correlationProfile = correlationProfile;
+        }
+    }
+
+    private static class FactorCorrelationProfile {
+        private final Map<String, Double> averageCorrelations;
+
+        private FactorCorrelationProfile(Map<String, Double> averageCorrelations) {
+            this.averageCorrelations = Collections.unmodifiableMap(new LinkedHashMap<>(averageCorrelations));
+        }
+
+        private static FactorCorrelationProfile empty() {
+            return new FactorCorrelationProfile(Collections.emptyMap());
         }
     }
 

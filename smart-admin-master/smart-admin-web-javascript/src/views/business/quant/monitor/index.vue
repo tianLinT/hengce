@@ -145,6 +145,19 @@
           <small>{{ syncSummary.syncType || '暂无记录' }} · 成功 {{ syncSummary.successCount || 0 }} / 失败 {{ syncSummary.failCount || 0 }} · {{ formatDuration(syncSummary.durationMillis) }}</small>
         </div>
       </div>
+      <div class="candidate-observation" :class="'observation-' + String(candidateObservation.status || 'STORAGE_UNAVAILABLE').toLowerCase()">
+        <header>
+          <div><strong>真实候选观察准备</strong><span>{{ candidateObservation.message || '正在读取观察状态' }}</span></div>
+          <a-tag :color="observationStatusColor(candidateObservation.status)">{{ observationStatusName(candidateObservation.status) }}</a-tag>
+        </header>
+        <div>
+          <span>收盘任务<strong>{{ candidateObservation.jobEnabled ? '已启用' : candidateObservation.jobRegistered ? '未启用' : '未注册' }}</strong><small>{{ candidateObservation.triggerValue || '暂无调度' }}</small></span>
+          <span>最近快照<strong>{{ candidateObservation.latestSnapshotDate || '--' }}</strong><small>{{ candidateObservation.snapshotDayCount || 0 }} 个快照日</small></span>
+          <span>股票记录<strong>{{ candidateObservation.stockSnapshotCount || 0 }}</strong><small>系统正式候选</small></span>
+          <span>ETF记录<strong>{{ candidateObservation.etfSnapshotCount || 0 }}</strong><small>系统正式候选</small></span>
+          <span>两周成熟<strong>{{ candidateObservation.matured10Count || 0 }}</strong><small>完整10日结果</small></span>
+        </div>
+      </div>
       <div class="ops-service-grid">
         <a-card v-for="item in opsServices" :key="item.serviceCode" size="small" class="ops-service" :class="'service-' + String(item.status || 'UNKNOWN').toLowerCase()">
           <template #title>{{ item.serviceName }}</template>
@@ -381,7 +394,7 @@
     drift60: { windowTradingDays: 60, orderCount: 0, filledOrderCount: 0, fillRatePct: 0, completedSellCount: 0, sellWinRatePct: 0, returnPct: 0, maxDrawdownPct: 0 },
     strategies: [], alerts: [], reports: [], audits: [], dataSources: [], industryConcentrationStatus: '',
     dataSourceDiagnostics: { generatedTime: '', trend7Days: [], trend30Days: [], failureReasonTop: [], slowOperationTop: [] },
-    opsHealth: { checkedTime: '', overallStatus: 'UNKNOWN', services: [], runtime: {}, latestSync: {}, suggestions: [] },
+    opsHealth: { checkedTime: '', overallStatus: 'UNKNOWN', services: [], runtime: {}, latestSync: {}, candidateObservation: {}, suggestions: [] },
     syncDashboard: { totalCount: 0, runningCount: 0, successCount: 0, failedCount: 0, partialCount: 0, totalRequestCount: 0, totalSuccessCount: 0, totalFailCount: 0, recentTasks: [], failedTasks: [] },
   });
   const overview = reactive(emptyOverview());
@@ -405,6 +418,7 @@
   const opsServices = computed(() => opsHealth.value.services || []);
   const runtimeHealth = computed(() => opsHealth.value.runtime || {});
   const syncSummary = computed(() => opsHealth.value.latestSync || {});
+  const candidateObservation = computed(() => opsHealth.value.candidateObservation || {});
   const syncDashboard = computed(() => overview.syncDashboard || {});
   const recentSyncTasks = computed(() => (syncDashboard.value.recentTasks || []).map((item, index) => ({ ...item, rowKey: `${item.sourceTable || 'SYNC'}-${item.id || index}` })));
   const failedSyncTasks = computed(() => (syncDashboard.value.failedTasks || []).map((item, index) => ({ ...item, rowKey: `${item.sourceTable || 'FAIL'}-${item.id || index}` })));
@@ -596,6 +610,8 @@
   function failureCategoryColor(value) { return ({ RATE_LIMIT: 'orange', TIMEOUT: 'gold', EMPTY_DATA: 'blue', SCHEMA_CHANGED: 'purple', NO_COVERAGE: 'default', UNAVAILABLE: 'red', DISABLED: 'default', CIRCUIT_OPEN: 'volcano', UNKNOWN: 'default' })[value] || 'default'; }
   function opsStatusName(value) { return ({ UP: '正常', DOWN: '异常', CIRCUIT_OPEN: '熔断中', HALF_OPEN: '恢复探测', DEGRADED: '需关注', DISABLED: '未启用', UNKNOWN: '未知' })[value] || value || '未知'; }
   function opsStatusColor(value) { return ({ UP: 'success', DOWN: 'error', CIRCUIT_OPEN: 'error', HALF_OPEN: 'processing', DEGRADED: 'warning', DISABLED: 'default', UNKNOWN: 'default' })[value] || 'default'; }
+  function observationStatusName(value) { return ({ READY: '观察已启动', WAITING_SNAPSHOT: '等待首个快照', JOB_DISABLED: '任务未启用', JOB_MISSING: '任务未注册', STORAGE_UNAVAILABLE: '状态不可用' })[value] || '状态未知'; }
+  function observationStatusColor(value) { return ({ READY: 'success', WAITING_SNAPSHOT: 'processing', JOB_DISABLED: 'warning', JOB_MISSING: 'error', STORAGE_UNAVAILABLE: 'error' })[value] || 'default'; }
   function trendAvailabilityColor(value) { const number = Number(value || 0); if (number >= 99) return 'success'; if (number >= 95) return 'warning'; return 'error'; }
   function healthTone(value) { const number = Number(value || 0); if (number >= 95) return 'health-ok'; if (number >= 80) return 'health-warn'; return 'health-bad'; }
   function syncStatusName(value) { return ({ RUNNING: '执行中', SUCCESS: '成功', PARTIAL_SUCCESS: '部分成功', FAILED: '失败', UNKNOWN: '未知' })[value] || value || '暂无记录'; }
@@ -672,6 +688,17 @@
   .ops-degraded > div:first-child { border-color: #ffe58f; background: #fffbe6; }
   .ops-down > div:first-child { border-color: #ffccc7; background: #fff2f0; }
   .ops-service-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .candidate-observation { margin-bottom: 12px; padding: 13px 14px; border: 1px solid #e5eaf0; border-left: 4px solid #8b95a3; background: #fafbfc; }
+  .candidate-observation > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .candidate-observation > header > div { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .candidate-observation > header span, .candidate-observation small { color: #707780; font-size: 12px; }
+  .candidate-observation > div { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+  .candidate-observation > div > span { min-width: 0; padding: 9px 10px; background: #fff; color: #707780; font-size: 11px; }
+  .candidate-observation > div strong, .candidate-observation > div small { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .candidate-observation > div strong { color: #263142; font-size: 16px; }
+  .observation-ready { border-left-color: #168f63; background: #f8fffb; }
+  .observation-waiting_snapshot { border-left-color: #1677ff; background: #f7fbff; }
+  .observation-job_disabled, .observation-job_missing, .observation-storage_unavailable { border-left-color: #d46b08; background: #fffbf5; }
   .ops-service { border-top: 3px solid #d9d9d9; }
   .ops-service :deep(.ant-card-head-title) { font-size: 14px; }
   .ops-service :deep(.ant-card-body) { min-height: 92px; display: flex; flex-direction: column; gap: 6px; }
@@ -714,7 +741,7 @@
   .drawer-footer { position: absolute; right: 0; bottom: 0; width: 100%; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid #e9e9e9; background: #fff; }
   .modal-alert-title { padding: 10px 12px; border-left: 3px solid #d46b08; background: #fff7e6; overflow-wrap: anywhere; }
   @media (max-width: 1500px) { .duty-console { grid-template-columns: 1fr; } .duty-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-  @media (max-width: 1300px) { .health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .diagnostic-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .data-health-types { grid-template-columns: repeat(3, minmax(0, 1fr)); } .ops-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ops-service-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sync-dashboard-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 1300px) { .health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .diagnostic-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .data-health-types { grid-template-columns: repeat(3, minmax(0, 1fr)); } .ops-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ops-service-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .candidate-observation > div { grid-template-columns: repeat(3, minmax(0, 1fr)); } .sync-dashboard-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 1100px) { .health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .diagnostic-top-grid { grid-template-columns: 1fr; } .data-health-types { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ops-summary { grid-template-columns: 1fr; } }
   @media (max-width: 720px) {
     .duty-card-grid { grid-template-columns: 1fr; }
@@ -727,6 +754,7 @@
     .diagnostic-head { align-items: flex-start; flex-direction: column; }
     .diagnostic-summary-grid { grid-template-columns: 1fr; }
     .ops-service-grid { grid-template-columns: 1fr; }
+    .candidate-observation > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .sync-dashboard-summary { grid-template-columns: 1fr; }
     .monitor-tabs { padding: 0 10px 10px; }
   }

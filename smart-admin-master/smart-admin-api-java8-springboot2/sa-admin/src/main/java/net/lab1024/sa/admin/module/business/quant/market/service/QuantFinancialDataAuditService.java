@@ -13,7 +13,9 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Collections;
 import java.util.List;
+import java.util.function.Supplier;
 
 /** 为因子验证和参数推荐提供统一的财务数据质量审计口径。 */
 @Service
@@ -34,32 +36,60 @@ public class QuantFinancialDataAuditService {
     public QuantFinancialDataAuditVO audit(LocalDate cutoffDate) {
         LocalDate effectiveCutoffDate = cutoffDate == null ? LocalDate.now() : cutoffDate;
         QuantFinancialDataAuditVO result = base(effectiveCutoffDate);
-        try {
-            int listed = nonNegative(securityDao.countListedSecurities("STOCK"));
-            int usable = nonNegative(financialMetricDao.countUsableStockSecurities(effectiveCutoffDate));
-            int fresh = nonNegative(financialMetricDao.countFreshUsableStockSecurities(
-                    effectiveCutoffDate, result.getFreshnessCutoffDate()));
-            int complete = nonNegative(financialMetricDao.countCompleteStockSecurities(effectiveCutoffDate));
-            int populatedFields = nonNegative(financialMetricDao.sumLatestPopulatedFields(effectiveCutoffDate));
-            List<QuantFinancialIndustryCoverageDTO> industries = financialMetricDao
-                    .selectIndustryFinancialCoverage(effectiveCutoffDate);
+        List<String> failedChecks = result.getFailedChecks();
+        int listed = readInt("listedStocks", () -> securityDao.countListedSecurities("STOCK"), failedChecks);
+        int usable = readInt("usableStocks", () -> financialMetricDao
+                .countUsableStockSecurities(effectiveCutoffDate), failedChecks);
+        int fresh = readInt("freshStocks", () -> financialMetricDao.countFreshUsableStockSecurities(
+                effectiveCutoffDate, result.getFreshnessCutoffDate()), failedChecks);
+        int complete = readInt("completeStocks", () -> financialMetricDao
+                .countCompleteStockSecurities(effectiveCutoffDate), failedChecks);
+        int populatedFields = readInt("populatedFields", () -> financialMetricDao
+                .sumLatestPopulatedFields(effectiveCutoffDate), failedChecks);
+        List<QuantFinancialIndustryCoverageDTO> industries = readList("industryCoverage", () -> financialMetricDao
+                .selectIndustryFinancialCoverage(effectiveCutoffDate), failedChecks);
 
-            result.setListedStockCount(listed);
-            result.setUsableStockCount(usable);
-            result.setUsableCoveragePct(percentage(usable, listed));
-            result.setFreshStockCount(fresh);
-            result.setFreshCoveragePct(percentage(fresh, listed));
-            result.setCompleteStockCount(complete);
-            result.setCompleteCoveragePct(percentage(complete, listed));
-            result.setAverageFieldCompletenessPct(percentage(populatedFields, listed * TOTAL_FIELD_COUNT));
-            decorateIndustries(result, industries);
-            decorateConclusion(result);
-        } catch (Exception exception) {
-            result.setStatus("ERROR");
-            result.setNote("财务质量审计读取失败，不能确认新鲜度、字段完整度和行业覆盖。");
-            log.warn("audit financial data quality failed, cutoffDate={}", effectiveCutoffDate, exception);
-        }
+        result.setListedStockCount(listed);
+        result.setUsableStockCount(usable);
+        result.setUsableCoveragePct(percentage(usable, listed));
+        result.setFreshStockCount(fresh);
+        result.setFreshCoveragePct(percentage(fresh, listed));
+        result.setCompleteStockCount(complete);
+        result.setCompleteCoveragePct(percentage(complete, listed));
+        result.setAverageFieldCompletenessPct(percentage(populatedFields, listed * TOTAL_FIELD_COUNT));
+        decorateIndustries(result, industries);
+        decorateConclusion(result, failedChecks);
         return result;
+    }
+
+    private int readInt(String check, Supplier<Integer> query, List<String> failedChecks) {
+        Integer value = read(check, query, failedChecks);
+        return nonNegative(value);
+    }
+
+    private List<QuantFinancialIndustryCoverageDTO> readList(String check,
+                                                               Supplier<List<QuantFinancialIndustryCoverageDTO>> query,
+                                                               List<String> failedChecks) {
+        List<QuantFinancialIndustryCoverageDTO> value = read(check, query, failedChecks);
+        return value == null ? Collections.emptyList() : value;
+    }
+
+    /** 连接池短暂断开时重试一次；失败后保留已读取的其它指标并显式标记失败项。 */
+    private <T> T read(String check, Supplier<T> query, List<String> failedChecks) {
+        RuntimeException last = null;
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                return query.get();
+            } catch (RuntimeException exception) {
+                last = exception;
+                if (attempt == 1) {
+                    log.warn("financial audit query failed, retrying once, check={}", check, exception);
+                }
+            }
+        }
+        failedChecks.add(check);
+        log.warn("financial audit query unavailable, check={}", check, last);
+        return null;
     }
 
     private QuantFinancialDataAuditVO base(LocalDate cutoffDate) {
@@ -112,7 +142,14 @@ public class QuantFinancialDataAuditService {
         result.setWeakIndustries(weak);
     }
 
-    private void decorateConclusion(QuantFinancialDataAuditVO result) {
+    private void decorateConclusion(QuantFinancialDataAuditVO result, List<String> failedChecks) {
+        if (failedChecks != null && !failedChecks.isEmpty()
+                && failedChecks.stream().anyMatch(check -> !"industryCoverage".equals(check))) {
+            result.setStatus("ERROR");
+            result.setNote("财务质量审计部分核心查询失败，不能确认完整覆盖；已保留成功读取的指标，基本面搜索继续冻结。失败项："
+                    + String.join("、", failedChecks) + "。");
+            return;
+        }
         if (result.getUsableCoveragePct().compareTo(MINIMUM_COVERAGE_PCT) < 0) {
             result.setStatus("INSUFFICIENT");
             result.setNote("有效财务覆盖未达到70%，基本面搜索继续冻结；同时保留新鲜度、字段和行业审计供补齐定位。");
@@ -121,10 +158,13 @@ public class QuantFinancialDataAuditService {
         boolean qualityReady = result.getFreshCoveragePct().compareTo(MINIMUM_COVERAGE_PCT) >= 0
                 && result.getCompleteCoveragePct().compareTo(MINIMUM_COVERAGE_PCT) >= 0
                 && result.getQualifiedIndustryCoveragePct().compareTo(MINIMUM_COVERAGE_PCT) >= 0;
-        result.setStatus(qualityReady ? "AVAILABLE" : "PARTIAL");
-        result.setNote(qualityReady
+        boolean industryReadFailed = failedChecks != null && failedChecks.contains("industryCoverage");
+        result.setStatus(qualityReady && !industryReadFailed ? "AVAILABLE" : "PARTIAL");
+        result.setNote(qualityReady && !industryReadFailed
                 ? "有效覆盖、新鲜度、字段完整度和行业分布均达到审计门槛。"
-                : "有效覆盖已达标，但新鲜度、字段完整度或行业分布仍不均衡，基本面结果需谨慎解释。");
+                : industryReadFailed
+                    ? "有效财务覆盖、新鲜度和字段完整度已读取，但行业聚合暂不可用，基本面结果需谨慎解释。"
+                    : "有效覆盖已达标，但新鲜度、字段完整度或行业分布仍不均衡，基本面结果需谨慎解释。");
     }
 
     private BigDecimal percentage(int numerator, int denominator) {

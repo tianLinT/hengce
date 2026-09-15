@@ -3,6 +3,8 @@ package net.lab1024.sa.base.config;
 import com.alibaba.druid.filter.Filter;
 import com.alibaba.druid.filter.stat.StatFilter;
 import com.alibaba.druid.pool.DruidDataSource;
+import com.alibaba.druid.pool.vendor.MySqlExceptionSorter;
+import com.alibaba.druid.pool.vendor.MySqlValidConnectionChecker;
 import com.alibaba.druid.support.http.StatViewServlet;
 import com.alibaba.druid.support.http.WebStatFilter;
 import com.alibaba.druid.support.spring.stat.DruidStatInterceptor;
@@ -115,8 +117,12 @@ public class DataSourceConfig {
         druidDataSource.setMinEvictableIdleTimeMillis(minEvictableIdleTimeMillis);
         druidDataSource.setValidationQuery("SELECT 1");
         druidDataSource.setValidationQueryTimeout(3);
+        // P6Spy hides the physical MySQL driver from Druid's auto-detection. Configure these explicitly
+        // so a broken MySQL connection is validated before use and discarded after communication errors.
+        druidDataSource.setValidConnectionChecker(new MySqlValidConnectionChecker(false));
+        druidDataSource.setExceptionSorter(new MySqlExceptionSorter());
         druidDataSource.setTestWhileIdle(true);
-        druidDataSource.setTestOnBorrow(false);
+        druidDataSource.setTestOnBorrow(true);
         druidDataSource.setKeepAlive(true);
         try {
             druidDataSource.setFilters(filters);
@@ -131,6 +137,12 @@ public class DataSourceConfig {
         } catch (SQLException e) {
             log.error("初始化数据源出错", e);
         }
+
+        // Druid may reset validation flags while initializing a P6Spy-wrapped MySQL driver.
+        // Re-assert them after init so stale/broken connections are never borrowed by MyBatis.
+        druidDataSource.setTestWhileIdle(true);
+        druidDataSource.setTestOnBorrow(true);
+        druidDataSource.setKeepAlive(true);
 
         return druidDataSource;
     }

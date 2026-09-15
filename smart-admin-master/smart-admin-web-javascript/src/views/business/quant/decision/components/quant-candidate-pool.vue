@@ -26,6 +26,7 @@
       <span>最高推荐分 <strong>{{ highestRecommendationScore }}</strong></span>
       <span>最高旧总分 <strong>{{ pool.highestScore ?? '--' }}</strong></span>
       <span>稳定排序 <strong>{{ pool.rankingHistoryAvailable ? '历史可用' : '降级' }}</strong><small>{{ rankingMethodLabel(pool.rankingMethodVersion) }}</small></span>
+      <span>多周期证据 <strong>{{ evidenceStatusLabel(pool.multiHorizonEvidenceStatus) }}</strong><small>{{ pool.multiHorizonEvidenceMethodVersion || '暂无协议版本' }}</small></span>
       <span>挑战者模型 <strong>{{ challengerPoolText }}</strong><small>{{ pool.challengerModelVersion || pool.challengerModelNote || '离线训练后人工导入' }}</small></span>
       <span>资金共振 <strong>{{ pool.fundFlowAvailable ? '已启用' : '暂不可用' }}</strong></span>
       <span>买入门禁 <strong :class="pool.buyAllowed === false ? 'price-down' : ''">{{ pool.buyAllowed === false ? '仅观察' : '允许' }}</strong><small v-if="pool.buyBlockReason">{{ pool.buyBlockReason }}</small></span>
@@ -42,6 +43,10 @@
     </div>
     <a-alert v-if="pool.generatedTime && diagnosticMessage" class="diagnostic-alert" type="warning" show-icon :message="diagnosticMessage" />
     <a-alert v-if="pool.generatedTime && industryDistributionMessage" class="diagnostic-alert" type="info" show-icon :message="industryDistributionMessage" />
+    <a-alert v-if="pool.generatedTime && pool.multiHorizonEvidenceStatus !== 'AVAILABLE'"
+      class="diagnostic-alert" :type="pool.multiHorizonEvidenceStatus === 'ERROR' ? 'error' : 'warning'" show-icon
+      :message="`多周期证据：${evidenceStatusLabel(pool.multiHorizonEvidenceStatus)}`"
+      :description="pool.multiHorizonEvidenceNote || '当前没有可用的多周期验证证据，候选分保持横截面基础口径。'" />
 
     <section v-if="pool.generatedTime && topIndustryStats.length" class="industry-ribbon">
       <div class="industry-ribbon-head"><strong>行业机会分布</strong><span>行业中性排序，避免单一高分行业霸屏</span></div>
@@ -140,6 +145,10 @@
     </a-table>
     <a-modal v-model:open="forwardVisible" width="1000px" title="正式候选前向验证" :footer="null">
       <a-spin :spinning="forwardLoading">
+        <div class="forward-actions">
+          <a-button size="small" :loading="forwardFillLoading" @click="fillForwardOutcomes"><ReloadOutlined />回填已成熟结果</a-button>
+          <span>只处理已达到5/10/20个交易日的记录，失败记录会保留并继续下一条</span>
+        </div>
         <a-alert :type="forwardAlertType" show-icon :message="forwardSummary.conclusion || '等待数据'"
           :description="forwardSummary.note || '尚无可展示的正式候选前向结果。'" />
         <div class="forward-overview">
@@ -153,8 +162,49 @@
             <span>{{ item.holdingDays }}个交易日</span>
             <strong :class="priceClass(item.averageExcessPct)">{{ signedPct(item.averageExcessPct) }}</strong>
             <small>平均超额 · 命中 {{ formatPct(item.hitRatePct) }} · 样本 {{ item.sampleCount || 0 }}</small>
+            <small>成熟率 {{ formatPct(item.maturityPct) }} · 待成熟 {{ item.pendingCount || 0 }} · 距门槛 {{ item.remainingToMinimumCount || 0 }}</small>
           </div>
         </div>
+        <section v-if="(forwardSummary.twoWeekTrial?.positions || []).length" class="two-week-trial">
+          <header>
+            <div><strong>跨行业两周模拟观察</strong><span>{{ forwardSummary.twoWeekTrial.snapshotDate }} 入选 · 固定持有10个交易日</span></div>
+            <a-tag :color="trialStatusColor(forwardSummary.twoWeekTrial.status)">{{ trialStatusText(forwardSummary.twoWeekTrial.status) }}</a-tag>
+          </header>
+          <div class="trial-summary">
+            <span>标的 <strong>{{ forwardSummary.twoWeekTrial.selectedCount || 0 }}</strong>只</span>
+            <span>行业 <strong>{{ forwardSummary.twoWeekTrial.industryCount || 0 }}</strong>个</span>
+            <span>成熟 <strong>{{ formatPct(forwardSummary.twoWeekTrial.maturityPct) }}</strong></span>
+            <span>等权平均超额 <strong :class="priceClass(forwardSummary.twoWeekTrial.averageExcessPct)">{{ signedPct(forwardSummary.twoWeekTrial.averageExcessPct) }}</strong></span>
+          </div>
+          <div class="trial-position-grid">
+            <article v-for="item in forwardSummary.twoWeekTrial.positions" :key="item.securityId">
+              <header><div><strong>{{ item.securityName }}</strong><small>{{ item.symbol || `ID ${item.securityId}` }}</small></div><a-tag :color="item.status === 'MATURED' ? 'green' : 'blue'">{{ item.status === 'MATURED' ? '已满10日' : '观察中' }}</a-tag></header>
+              <p>{{ item.industryName }} · 入选第{{ item.rankNo || '--' }} · 入选价 {{ formatPrice(item.entryClose) }}</p>
+              <footer><span>推荐分 {{ metricNumber(item.recommendationScore) }}</span><strong :class="priceClass(item.excessPct)">{{ item.status === 'MATURED' ? signedPct(item.excessPct) : '等待结果' }}</strong></footer>
+            </article>
+          </div>
+          <p class="trial-note">{{ forwardSummary.twoWeekTrial.note }}</p>
+        </section>
+        <section v-if="(forwardSummary.latestCompletedTwoWeekTrial?.positions || []).length" class="two-week-trial completed-trial">
+          <header>
+            <div><strong>最近完成的两周观察</strong><span>{{ forwardSummary.latestCompletedTwoWeekTrial.snapshotDate }} 入选 · 已满10个交易日</span></div>
+            <a-tag color="green">已完成</a-tag>
+          </header>
+          <div class="trial-summary">
+            <span>标的 <strong>{{ forwardSummary.latestCompletedTwoWeekTrial.selectedCount || 0 }}</strong>只</span>
+            <span>命中率 <strong>{{ formatPct(forwardSummary.latestCompletedTwoWeekTrial.hitRatePct) }}</strong></span>
+            <span>等权收益 <strong :class="priceClass(forwardSummary.latestCompletedTwoWeekTrial.averageReturnPct)">{{ signedPct(forwardSummary.latestCompletedTwoWeekTrial.averageReturnPct) }}</strong></span>
+            <span>等权超额 <strong :class="priceClass(forwardSummary.latestCompletedTwoWeekTrial.averageExcessPct)">{{ signedPct(forwardSummary.latestCompletedTwoWeekTrial.averageExcessPct) }}</strong></span>
+          </div>
+          <div class="trial-position-grid">
+            <article v-for="item in forwardSummary.latestCompletedTwoWeekTrial.positions" :key="item.securityId">
+              <header><div><strong>{{ item.securityName }}</strong><small>{{ item.symbol || `ID ${item.securityId}` }}</small></div><a-tag color="green">已满10日</a-tag></header>
+              <p>{{ item.industryName }} · 收益 {{ signedPct(item.returnPct) }} · 基准 {{ signedPct(item.benchmarkPct) }}</p>
+              <footer><span>入选价 {{ formatPrice(item.entryClose) }}</span><strong :class="priceClass(item.excessPct)">{{ signedPct(item.excessPct) }}</strong></footer>
+            </article>
+          </div>
+          <p class="trial-note">{{ forwardSummary.latestCompletedTwoWeekTrial.note }}</p>
+        </section>
         <section v-if="forwardSummary.drift" :class="['drift-panel', String(forwardSummary.drift.status || '').toLowerCase()]">
           <header>
             <div><strong>推荐分布与因子漂移</strong><span>{{ driftWindowText(forwardSummary.drift) }}</span></div>
@@ -197,7 +247,7 @@
 
 <script setup>
   import { computed, reactive, ref } from 'vue';
-  import { BarChartOutlined, DownloadOutlined, LineChartOutlined, ScanOutlined } from '@ant-design/icons-vue';
+  import { BarChartOutlined, DownloadOutlined, LineChartOutlined, ReloadOutlined, ScanOutlined } from '@ant-design/icons-vue';
   import { quantCandidateApi } from '/@/api/business/quant/quant-candidate-api';
   import { smartSentry } from '/@/lib/smart-sentry';
   import { message } from 'ant-design-vue';
@@ -206,9 +256,10 @@
   const loading = ref(false);
   const minAverageAmountWan = ref(0);
   const form = reactive({ mode: 'CLOSE', securityType: 'STOCK', minScore: 50, limit: 20 });
-  const pool = reactive({ mode: 'CLOSE', quoteDate: '', realtimeQuoteTime: '', generatedTime: '', totalUniverseCount: 0, localDataSecurityCount: 0, coveragePct: 0, fullMarketComparable: false, scannedCount: 0, qualifiedCount: 0, closeQualifiedCount: 0, realtimeRequestedCount: 0, realtimeAvailableCount: 0, realtimeDelayedCount: 0, intradayAvailable: false, insufficientHistoryCount: 0, staleQuoteCount: 0, excludedNameCount: 0, lowLiquidityCount: 0, insufficientMetricCount: 0, belowScoreCount: 0, highestScore: undefined, fundFlowAvailable: false, scanScope: '', dataNote: '', diagnostics: [], buyAllowed: true, buyBlockReason: '', candidates: [] });
+  const pool = reactive({ mode: 'CLOSE', quoteDate: '', realtimeQuoteTime: '', generatedTime: '', totalUniverseCount: 0, localDataSecurityCount: 0, coveragePct: 0, fullMarketComparable: false, scannedCount: 0, qualifiedCount: 0, closeQualifiedCount: 0, realtimeRequestedCount: 0, realtimeAvailableCount: 0, realtimeDelayedCount: 0, intradayAvailable: false, insufficientHistoryCount: 0, staleQuoteCount: 0, excludedNameCount: 0, lowLiquidityCount: 0, insufficientMetricCount: 0, belowScoreCount: 0, highestScore: undefined, fundFlowAvailable: false, scanScope: '', dataNote: '', diagnostics: [], multiHorizonEvidenceStatus: 'MISSING', multiHorizonEvidenceMethodVersion: '', multiHorizonEvidenceNote: '', buyAllowed: true, buyBlockReason: '', candidates: [] });
   const forwardVisible = ref(false);
   const forwardLoading = ref(false);
+  const forwardFillLoading = ref(false);
   const forwardSummary = ref({ horizons: [], dailyTrends: [], topIndustries: [], invalidationReasons: [], challenger: {} });
   const forwardColumns = [
     { title: '评分日', dataIndex: 'quoteDate', width: 105, fixed: 'left' },
@@ -283,7 +334,8 @@
   }
   function metricNumber(value) { return value == null ? '--' : Number(value).toFixed(1); }
   function metricFour(value) { return value == null ? '--' : Number(value).toFixed(4); }
-  function rankingMethodLabel(value) { return value === 'MULTI_HORIZON_STABILITY_V1' ? '多周期稳定 V1' : value || '旧排序'; }
+  function rankingMethodLabel(value) { return ({ MULTI_HORIZON_STABILITY_V1: '多周期稳定 V1', MULTI_HORIZON_STABILITY_V2: '多周期稳定 V2', MULTI_HORIZON_STABILITY_V3: '合格证据稳定 V3' })[value] || value || '旧排序'; }
+  function evidenceStatusLabel(value) { return ({ AVAILABLE: '已通过并参与排序', UNQUALIFIED: '验证未通过', MISSING: '尚未生成', INCOMPATIBLE: '协议不兼容', INVALID: '结果无效', ERROR: '读取失败', SIMULATION: '模拟不读取' })[value] || '状态未知'; }
   function stabilityStatusText(value) { return ({ STABLE: '相对稳定', OBSERVING: '观察中', RANK_JUMP: '排名跳变', HORIZON_DIVERGED: '周期分歧', NEGATIVE_EVIDENCE: '证据偏弱', EVIDENCE_MISSING: '证据不足' })[value] || '待观察'; }
   function confidenceColor(value) { return ({ HIGH: 'green', MEDIUM: 'blue', LOW: 'orange' })[value] || 'default'; }
   function challengerColor(value) { return ({ POSITIVE: 'red', NEUTRAL: 'blue', NEGATIVE: 'green' })[value] || 'default'; }
@@ -394,9 +446,27 @@
   function crossSectionStatusColor(status) { return status === 'AVAILABLE' ? 'green' : status === 'LOCAL_SAMPLE' ? 'blue' : status === 'SMALL_SAMPLE' ? 'orange' : 'default'; }
   function driftStatusText(status) { return ({ STABLE: '稳定', WATCH: '观察', ALERT: '预警', INSUFFICIENT: '样本不足' })[status] || '待判断'; }
   function driftStatusColor(status) { return ({ STABLE: 'green', WATCH: 'orange', ALERT: 'red', INSUFFICIENT: 'default' })[status] || 'default'; }
+  function trialStatusText(status) { return ({ EMPTY: '等待快照', OBSERVING: '观察中', PARTIAL: '部分成熟', COMPLETED: '已完成' })[status] || '待判断'; }
+  function trialStatusColor(status) { return ({ OBSERVING: 'blue', PARTIAL: 'orange', COMPLETED: 'green' })[status] || 'default'; }
   function driftWindowText(drift) {
     if (!drift?.baselineStartDate || !drift?.recentStartDate) return '等待形成可比较的基线与近期窗口';
     return `${drift.baselineStartDate} 至 ${drift.baselineEndDate} 对比 ${drift.recentStartDate} 至 ${drift.recentEndDate}`;
+  }
+  async function fillForwardOutcomes() {
+    if (forwardFillLoading.value) return;
+    forwardFillLoading.value = true;
+    try {
+      const response = await quantCandidateApi.fillForwardOutcomes({ limit: 2000 });
+      const messageText = response?.data?.message || '前向结果回填已完成';
+      message.info(messageText);
+      const refreshed = await quantCandidateApi.forwardValidation({ securityType: form.securityType, lookbackDays: 180 });
+      forwardSummary.value = refreshed.data || {};
+    } catch (error) {
+      smartSentry.captureError(error);
+      message.error('前向结果回填失败，请稍后重试');
+    } finally {
+      forwardFillLoading.value = false;
+    }
   }
 </script>
 
@@ -467,6 +537,7 @@
   }
 
   .forward-overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 16px 0; }
+  .forward-actions { display: flex; align-items: center; gap: 10px; margin: 12px 0; color: #7b8490; font-size: 12px; }
   .forward-overview > div { min-width: 0; padding: 11px; border-left: 3px solid #1677ff; background: #f7f9fc; }
   .forward-overview span, .forward-overview small { display: block; color: #7b8490; font-size: 12px; }
   .forward-overview strong { display: block; margin: 3px 0; color: #1f2937; font-size: 21px; }
@@ -475,6 +546,22 @@
   .forward-horizons > div { padding: 13px; border: 1px solid #e5eaf0; border-radius: 8px; background: #fff; }
   .forward-horizons span, .forward-horizons small { display: block; color: #7b8490; font-size: 12px; }
   .forward-horizons strong { display: block; margin: 7px 0 3px; font-size: 23px; }
+  .two-week-trial { margin: 0 0 16px; padding: 14px 0; border-top: 1px solid #e4e9ef; border-bottom: 1px solid #e4e9ef; }
+  .completed-trial { border-top: 0; padding-top: 0; }
+  .two-week-trial > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .two-week-trial > header > div { display: flex; flex-direction: column; gap: 3px; }
+  .two-week-trial > header span, .two-week-trial small { color: #7b8490; font-size: 11px; }
+  .trial-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+  .trial-summary > span { padding: 8px 10px; background: #f7f9fc; color: #7b8490; font-size: 11px; }
+  .trial-summary strong { display: block; margin-top: 3px; color: #263142; font-size: 16px; }
+  .trial-position-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+  .trial-position-grid article { min-width: 0; padding: 10px; border: 1px solid #e4e9ef; border-radius: 6px; background: #fff; }
+  .trial-position-grid article > header, .trial-position-grid article > footer { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
+  .trial-position-grid article > header > div { min-width: 0; display: flex; flex-direction: column; }
+  .trial-position-grid article > header strong, .trial-position-grid article > header small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .trial-position-grid article p { margin: 8px 0; color: #727b86; font-size: 10px; line-height: 1.5; }
+  .trial-position-grid article footer { color: #7b8490; font-size: 10px; }
+  .trial-note { margin: 10px 0 0; color: #7b8490; font-size: 11px; }
   .drift-panel { margin: 0 0 16px; padding: 14px; border: 1px solid #dce8e2; border-left: 3px solid #168f63; background: #f8fffb; }
   .drift-panel.watch { border-color: #f1dfc5; border-left-color: #d46b08; background: #fffbf5; }
   .drift-panel.alert { border-color: #f0d4d4; border-left-color: #cf1322; background: #fffafa; }
@@ -501,6 +588,7 @@
   @media (max-width: 760px) {
     .drift-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .factor-drift-grid { grid-template-columns: 1fr; }
+    .trial-summary, .trial-position-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 </style>
 

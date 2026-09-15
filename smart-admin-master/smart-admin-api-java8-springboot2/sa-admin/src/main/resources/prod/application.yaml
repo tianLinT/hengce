@@ -58,6 +58,8 @@ akshare-market:
   industry-read-timeout-millis: 180000
   cache-seconds: 5
   health-probe-cache-seconds: 30
+  health-snapshot-stale-minutes: ${AKSHARE_HEALTH_SNAPSHOT_STALE_MINUTES:30}
+  health-snapshot-future-tolerance-minutes: ${AKSHARE_HEALTH_SNAPSHOT_FUTURE_TOLERANCE_MINUTES:5}
 
 # 微信小程序服务端登录。AppSecret 只能保存在后端，禁止写入任何前端源码或日志。
 weixin-mini-program:

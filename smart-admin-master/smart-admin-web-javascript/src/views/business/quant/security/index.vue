@@ -54,6 +54,28 @@
       </div>
       <span class="coverage-time">最近同步 {{ coverage.latestMasterDataUpdateTime || '-' }}</span>
     </div>
+    <div class="status-history-panel">
+      <div class="status-history-summary">
+        <span>历史状态完整连续覆盖</span>
+        <strong>{{ statusHistoryCoverage.coveragePct || 0 }}%</strong>
+        <a-tag v-if="statusHistoryCoverage.partialResult" color="orange">部分结果</a-tag>
+      </div>
+      <div class="status-history-counts">
+        <span>完整 <strong>{{ statusHistoryCoverage.coveredStockCount || 0 }}</strong></span>
+        <span>部分 <strong>{{ statusHistoryCoverage.partialCoveredStockCount || 0 }}</strong></span>
+        <span>缺失 <strong>{{ statusHistoryCoverage.missingStockCount || 0 }}</strong></span>
+        <span v-if="statusHistoryCoverage.unqueriedStockCount">未查询 <strong>{{ statusHistoryCoverage.unqueriedStockCount }}</strong></span>
+        <span>需验证 {{ statusHistoryCoverage.requiredStockCount || 0 }} 只</span>
+      </div>
+      <div class="status-history-actions">
+        <a-range-picker v-model:value="statusHistoryRange" :allow-clear="false" :disabled-date="disableFutureCoverageDate" size="small" @change="loadStatusHistoryCoverage" />
+        <a-button size="small" :loading="statusHistoryLoading" @click="loadStatusHistoryCoverage"><template #icon><ReloadOutlined /></template>刷新</a-button>
+      </div>
+      <small class="status-history-note">
+        {{ statusHistoryCoverage.message || '历史ST和退市状态连续覆盖诊断' }}
+        <template v-if="statusHistoryCoverage.earliestReliableDate">；最早可靠记录 {{ statusHistoryCoverage.earliestReliableDate }}</template>
+      </small>
+    </div>
     <div class="security-toolbar">
       <div class="security-toolbar-actions">
         <a-tooltip title="增量更新标的清单，并自动补齐已有行业/风格和同步当前行业">
@@ -69,6 +91,7 @@
               <a-menu-item key="syncCurrentIndustry" :disabled="currentIndustrySyncStatus.running"><SyncOutlined /><span>重新同步当前行业</span></a-menu-item>
               <a-menu-item key="officialEnrichment"><SafetyCertificateOutlined /><span>官方资料补全</span></a-menu-item>
               <a-menu-item key="financialBackfill"><FundProjectionScreenOutlined /><span>财务指标补齐至70%</span></a-menu-item>
+              <a-menu-item key="statusHistoryBackfill" :disabled="statusHistoryBackfillStatus.running"><SafetyCertificateOutlined /><span>历史ST状态回填</span></a-menu-item>
               <a-menu-item key="industryBackfill" :disabled="industryBackfillStatus.running"><HistoryOutlined /><span>历史行业回填</span></a-menu-item>
               <a-menu-divider />
               <a-menu-item key="syncStockList" :disabled="syncingZhitu"><StockOutlined /><span>同步外部A股清单</span></a-menu-item>
@@ -89,7 +112,7 @@
             </a-menu>
           </template>
         </a-dropdown>
-        <a-button :loading="qualityChecking" :disabled="batchSyncStatus.running" v-privilege="'quant:security:sync'" @click="checkDataQuality">
+        <a-button :loading="qualityChecking || qualityCheckStatus.running" :disabled="batchSyncStatus.running" v-privilege="'quant:security:sync'" @click="checkDataQuality">
           <template #icon><CheckCircleOutlined /></template>检查数据质量
         </a-button>
       </div>
@@ -97,16 +120,29 @@
         <span class="toolbar-note">{{ batchSyncNote }}</span>
         <a-button @click="openTaskHistory"><template #icon><HistoryOutlined /></template>同步记录</a-button>
       </div>
-    </div>    <div v-if="zhituBatchStatus.running || zhituBatchStatus.finishTime" class="zhitu-batch-note">
+    </div>
+    <div v-if="zhituBatchStatus.running || zhituBatchStatus.finishTime" class="zhitu-batch-note">
       <SyncOutlined v-if="zhituBatchStatus.running" spin />
       <CheckCircleOutlined v-else />
       <span>{{ zhituBatchNote }}</span>
+    </div>
+    <div v-if="qualityCheckStatus.running" class="industry-backfill-note">
+      <SyncOutlined spin />
+      <span>{{ qualityCheckStatus.message || '日K数据质量正在后台检查' }} · {{ qualityCheckStatus.progressPct || 0 }}%</span>
+      <strong>{{ qualityCheckStatus.completedCount || 0 }}/{{ qualityCheckStatus.totalCount || 0 }}</strong>
     </div>
     <div v-if="industryBackfillStatus.running" class="industry-backfill-note">
       <SyncOutlined spin />
       <span>{{ industryBackfillStatus.message || '历史行业回填正在后台执行' }}</span>
       <strong>{{ industryBackfillStatus.processedSnapshots || 0 }}/{{ industryBackfillStatus.totalSnapshots || 0 }}</strong>
       <a-button type="link" size="small" @click="openIndustryBackfill">查看进度</a-button>
+    </div>
+    <div v-if="statusHistoryBackfillStatus.running || statusHistoryBackfillStatus.paused" class="industry-backfill-note security-enrichment-note">
+      <SyncOutlined v-if="statusHistoryBackfillStatus.running" spin />
+      <SafetyCertificateOutlined v-else />
+      <span>{{ statusHistoryBackfillStatus.message || '历史ST状态回填等待继续' }}</span>
+      <strong>{{ statusHistoryBackfillStatus.processedCount || 0 }}/{{ statusHistoryBackfillStatus.totalCount || 0 }}</strong>
+      <a-button type="link" size="small" @click="openStatusHistoryBackfill">查看进度</a-button>
     </div>
     <div v-if="financialBackfillStatus.running" class="industry-backfill-note security-enrichment-note">
       <SyncOutlined spin />
@@ -276,14 +312,14 @@
       type="info"
       show-icon
       message="只补齐缺少有效财务指标的在市A股"
-      description="任务在后台单线程限速执行，每只股票失败后自动重试一次；有效覆盖达到70%会自动完成，连续失败10只会保护性停止。停止后再次开始将按数据库剩余缺口继续。"
+      description="任务在后台单线程限速执行，每只股票失败后自动重试一次；有效覆盖达到70%会自动完成。连续失败只会短暂降速并跳过当前标的，不会阻断后续股票；数据库连接中断时才会立即暂停并保留进度。"
       class="industry-backfill-alert"
     />
     <section class="industry-backfill-status security-enrichment-status">
       <div class="industry-backfill-status-head">
         <strong>{{ financialBackfillStatus.running ? '正在执行' : '基本面覆盖状态' }}</strong>
-        <a-tag :color="financialBackfillStatus.running ? 'processing' : Number(financialBackfillStatus.coveragePct || 0) >= 70 ? 'success' : financialBackfillStatus.finishTime ? 'warning' : 'default'">
-          {{ financialBackfillStatus.running ? '运行中' : Number(financialBackfillStatus.coveragePct || 0) >= 70 ? '已达门槛' : financialBackfillStatus.finishTime ? '未达门槛' : '未启动' }}
+        <a-tag :color="financialBackfillStatus.running ? 'processing' : Number(financialBackfillStatus.coveragePct || 0) >= 70 ? 'success' : financialBackfillStatus.phase === 'DATABASE_UNAVAILABLE' ? 'error' : financialBackfillStatus.finishTime ? 'warning' : 'default'">
+          {{ financialBackfillStatus.running ? '运行中' : Number(financialBackfillStatus.coveragePct || 0) >= 70 ? '已达门槛' : financialBackfillStatus.phase === 'DATABASE_UNAVAILABLE' ? '数据库中断' : financialBackfillStatus.finishTime ? '未达门槛' : '未启动' }}
         </a-tag>
       </div>
       <a-progress
@@ -296,13 +332,84 @@
         <span>目标数量<strong>{{ financialBackfillStatus.targetCoveredStockCount || 0 }}</strong></span>
         <span>本轮处理<strong>{{ financialBackfillStatus.processedCount || 0 }}/{{ financialBackfillStatus.totalCount || 0 }}</strong></span>
         <span>成功 / 失败<strong>{{ financialBackfillStatus.successCount || 0 }} / {{ financialBackfillStatus.failedCount || 0 }}</strong></span>
-        <span>剩余<strong>{{ financialBackfillStatus.remainingCount || 0 }}</strong></span>
+        <span v-if="financialBackfillStatus.failedCount">空数据<strong>{{ financialBackfillStatus.emptyDataCount || 0 }}</strong></span>
+        <span v-if="financialBackfillStatus.failedCount">指标不足<strong>{{ financialBackfillStatus.insufficientMetricCount || 0 }}</strong></span>
+        <span v-if="financialBackfillStatus.failedCount">保存 / 请求失败<strong>{{ financialBackfillStatus.storageFailureCount || 0 }} / {{ financialBackfillStatus.requestFailureCount || 0 }}</strong></span>
+        <span>距 70% 还需<strong>{{ financialBackfillStatus.remainingCount || 0 }}</strong></span>
         <span v-if="financialBackfillStatus.estimatedRemainingSeconds">预计剩余<strong>{{ formatDuration(financialBackfillStatus.estimatedRemainingSeconds) }}</strong></span>
       </div>
       <p>{{ financialBackfillStatus.message || '尚未执行基本面覆盖补齐' }}</p>
       <p v-if="financialBackfillStatus.currentSymbol">当前标的：{{ financialBackfillStatus.currentSecurityName || '--' }} {{ financialBackfillStatus.currentSymbol }}</p>
       <p v-if="financialBackfillStatus.startTime">开始时间：{{ financialBackfillStatus.startTime }}<template v-if="financialBackfillStatus.finishTime"> · 结束时间：{{ financialBackfillStatus.finishTime }}</template></p>
       <a-alert v-if="financialBackfillStatus.lastError" type="warning" show-icon :message="financialBackfillStatus.lastError" />
+    </section>
+  </a-modal>
+
+  <a-modal v-model:open="statusHistoryBackfillVisible" title="历史ST状态回填" width="720px">
+    <template #footer>
+      <a-button @click="statusHistoryBackfillVisible = false">关闭</a-button>
+      <a-button
+        v-if="statusHistoryBackfillStatus.running"
+        danger
+        :loading="statusHistoryBackfillAction === 'pause'"
+        @click="pauseStatusHistoryBackfill"
+      >暂停任务</a-button>
+      <template v-else>
+        <a-button
+          v-if="statusHistoryBackfillStatus.canRetry"
+          :loading="statusHistoryBackfillAction === 'retry'"
+          @click="startStatusHistoryBackfill(true)"
+        >只重试失败项</a-button>
+        <a-button
+          type="primary"
+          :loading="statusHistoryBackfillAction === 'start'"
+          @click="startStatusHistoryBackfill(false)"
+        >{{ statusHistoryBackfillStatus.canResume ? '继续回填' : '开始回填' }}</a-button>
+      </template>
+    </template>
+    <a-alert
+      type="info"
+      show-icon
+      message="BaoStock 优先，沪深交易所官方历史状态证据回退"
+      description="系统按20只一批读取可靠状态；BaoStock不可用时，深市使用官方简称变更历史，沪市使用风险警示公告与历史交易日简称确认实际生效边界，北交所保持缺失。已连续覆盖股票自动跳过，单只失败不影响后续，退市后的未知区间不倒灌当前状态。"
+      class="industry-backfill-alert"
+    />
+    <a-form layout="vertical" class="industry-backfill-form">
+      <a-form-item label="回填日期范围" required>
+        <a-range-picker
+          v-model:value="statusHistoryBackfillRange"
+          value-format="YYYY-MM-DD"
+          :disabled="statusHistoryBackfillStatus.running"
+          :disabled-date="disableIndustryBackfillDate"
+          style="width: 100%"
+        />
+      </a-form-item>
+    </a-form>
+    <section class="industry-backfill-status security-enrichment-status">
+      <div class="industry-backfill-status-head">
+        <strong>{{ statusHistoryBackfillStatus.running ? '正在执行' : statusHistoryBackfillStatus.paused ? '已暂停' : '最近一次任务' }}</strong>
+        <a-tag :color="statusHistoryBackfillStatus.running ? 'processing' : statusHistoryBackfillStatus.paused ? 'warning' : Number(statusHistoryBackfillStatus.coveragePct || 0) >= 90 ? 'success' : statusHistoryBackfillStatus.finishTime ? 'default' : 'default'">
+          {{ statusHistoryBackfillStatus.running ? '运行中' : statusHistoryBackfillStatus.paused ? '可继续' : Number(statusHistoryBackfillStatus.coveragePct || 0) >= 90 ? '已达门槛' : statusHistoryBackfillStatus.finishTime ? '已结束' : '未启动' }}
+        </a-tag>
+      </div>
+      <a-progress
+        :percent="statusHistoryBackfillProgress"
+        :status="statusHistoryBackfillStatus.running ? 'active' : Number(statusHistoryBackfillStatus.coveragePct || 0) >= 90 ? 'success' : statusHistoryBackfillStatus.lastError ? 'exception' : 'normal'"
+      />
+      <div class="security-enrichment-metrics">
+        <span>连续覆盖<strong>{{ metricNumber(statusHistoryBackfillStatus.coveragePct) }}%</strong></span>
+        <span>本轮处理<strong>{{ statusHistoryBackfillStatus.processedCount || 0 }}/{{ statusHistoryBackfillStatus.totalCount || 0 }}</strong></span>
+        <span>成功 / 失败<strong>{{ statusHistoryBackfillStatus.successCount || 0 }} / {{ statusHistoryBackfillStatus.failedCount || 0 }}</strong></span>
+        <span>BaoStock / 深交所 / 上交所成功<strong>{{ statusHistoryBackfillStatus.baostockSuccessCount || 0 }} / {{ statusHistoryBackfillStatus.szseSuccessCount || 0 }} / {{ statusHistoryBackfillStatus.sseSuccessCount || 0 }}</strong></span>
+        <span>官方退市边界<strong>{{ statusHistoryBackfillStatus.officialExitCount || 0 }}</strong></span>
+        <span>北交所暂不覆盖<strong>{{ statusHistoryBackfillStatus.fallbackUnsupportedMarketCount || 0 }}</strong></span>
+        <span>已覆盖跳过<strong>{{ statusHistoryBackfillStatus.skippedCoveredCount || 0 }}</strong></span>
+        <span>写入状态段<strong>{{ statusHistoryBackfillStatus.writtenRows || 0 }}</strong></span>
+      </div>
+      <p>{{ statusHistoryBackfillStatus.message || '尚未执行历史ST状态回填' }}</p>
+      <p v-if="statusHistoryBackfillStatus.currentSymbol">当前批次：{{ statusHistoryBackfillStatus.currentSymbol }}</p>
+      <p v-if="statusHistoryBackfillStatus.startTime">开始时间：{{ statusHistoryBackfillStatus.startTime }}<template v-if="statusHistoryBackfillStatus.finishTime"> · 结束时间：{{ statusHistoryBackfillStatus.finishTime }}</template></p>
+      <a-alert v-if="statusHistoryBackfillStatus.lastError" type="warning" show-icon :message="statusHistoryBackfillStatus.lastError" />
     </section>
   </a-modal>
 
@@ -631,10 +738,26 @@
     running: false, stopRequested: false, listedStockCount: 0, initialCoveredStockCount: 0,
     coveredStockCount: 0, targetCoveredStockCount: 0, coveragePct: 0, targetCoveragePct: 70,
     totalCount: 0, processedCount: 0, successCount: 0, failedCount: 0, consecutiveFailureCount: 0,
+    emptyDataCount: 0, insufficientMetricCount: 0, storageFailureCount: 0, requestFailureCount: 0,
     progressPct: 0, remainingCount: 0, estimatedRemainingSeconds: null, phase: 'NOT_STARTED', targetReached: false,
     currentSymbol: '', currentSecurityName: '', message: '', lastError: '', startTime: undefined, finishTime: undefined,
   });
   let financialBackfillStatusTimer;
+  const statusHistoryBackfillVisible = ref(false);
+  const statusHistoryBackfillAction = ref('');
+  const statusHistoryBackfillEnd = dayjs().subtract(21, 'day');
+  const statusHistoryBackfillRange = ref([
+    statusHistoryBackfillEnd.subtract(4, 'year').format('YYYY-MM-DD'),
+    statusHistoryBackfillEnd.format('YYYY-MM-DD'),
+  ]);
+  const statusHistoryBackfillStatus = reactive({
+    running: false, pauseRequested: false, paused: false, canResume: false, canRetry: false,
+    totalCount: 0, processedCount: 0, successCount: 0, failedCount: 0,
+    baostockSuccessCount: 0, szseSuccessCount: 0, sseSuccessCount: 0, fallbackUnsupportedMarketCount: 0, officialExitCount: 0,
+    skippedCoveredCount: 0, writtenRows: 0, progressPct: 0, coveragePct: 0,
+    currentSymbol: '', message: '', lastError: '', startTime: undefined, finishTime: undefined,
+  });
+  let statusHistoryBackfillStatusTimer;
   const currentIndustrySyncStatus = reactive({ running: false, success: false, message: '', startTime: undefined, finishTime: undefined });
   let currentIndustrySyncStatusTimer;
   const industryBackfillVisible = ref(false);
@@ -644,6 +767,13 @@
   const industryBackfillStatus = reactive({ running: false, totalSnapshots: 0, processedSnapshots: 0, successSnapshots: 0, failedSnapshots: 0, writtenRows: 0, message: '' });
   let industryBackfillStatusTimer;
   const qualityChecking = ref(false);
+  const qualityCheckStatus = reactive({
+    running: false, totalCount: 0, completedCount: 0, completeCount: 0,
+    missingLatestCount: 0, middleGapCount: 0, insufficientHistoryCount: 0,
+    anomalyCount: 0, noCalendarCount: 0, failedCount: 0, progressPct: 0,
+    currentSecurity: '', message: '', lastError: '', startTime: undefined, finishTime: undefined,
+  });
+  let qualityCheckStatusTimer;
   const syncingSecurityId = ref();
   const batchSyncStatus = reactive({ running: false, total: 0, processed: 0, success: 0, failed: 0, skipped: 0, pending: 0, currentSecurity: '', message: '' });
   let batchStatusTimer;
@@ -652,6 +782,14 @@
   let zhituBatchStatusTimer;
   const tableData = ref([]);
   const coverage = reactive({ totalCount: 0, availableCount: 0, partialCount: 0, pendingCount: 0, noCoverageCount: 0, coveragePct: 0, stockCount: 0, industryCoveredCount: 0, industryMissingCount: 0, industryCount: 0, industryCoveragePct: 0, latestMasterDataUpdateTime: '', typeCoverages: [] });
+  const statusHistoryCoverage = reactive({
+    coveragePct: 0, listedStockCount: 0, requiredStockCount: 0, coveredStockCount: 0,
+    partialCoveredStockCount: 0, missingStockCount: 0, unqueriedStockCount: 0,
+    reliableRecordCount: 0, inferredRecordCount: 0, earliestReliableDate: '',
+    partialResult: false, queriedBatchCount: 0, totalBatchCount: 0, message: '',
+  });
+  const statusHistoryRange = ref([dayjs().subtract(4, 'year'), dayjs().subtract(1, 'day')]);
+  const statusHistoryLoading = ref(false);
   const total = ref(0);
   const groups = ref([]);
   const addVisible = ref(false);
@@ -728,6 +866,11 @@
     const target = Number(financialBackfillStatus.targetCoveragePct || 70);
     if (!target) return 0;
     return Math.min(100, Math.round(Number(financialBackfillStatus.coveragePct || 0) * 100 / target));
+  });
+  const statusHistoryBackfillProgress = computed(() => {
+    const total = Number(statusHistoryBackfillStatus.totalCount || 0);
+    if (!total) return Number(statusHistoryBackfillStatus.coveragePct || 0) >= 90 ? 100 : 0;
+    return Math.min(100, Math.round(Number(statusHistoryBackfillStatus.processedCount || 0) * 100 / total));
   });
 
   const latestKlineDate = computed(() => tableData.value.map((item) => item.latestKlineDate).filter(Boolean).sort().slice(-1)[0] || '-');
@@ -876,6 +1019,20 @@
       Object.assign(coverage, (await quantApi.getSecurityCoverage()).data || {});
     } catch (error) { smartSentry.captureError(error); }
   }
+  function disableFutureCoverageDate(value) {
+    return value && value.isAfter(dayjs().subtract(1, 'day'), 'day');
+  }
+  async function loadStatusHistoryCoverage() {
+    statusHistoryLoading.value = true;
+    try {
+      const range = statusHistoryRange.value;
+      const params = range?.length === 2
+        ? { startDate: range[0].format('YYYY-MM-DD'), endDate: range[1].format('YYYY-MM-DD') }
+        : undefined;
+      Object.assign(statusHistoryCoverage, (await quantApi.getSecurityStatusHistoryCoverage(params)).data || {});
+    } catch (error) { smartSentry.captureError(error); }
+    finally { statusHistoryLoading.value = false; }
+  }
   async function loadData() {
     if (loading.value) return;
     loading.value = true;
@@ -920,6 +1077,7 @@
       syncCurrentIndustry: startCurrentIndustrySync,
       officialEnrichment: openSecurityEnrichment,
       financialBackfill: openFinancialBackfill,
+      statusHistoryBackfill: openStatusHistoryBackfill,
       industryBackfill: openIndustryBackfill,
       syncStockList: confirmSyncStockList,
       refreshCompanyProfile: confirmCompanyProfileRefresh,
@@ -1089,6 +1247,55 @@
     } catch (error) { smartSentry.captureError(error); }
   }
 
+  async function openStatusHistoryBackfill() {
+    statusHistoryBackfillVisible.value = true;
+    await loadStatusHistoryBackfillStatus();
+  }
+
+  async function startStatusHistoryBackfill(retryFailedOnly) {
+    const [startDate, endDate] = statusHistoryBackfillRange.value || [];
+    if (!startDate || !endDate) {
+      message.warning('请选择历史ST状态回填的起止日期');
+      return;
+    }
+    statusHistoryBackfillAction.value = retryFailedOnly ? 'retry' : 'start';
+    try {
+      const result = await quantApi.startSecurityStatusHistoryBackfill({ startDate, endDate, retryFailedOnly });
+      message.success(result.msg || (retryFailedOnly ? '失败项重试已启动' : '历史ST状态回填已启动'));
+      await loadStatusHistoryBackfillStatus();
+    } catch (error) { smartSentry.captureError(error); }
+    finally { statusHistoryBackfillAction.value = ''; }
+  }
+
+  async function pauseStatusHistoryBackfill() {
+    statusHistoryBackfillAction.value = 'pause';
+    try {
+      const result = await quantApi.pauseSecurityStatusHistoryBackfill();
+      message.success(result.msg || '任务将在当前批次完成后暂停');
+      await loadStatusHistoryBackfillStatus();
+    } catch (error) { smartSentry.captureError(error); }
+    finally { statusHistoryBackfillAction.value = ''; }
+  }
+
+  async function loadStatusHistoryBackfillStatus() {
+    try {
+      const wasRunning = statusHistoryBackfillStatus.running;
+      Object.assign(statusHistoryBackfillStatus, (await quantApi.getSecurityStatusHistoryBackfillStatus()).data || {});
+      if (statusHistoryBackfillStatus.running && !statusHistoryBackfillStatusTimer) {
+        statusHistoryBackfillStatusTimer = setInterval(loadStatusHistoryBackfillStatus, 3000);
+      } else if (!statusHistoryBackfillStatus.running && statusHistoryBackfillStatusTimer) {
+        clearInterval(statusHistoryBackfillStatusTimer);
+        statusHistoryBackfillStatusTimer = undefined;
+        if (wasRunning) {
+          Number(statusHistoryBackfillStatus.coveragePct || 0) >= 90
+            ? message.success(statusHistoryBackfillStatus.message || '历史状态覆盖已达到门槛', 8)
+            : message.warning(statusHistoryBackfillStatus.message || '历史状态回填已结束', 10);
+          await loadStatusHistoryCoverage();
+        }
+      }
+    } catch (error) { smartSentry.captureError(error); }
+  }
+
   async function startCurrentIndustrySync() {
     try {
       const result = await quantApi.startCurrentIndustrySync();
@@ -1222,10 +1429,29 @@
     qualityChecking.value = true;
     try {
       const result = await quantApi.checkKlineDataQuality();
-      message.success(result.msg || '数据质量检查完成');
-      await loadData();
+      message.success(result.msg || '已启动后台数据质量检查');
+      await loadQualityCheckStatus();
     } catch (error) { smartSentry.captureError(error); }
     finally { qualityChecking.value = false; }
+  }
+
+  async function loadQualityCheckStatus() {
+    try {
+      const wasRunning = qualityCheckStatus.running;
+      Object.assign(qualityCheckStatus, (await quantApi.getKlineDataQualityStatus()).data || {});
+      if (qualityCheckStatus.running && !qualityCheckStatusTimer) {
+        qualityCheckStatusTimer = setInterval(loadQualityCheckStatus, 3000);
+      } else if (!qualityCheckStatus.running && qualityCheckStatusTimer) {
+        clearInterval(qualityCheckStatusTimer);
+        qualityCheckStatusTimer = undefined;
+        await loadData();
+        if (wasRunning) {
+          qualityCheckStatus.lastError
+            ? message.warning(qualityCheckStatus.message || '数据质量检查异常结束', 8)
+            : message.success(qualityCheckStatus.message || '数据质量检查完成', 8);
+        }
+      }
+    } catch (error) { smartSentry.captureError(error); }
   }
 
   async function loadBatchSyncStatus() {
@@ -1234,7 +1460,7 @@
       if (!batchSyncStatus.running && batchStatusTimer) {
         clearInterval(batchStatusTimer);
         batchStatusTimer = undefined;
-        await loadData();
+        await Promise.all([loadData(), loadQualityCheckStatus()]);
       } else if (batchSyncStatus.running && !batchStatusTimer) {
         batchStatusTimer = setInterval(loadBatchSyncStatus, 5000);
       }
@@ -1342,17 +1568,19 @@
   }
 
   function openKline(record) { klineDrawer.value.show(record); }
-  onMounted(() => { loadData(); loadBatchSyncStatus(); loadZhituBatchStatus(); loadSecuritySyncStatus(); loadSecurityEnrichmentStatus(); loadFinancialBackfillStatus(); loadCurrentIndustrySyncStatus(); loadIndustryBackfillStatus(); });
+  onMounted(() => { loadData(); loadStatusHistoryCoverage(); loadStatusHistoryBackfillStatus(); loadBatchSyncStatus(); loadQualityCheckStatus(); loadZhituBatchStatus(); loadSecuritySyncStatus(); loadSecurityEnrichmentStatus(); loadFinancialBackfillStatus(); loadCurrentIndustrySyncStatus(); loadIndustryBackfillStatus(); });
   onActivated(() => {
     if (!tableData.value.length && !loading.value) loadData();
   });
   onBeforeUnmount(() => {
     if (batchStatusTimer) clearInterval(batchStatusTimer);
+    if (qualityCheckStatusTimer) clearInterval(qualityCheckStatusTimer);
     if (securitySyncStatusTimer) clearInterval(securitySyncStatusTimer);
     if (zhituBatchStatusTimer) clearInterval(zhituBatchStatusTimer);
     if (industryBackfillStatusTimer) clearInterval(industryBackfillStatusTimer);
     if (securityEnrichmentStatusTimer) clearInterval(securityEnrichmentStatusTimer);
     if (financialBackfillStatusTimer) clearInterval(financialBackfillStatusTimer);
+    if (statusHistoryBackfillStatusTimer) clearInterval(statusHistoryBackfillStatusTimer);
     if (currentIndustrySyncStatusTimer) clearInterval(currentIndustrySyncStatusTimer);
   });
   onBeforeRouteLeave(() => {
@@ -1361,6 +1589,7 @@
     addVisible.value = false;
     securityEnrichmentVisible.value = false;
     financialBackfillVisible.value = false;
+    statusHistoryBackfillVisible.value = false;
     industryBackfillVisible.value = false;
     taskHistoryVisible.value = false;
     zhituVisible.value = false;
@@ -1430,6 +1659,13 @@
   .coverage-time { grid-column: 3; grid-row: 1 / 3; white-space: nowrap; }
   .coverage-main strong { color: #172b3a; font-size: 24px; line-height: 1.15; }
   .coverage-main em { color: #59636e; font-size: 12px; font-style: normal; }
+  .status-history-panel { display: grid; grid-template-columns: minmax(190px, auto) minmax(360px, 1fr) auto; align-items: center; gap: 8px 18px; margin-bottom: 12px; padding: 10px 14px; border: 1px solid #eadfc4; border-radius: 8px; background: #fffdf7; }
+  .status-history-summary, .status-history-counts, .status-history-actions { display: flex; align-items: center; gap: 10px; }
+  .status-history-summary span, .status-history-counts span, .status-history-note { color: #667085; font-size: 12px; }
+  .status-history-summary strong { color: #8a6116; font-size: 20px; font-variant-numeric: tabular-nums; }
+  .status-history-counts strong { color: #344054; font-variant-numeric: tabular-nums; }
+  .status-history-actions { justify-content: flex-end; }
+  .status-history-note { grid-column: 1 / -1; overflow-wrap: anywhere; }
   .coverage-types { grid-column: 1 / 3; display: flex; flex-wrap: wrap; gap: 6px; }
   .coverage-types :deep(.ant-tag) { margin-inline-end: 0; }
   .table-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
@@ -1490,7 +1726,7 @@
   .limit-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
   .limit-toolbar > span { color: #7a8089; font-size: 12px; }
   .zhitu-empty { padding-top: 80px; }
-  @media (max-width: 1180px) { .coverage-panel { grid-template-columns: 1fr; } .coverage-types, .coverage-time { grid-column: auto; grid-row: auto; } .coverage-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 1180px) { .coverage-panel, .status-history-panel { grid-template-columns: 1fr; } .coverage-types, .coverage-time { grid-column: auto; grid-row: auto; } .coverage-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .status-history-actions { justify-content: flex-start; } }
   @media (max-width: 700px) {
     .security-toolbar { align-items: stretch; flex-direction: column; }
     .security-toolbar-actions, .security-toolbar-meta { width: 100%; justify-content: flex-start; }

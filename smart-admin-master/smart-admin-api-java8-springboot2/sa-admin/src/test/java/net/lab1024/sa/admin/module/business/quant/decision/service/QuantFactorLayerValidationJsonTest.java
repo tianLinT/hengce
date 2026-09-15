@@ -10,6 +10,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class QuantFactorLayerValidationJsonTest {
 
@@ -26,9 +27,22 @@ class QuantFactorLayerValidationJsonTest {
         horizon.setFactors(factors);
 
         FactorLayerValidationResultVO result = new FactorLayerValidationResultVO();
-        result.setMethodVersion("CROSS_SECTION_V2");
+        result.setMethodVersion(QuantFactorLayerValidationService.METHOD_VERSION);
         result.setFactors(factors);
         result.getHorizonResults().add(horizon);
+        FactorLayerValidationResultVO.TechnicalChallengerCandidateAuditVO audit =
+                new FactorLayerValidationResultVO.TechnicalChallengerCandidateAuditVO();
+        audit.setCandidateCode(QuantTechnicalChallengerSignalEngine.SMOOTHED_LOW_VOL_REVERSAL_20);
+        audit.setCandidateName(QuantTechnicalChallengerSignalEngine.name(audit.getCandidateCode()));
+        audit.setQualifiedHorizonCount(2);
+        audit.setFullyQualified(false);
+        FactorLayerValidationResultVO.TechnicalChallengerWindowVO window =
+                new FactorLayerValidationResultVO.TechnicalChallengerWindowVO();
+        window.getTrainingCandidateAudits().add(audit);
+        FactorLayerValidationResultVO.TechnicalChallengerValidationVO challenger =
+                new FactorLayerValidationResultVO.TechnicalChallengerValidationVO();
+        challenger.getWindows().add(window);
+        result.setTechnicalChallengerValidation(challenger);
 
         String json = new QuantFactorLayerValidationService().serializeResultJson(result);
         JsonNode root = new ObjectMapper().readTree(json);
@@ -36,5 +50,11 @@ class QuantFactorLayerValidationJsonTest {
         assertFalse(json.contains("\"$ref\""));
         assertEquals("TOTAL", root.path("factors").get(0).path("factorCode").asText());
         assertEquals("TOTAL", root.path("horizonResults").get(0).path("factors").get(0).path("factorCode").asText());
+        JsonNode candidateAudit = root.path("technicalChallengerValidation").path("windows")
+                .get(0).path("trainingCandidateAudits").get(0);
+        assertEquals(QuantTechnicalChallengerSignalEngine.SMOOTHED_LOW_VOL_REVERSAL_20,
+                candidateAudit.path("candidateCode").asText());
+        assertEquals(2, candidateAudit.path("qualifiedHorizonCount").asInt());
+        assertTrue(candidateAudit.has("fullyQualified"));
     }
 }

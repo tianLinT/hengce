@@ -36,7 +36,9 @@ if errorlevel 1 (
 
 echo [1/4] Stopping the existing AKShare service...
 "%WINDOWS_POWERSHELL%" -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$owners = @(Get-NetTCPConnection -LocalPort 18081 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique);" ^
+  "$owners = @();" ^
+  "try { $owners = @(Get-NetTCPConnection -LocalPort 18081 -State Listen -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique) }" ^
+  "catch { $owners = @(netstat -ano -p TCP | Select-String '^\s*TCP\s+\S+:18081\s+\S+\s+LISTENING\s+(\d+)\s*$' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Sort-Object -Unique) };" ^
   "foreach ($ownerId in $owners) { Stop-Process -Id $ownerId -Force -ErrorAction Stop };" ^
   "if ($owners.Count -gt 0) { Write-Host ('      Stopped PID: ' + ($owners -join ', ')) } else { Write-Host '      No running AKShare process was found.' }"
 if errorlevel 1 (
@@ -48,7 +50,9 @@ if errorlevel 1 (
 
 echo [2/4] Checking port 18081...
 "%WINDOWS_POWERSHELL%" -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$owners = @(Get-NetTCPConnection -LocalPort 18081 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique);" ^
+  "$owners = @();" ^
+  "try { $owners = @(Get-NetTCPConnection -LocalPort 18081 -State Listen -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique) }" ^
+  "catch { $owners = @(netstat -ano -p TCP | Select-String '^\s*TCP\s+\S+:18081\s+\S+\s+LISTENING\s+(\d+)\s*$' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Sort-Object -Unique) };" ^
   "if ($owners.Count -gt 0) { Write-Host ('[ERROR] Port 18081 is still occupied by PID: ' + ($owners -join ', ')); exit 1 }"
 if errorlevel 1 goto :failed
 

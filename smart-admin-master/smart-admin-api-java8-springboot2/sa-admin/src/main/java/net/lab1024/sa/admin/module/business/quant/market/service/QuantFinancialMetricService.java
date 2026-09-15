@@ -2,6 +2,7 @@ package net.lab1024.sa.admin.module.business.quant.market.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantFinancialMetricDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantFinancialDisclosureDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantFinancialMetricEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.ZhituFinancialMetricVO;
 import org.springframework.stereotype.Service;
@@ -22,6 +23,8 @@ public class QuantFinancialMetricService {
 
     @Resource
     private QuantFinancialMetricDao financialMetricDao;
+    @Resource
+    private QuantFinancialDisclosureDao financialDisclosureDao;
 
     private final Map<Long, List<QuantFinancialMetricEntity>> securityCache = new ConcurrentHashMap<>();
 
@@ -81,18 +84,28 @@ public class QuantFinancialMetricService {
                             .orderByAsc(QuantFinancialMetricEntity::getDisclosureDate)
                             .last("LIMIT 1"));
             entity.setSecurityId(securityId);
-            entity.setDisclosureDate(existing == null
+            LocalDate actualDisclosureDate = financialDisclosureDao.findActualDisclosureDate(
+                    securityId, entity.getReportDate());
+            entity.setDisclosureDate(actualDisclosureDate != null ? actualDisclosureDate : existing == null
                     ? observedAt.toLocalDate() : existing.getDisclosureDate());
             entity.setIndustryName(industryName);
             entity.setProvider(AKSHARE_PROVIDER);
             entity.setSourceFetchedAt(observedAt);
             entity.setUpdateTime(now);
             financialMetricDao.upsert(entity);
+            if (actualDisclosureDate != null) {
+                financialMetricDao.deleteSupersededDisclosureRows(
+                        securityId, entity.getReportDate(), AKSHARE_PROVIDER, actualDisclosureDate);
+            }
         }
         evict(securityId);
     }
     public void evict(Long securityId) {
         if (securityId != null) securityCache.remove(securityId);
+    }
+
+    public void evictAll() {
+        securityCache.clear();
     }
 
     private List<QuantFinancialMetricEntity> metrics(Long securityId) {

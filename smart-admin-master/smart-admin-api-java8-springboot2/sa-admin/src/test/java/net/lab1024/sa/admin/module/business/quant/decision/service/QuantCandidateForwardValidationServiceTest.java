@@ -3,6 +3,8 @@ package net.lab1024.sa.admin.module.business.quant.decision.service;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantCandidateRankSnapshotDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantCandidateRankSnapshotEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidateForwardValidationVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -17,6 +19,7 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.any;
@@ -27,6 +30,8 @@ class QuantCandidateForwardValidationServiceTest {
 
     @Mock
     private QuantCandidateRankSnapshotDao snapshotDao;
+    @Mock
+    private QuantMarketService quantMarketService;
     @InjectMocks
     private QuantCandidateForwardValidationService service;
 
@@ -47,6 +52,12 @@ class QuantCandidateForwardValidationServiceTest {
         assertEquals(2, result.getSelectedCount());
         assertEquals(0, result.getHorizons().get(0).getHitRatePct().compareTo(new BigDecimal("50.0000")));
         assertEquals(0, result.getHorizons().get(0).getAverageExcessPct().compareTo(new BigDecimal("-0.5000")));
+        assertEquals(0, result.getHorizons().get(0).getPendingCount());
+        assertEquals(0, result.getHorizons().get(0).getMaturityPct().compareTo(new BigDecimal("100.0000")));
+        assertEquals(48, result.getHorizons().get(0).getRemainingToMinimumCount());
+        assertEquals(false, result.getHorizons().get(0).getSampleQualified());
+        assertEquals(2, result.getHorizons().get(1).getPendingCount());
+        assertEquals(0, result.getHorizons().get(1).getMaturityPct().compareTo(BigDecimal.ZERO));
         assertEquals(2, result.getChallenger().getSampleCount());
         assertEquals(0, result.getChallenger().getDirectionHitRatePct().compareTo(new BigDecimal("100.0000")));
         assertEquals("样本积累中", result.getConclusion());
@@ -164,6 +175,87 @@ class QuantCandidateForwardValidationServiceTest {
                 .allMatch(item -> "INSUFFICIENT".equals(item.getStatus())));
     }
 
+    @Test
+    void latestTwoWeekTrialMustSelectAtMostOneStockPerIndustry() {
+        LocalDate oldDate = LocalDate.now().minusDays(20);
+        LocalDate latestDate = LocalDate.now().minusDays(2);
+        List<QuantCandidateRankSnapshotEntity> rows = new ArrayList<>();
+        rows.add(trialRow(oldDate, 99L, "旧行业", 1, true));
+        rows.add(trialRow(latestDate, 1L, "银行", 1, true));
+        rows.add(trialRow(latestDate, 2L, "银行", 2, true));
+        rows.add(trialRow(latestDate, 3L, "软件", 3, true));
+        rows.add(trialRow(latestDate, 4L, "医药", 4, true));
+        rows.add(trialRow(latestDate, 5L, "电力", 5, true));
+        rows.add(trialRow(latestDate, 6L, "食品", 6, false));
+        rows.forEach(item -> item.setStrategyVersionId(12L));
+        when(snapshotDao.selectForwardValidationRows(eq("STOCK"), any(LocalDate.class))).thenReturn(rows);
+        List<QuantSecurityEntity> securities = new ArrayList<>();
+        for (long id = 1; id <= 6; id++) {
+            QuantSecurityEntity security = new QuantSecurityEntity();
+            security.setSecurityId(id);
+            security.setSymbol("00000" + id + ".SZ");
+            security.setSecurityName("测试股票" + id);
+            securities.add(security);
+        }
+        when(quantMarketService.getSecurities(any())).thenReturn(securities);
+
+        CandidateForwardValidationVO result = service.summary("STOCK", 180);
+        CandidateForwardValidationVO.TwoWeekTrialVO trial = result.getTwoWeekTrial();
+
+        assertEquals(latestDate, trial.getSnapshotDate());
+        assertEquals(5, trial.getSelectedCount());
+        assertEquals(5, trial.getIndustryCount());
+        assertEquals(4, trial.getMaturedCount());
+        assertEquals("PARTIAL", trial.getStatus());
+        assertEquals(0, trial.getMaturityPct().compareTo(new BigDecimal("80.0000")));
+        assertEquals(0, trial.getAverageExcessPct().compareTo(new BigDecimal("1.0000")));
+        assertFalse(trial.getPositions().stream().anyMatch(item -> Long.valueOf(2L).equals(item.getSecurityId())));
+        assertFalse(trial.getPositions().stream().anyMatch(item -> Long.valueOf(99L).equals(item.getSecurityId())));
+        assertEquals("测试股票1", trial.getPositions().get(0).getSecurityName());
+    }
+
+    @Test
+    void twoWeekTrialMustStayObservingBeforeTenDayOutcomeMatures() {
+        LocalDate latestDate = LocalDate.now().minusDays(1);
+        QuantCandidateRankSnapshotEntity bank = trialRow(latestDate, 1L, "银行", 1, false);
+        QuantCandidateRankSnapshotEntity software = trialRow(latestDate, 2L, "软件", 2, false);
+        bank.setStrategyVersionId(13L);
+        software.setStrategyVersionId(13L);
+        when(snapshotDao.selectForwardValidationRows(eq("STOCK"), any(LocalDate.class)))
+                .thenReturn(Arrays.asList(bank, software));
+
+        CandidateForwardValidationVO.TwoWeekTrialVO trial = service.summary("STOCK", 180).getTwoWeekTrial();
+
+        assertEquals("OBSERVING", trial.getStatus());
+        assertEquals(0, trial.getMaturedCount());
+        assertEquals(2, trial.getPositions().size());
+        assertTrue(trial.getPositions().stream().allMatch(item -> "OBSERVING".equals(item.getStatus())));
+        assertTrue(trial.getNote().contains("不产生真实委托"));
+    }
+
+    @Test
+    void latestCompletedTrialMustRemainVisibleWhileNewestBasketIsObserving() {
+        LocalDate completedDate = LocalDate.now().minusDays(20);
+        LocalDate currentDate = LocalDate.now().minusDays(1);
+        QuantCandidateRankSnapshotEntity completedBank = trialRow(completedDate, 1L, "银行", 1, true);
+        QuantCandidateRankSnapshotEntity completedSoftware = trialRow(completedDate, 2L, "软件", 2, true);
+        QuantCandidateRankSnapshotEntity currentMedicine = trialRow(currentDate, 3L, "医药", 1, false);
+        for (QuantCandidateRankSnapshotEntity row : Arrays.asList(completedBank, completedSoftware, currentMedicine)) {
+            row.setStrategyVersionId(14L);
+        }
+        when(snapshotDao.selectForwardValidationRows(eq("STOCK"), any(LocalDate.class)))
+                .thenReturn(Arrays.asList(completedBank, completedSoftware, currentMedicine));
+
+        CandidateForwardValidationVO result = service.summary("STOCK", 180);
+
+        assertEquals(currentDate, result.getTwoWeekTrial().getSnapshotDate());
+        assertEquals("OBSERVING", result.getTwoWeekTrial().getStatus());
+        assertEquals(completedDate, result.getLatestCompletedTwoWeekTrial().getSnapshotDate());
+        assertEquals("COMPLETED", result.getLatestCompletedTwoWeekTrial().getStatus());
+        assertEquals(2, result.getLatestCompletedTwoWeekTrial().getMaturedCount());
+        assertTrue(result.getLatestCompletedTwoWeekTrial().getNote().contains("最近一期"));
+    }
+
     private QuantCandidateRankSnapshotEntity row(LocalDate date, String industry,
                                                   String excess, String stockReturn, String benchmark) {
         QuantCandidateRankSnapshotEntity row = new QuantCandidateRankSnapshotEntity();
@@ -174,6 +266,24 @@ class QuantCandidateForwardValidationServiceTest {
         row.setForward5BenchmarkPct(new BigDecimal(benchmark));
         row.setForward5BenchmarkType("INDUSTRY");
         row.setForward20ExcessPct(new BigDecimal(excess));
+        return row;
+    }
+
+    private QuantCandidateRankSnapshotEntity trialRow(LocalDate date, Long securityId,
+                                                       String industry, int rank, boolean matured) {
+        QuantCandidateRankSnapshotEntity row = row(date, industry, "1", "2", "1");
+        row.setSnapshotId(securityId);
+        row.setSecurityId(securityId);
+        row.setRankNo(rank);
+        row.setQuoteClose(new BigDecimal("10.0000"));
+        row.setStableRecommendationScore(new BigDecimal(80 - rank));
+        if (matured) {
+            row.setForward10TradeDate(date.plusDays(14));
+            row.setForward10ReturnPct(new BigDecimal("2.0000"));
+            row.setForward10BenchmarkPct(new BigDecimal("1.0000"));
+            row.setForward10ExcessPct(new BigDecimal("1.0000"));
+            row.setForward10BenchmarkType("INDUSTRY");
+        }
         return row;
     }
 }

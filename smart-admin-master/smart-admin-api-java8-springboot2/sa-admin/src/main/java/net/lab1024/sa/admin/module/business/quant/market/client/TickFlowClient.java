@@ -200,7 +200,11 @@ public class TickFlowClient {
         validateConfig();
         String baseUrl = normalizedBaseUrl();
         dataSourceHealthService.assertRequestAllowed(SOURCE_CODE, SOURCE_NAME, baseUrl, operation);
-        rateLimiter.acquire();
+        if ("DAILY_KLINE".equals(operation)) {
+            rateLimiter.acquireBlocking();
+        } else {
+            rateLimiter.acquire();
+        }
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.set("x-api-key", config.getApiKey());

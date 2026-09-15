@@ -7,9 +7,10 @@
           <a-tag v-if="result?.shadowMode" color="gold">影子模式</a-tag>
           <a-tag v-if="result" :color="statusColor">{{ marketStatusLabel }}</a-tag>
           <a-tag v-if="result" :color="tradabilityColor">{{ tradabilityLabel }}</a-tag>
+          <a-tag v-if="result?.secondaryConfirmationStatus && result.secondaryConfirmationStatus !== 'NOT_APPLICABLE'" :color="secondaryConfirmationColor">{{ secondaryConfirmationLabel }}</a-tag>
           <a-tag v-if="result?.validUntil" :color="expired ? 'red' : 'green'">{{ expired ? '结果已过期' : `有效 ${remainingText}` }}</a-tag>
         </div>
-        <p>日线决定方向，5分钟量价信号判断时机；仅供研究和人工操作参考。</p>
+        <p>日线决定方向，5分钟形成主信号，1分钟确认新增买入时机；仅供研究和人工操作参考。</p>
       </div>
       <a-button :type="result ? 'default' : 'primary'" :disabled="!securityId" :loading="loading" @click="loadDecision(true)">
         <ReloadOutlined v-if="result" />{{ decisionButtonText }}
@@ -39,6 +40,7 @@
         <span>行情时间 {{ formatTime(result.quoteTime) }}</span>
         <span>结果有效至 {{ formatTime(result.validUntil) }}<b v-if="result.validUntil" :class="{ expired }"> · {{ expired ? '已过期' : `剩余${remainingText}` }}</b></span>
         <span>策略 {{ result.configName || '--' }} v{{ result.configVersion || '--' }}</span>
+        <span v-if="result.secondaryConfirmationStatus && result.secondaryConfirmationStatus !== 'NOT_APPLICABLE'">1分钟确认 {{ result.secondaryConfirmationNote || '--' }}</span>
         <span>价格口径 {{ result.priceBasis || '--' }}</span>
         <span>追踪号 {{ result.traceId || '--' }}</span>
       </div>
@@ -52,6 +54,13 @@
         <div class="risk"><span>风险止损</span><strong>{{ formatPrice(result.stopLoss) }}</strong></div>
         <div><span>参考目标</span><strong>{{ formatPrice(result.targetPrice) }}</strong></div>
         <div><span>VWAP偏离</span><strong>{{ signedPct(result.features?.priceToVwapPct) }}</strong></div>
+      </div>
+
+      <div v-if="result.features?.macd != null || result.features?.kdjK != null || result.features?.bollingerMiddle != null" class="indicator-evidence">
+        <span v-if="result.features?.macd != null">MACD <b>{{ formatNumber(result.features.macd, 4) }}</b> / 信号 <b>{{ formatNumber(result.features.macdSignal, 4) }}</b> / 柱 <b>{{ formatNumber(result.features.macdHistogram, 4) }}</b></span>
+        <span v-if="result.features?.kdjK != null">KDJ <b>{{ formatNumber(result.features.kdjK, 2) }}</b> / <b>{{ formatNumber(result.features.kdjD, 2) }}</b> / <b>{{ formatNumber(result.features.kdjJ, 2) }}</b></span>
+        <span v-if="result.features?.bollingerMiddle != null">布林带 <b>{{ formatPrice(result.features.bollingerLower) }}</b> - <b>{{ formatPrice(result.features.bollingerMiddle) }}</b> - <b>{{ formatPrice(result.features.bollingerUpper) }}</b></span>
+        <small>技术指标仅作证据展示，当前不参与盘中评分。</small>
       </div>
 
       <div class="position-reference">
@@ -179,9 +188,15 @@
     LIMIT_UP_PRICE: '涨停不可买', LIMIT_UP_WEAK_SEAL: '涨停弱封', LIMIT_UP_SEALED: '涨停封单', LIMIT_UP_STRONG_SEAL: '强封涨停', LIMIT_UP_BROKEN_RISK: '炸板风险',
     LIMIT_DOWN_PRICE: '跌停不可卖', LIMIT_DOWN_WEAK_SEAL: '跌停弱封', LIMIT_DOWN_SEALED: '跌停封单', LIMIT_DOWN_STRONG_SEAL: '强封跌停',
     LOW_LIQUIDITY: '流动性不足',
-    PRICE_BASIS_MISMATCH: '价格口径异常', UNKNOWN: '成交状态未知',
+    PRICE_BASIS_MISMATCH: '价格口径异常', SECONDARY_CONFIRMATION_BLOCKED: '等待1分钟确认', UNKNOWN: '成交状态未知',
   }[result.value?.tradability] || result.value?.tradability || '成交状态未知'));
   const tradabilityColor = computed(() => result.value?.executable ? 'green' : ['LIMIT_DOWN_PRICE', 'LIMIT_DOWN_WEAK_SEAL', 'LIMIT_DOWN_SEALED', 'LIMIT_DOWN_STRONG_SEAL', 'LIMIT_UP_BROKEN_RISK', 'PRICE_BASIS_MISMATCH', 'STALE_QUOTE'].includes(result.value?.tradability) ? 'red' : 'orange');
+  const secondaryConfirmationLabel = computed(() => ({
+    CONFIRMED: '1分钟确认通过', REJECTED: '1分钟方向未确认', INSUFFICIENT: '1分钟等待确认',
+    GAPPED: '1分钟数据不连续', UNAVAILABLE: '1分钟确认不可用',
+  }[result.value?.secondaryConfirmationStatus] || result.value?.secondaryConfirmationStatus || '1分钟确认未知'));
+  const secondaryConfirmationColor = computed(() => result.value?.secondaryConfirmationStatus === 'CONFIRMED'
+    ? 'green' : result.value?.secondaryConfirmationStatus === 'REJECTED' ? 'red' : 'orange');
   const riskItems = computed(() => {
     const items = [...(result.value?.risks || []), ...(result.value?.warnings || [])];
     return items.length ? [...new Set(items)] : ['盘中信号可能随行情变化，仅在结果有效期内作为人工参考。'];
@@ -302,6 +317,9 @@
   .metric-grid span, .position-reference span { color: #7a8089; font-size: 12px; }
   .metric-grid strong, .position-reference strong { font-size: 15px; overflow-wrap: anywhere; }
   .metric-grid .risk strong { color: #b42330; }
+  .indicator-evidence { margin-top: 10px; padding: 9px 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; border: 1px solid #e8ebef; background: #fafbfc; color: #6b7280; font-size: 12px; }
+  .indicator-evidence b { color: #1f2937; font-weight: 600; }
+  .indicator-evidence small { color: #9aa1ab; }
   .adoption-card { margin-top: 12px; padding: 14px 16px; border: 1px solid #e8ebef; background: linear-gradient(135deg, #fbfcff 0%, #f7f8fa 100%); }
   .adoption-main { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
   .adoption-main h4 { margin-bottom: 4px; }

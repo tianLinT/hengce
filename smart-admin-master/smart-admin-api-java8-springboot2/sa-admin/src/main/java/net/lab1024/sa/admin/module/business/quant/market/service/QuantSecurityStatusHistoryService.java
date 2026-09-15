@@ -20,12 +20,15 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.ArrayList;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /** 记录主数据状态变化，并按历史日期给出保守的股票池准入结论。 */
@@ -82,6 +85,43 @@ public class QuantSecurityStatusHistoryService {
         historyDao.insert(entity);
     }
 
+    /** 保存交易所公开的终止上市或暂停上市生效日，不反推此前是否为ST。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void recordExchangeExitStatus(QuantSecurityEntity security, LocalDate effectiveDate,
+                                         String exitStatus) {
+        if (security == null || security.getSecurityId() == null || effectiveDate == null
+                || !"STOCK".equalsIgnoreCase(security.getSecurityType())
+                || effectiveDate.isAfter(LocalDate.now())
+                || security.getListingDate() != null && effectiveDate.isBefore(security.getListingDate())) {
+            return;
+        }
+        String normalizedStatus = "SUSPENDED".equalsIgnoreCase(exitStatus) ? "SUSPENDED" : "DELISTED";
+        QuantSecurityStatusHistoryEntity entity = new QuantSecurityStatusHistoryEntity();
+        entity.setSecurityId(security.getSecurityId());
+        entity.setEffectiveStartDate(effectiveDate);
+        entity.setEffectiveEndDate(null);
+        entity.setListedFlag(false);
+        entity.setStFlag(false);
+        entity.setSecurityName(security.getSecurityName());
+        String exchange = resolveExchange(security);
+        entity.setStatusSource(exchange + "_" + ("SUSPENDED".equals(normalizedStatus)
+                ? "SUSPENSION_DATE" : "DELISTING_DATE"));
+        entity.setReliableFlag(true);
+        String exchangeName = "SSE".equals(exchange) ? "上交所" : "深交所";
+        entity.setStatusNote(exchangeName + ("SUSPENDED".equals(normalizedStatus)
+                ? "公开暂停上市日期；自该日起按不可交易处理，不推断此前ST状态"
+                : "公开终止上市日期；自该日起按退市处理，不推断此前ST状态"));
+        entity.setCreateTime(LocalDateTime.now());
+        entity.setUpdateTime(LocalDateTime.now());
+        historyDao.upsertHistoricalBatch(Collections.singletonList(entity));
+    }
+
+    private String resolveExchange(QuantSecurityEntity security) {
+        String market = StringUtils.upperCase(StringUtils.trimToEmpty(security.getMarket()));
+        String symbol = StringUtils.upperCase(StringUtils.trimToEmpty(security.getSymbol()));
+        return "SH".equals(market) || StringUtils.endsWith(symbol, ".SH") ? "SSE" : "SZSE";
+    }
+
     public Map<Long, List<QuantSecurityStatusHistoryEntity>> load(List<Long> securityIds,
                                                                   LocalDate startDate, LocalDate endDate) {
         if (securityIds == null || securityIds.isEmpty()) return Collections.emptyMap();
@@ -129,9 +169,11 @@ public class QuantSecurityStatusHistoryService {
                     "证券主数据读取失败，暂无法计算历史状态可靠覆盖");
         }
         if (stocks == null) stocks = Collections.emptyList();
+        stocks = removeLegacyBseDuplicates(stocks);
         List<Long> ids = new ArrayList<>();
         for (QuantSecurityEntity stock : stocks) if (stock.getSecurityId() != null) ids.add(stock.getSecurityId());
         List<QuantSecurityStatusHistoryEntity> histories = new ArrayList<>();
+        Set<Long> queriedIds = new HashSet<>();
         boolean historyQueryFailed = false;
         int queriedBatchCount = 0;
         int totalBatchCount = (ids.size() + COVERAGE_QUERY_BATCH_SIZE - 1) / COVERAGE_QUERY_BATCH_SIZE;
@@ -140,6 +182,7 @@ public class QuantSecurityStatusHistoryService {
             try {
                 List<QuantSecurityStatusHistoryEntity> batch = historyDao.selectEffectiveRange(ids.subList(from, to), start, end);
                 if (batch != null) histories.addAll(batch);
+                queriedIds.addAll(ids.subList(from, to));
                 queriedBatchCount++;
             } catch (RuntimeException exception) {
                 historyQueryFailed = true;
@@ -147,34 +190,141 @@ public class QuantSecurityStatusHistoryService {
                 break;
             }
         }
-        int reliableRecords = 0, inferredRecords = 0, coveredStocks = 0;
-        Map<Long, Boolean> covered = new LinkedHashMap<>();
+        int reliableRecords = 0, inferredRecords = 0;
+        LocalDate earliestReliableDate = null;
+        Map<Long, List<QuantSecurityStatusHistoryEntity>> reliableBySecurity = new LinkedHashMap<>();
         for (QuantSecurityStatusHistoryEntity item : histories) {
             if (Boolean.TRUE.equals(item.getReliableFlag())) {
                 reliableRecords++;
-                covered.put(item.getSecurityId(), true);
+                if (item.getSecurityId() != null) {
+                    reliableBySecurity.computeIfAbsent(item.getSecurityId(), key -> new ArrayList<>()).add(item);
+                }
+                if (item.getEffectiveStartDate() != null && (earliestReliableDate == null
+                        || item.getEffectiveStartDate().isBefore(earliestReliableDate))) {
+                    earliestReliableDate = item.getEffectiveStartDate();
+                }
             } else {
                 inferredRecords++;
             }
         }
-        coveredStocks = covered.size();
+
+        int requiredStocks = 0;
+        int coveredStocks = 0;
+        int partialCoveredStocks = 0;
+        int missingStocks = 0;
+        int notApplicableStocks = 0;
+        int unqueriedStocks = 0;
+        for (QuantSecurityEntity stock : stocks) {
+            if (stock.getSecurityId() == null) continue;
+            LocalDate requiredStart = stock.getListingDate() != null && stock.getListingDate().isAfter(start)
+                    ? stock.getListingDate() : start;
+            if (requiredStart.isAfter(end)) {
+                notApplicableStocks++;
+                continue;
+            }
+            requiredStocks++;
+            if (historyQueryFailed && !queriedIds.contains(stock.getSecurityId())) {
+                unqueriedStocks++;
+                continue;
+            }
+            CoverageLevel coverageLevel = continuousCoverage(
+                    reliableBySecurity.get(stock.getSecurityId()), requiredStart, end);
+            if (coverageLevel == CoverageLevel.FULL) coveredStocks++;
+            else if (coverageLevel == CoverageLevel.PARTIAL) partialCoveredStocks++;
+            else missingStocks++;
+        }
         int total = ids.size();
         QuantSecurityStatusHistoryCoverageVO result = new QuantSecurityStatusHistoryCoverageVO();
         result.setStartDate(start); result.setEndDate(end);
-        result.setListedStockCount(total); result.setCoveredStockCount(coveredStocks);
-        result.setUncoveredStockCount(Math.max(0, total - coveredStocks));
+        result.setListedStockCount(total); result.setRequiredStockCount(requiredStocks);
+        result.setCoveredStockCount(coveredStocks); result.setPartialCoveredStockCount(partialCoveredStocks);
+        result.setMissingStockCount(missingStocks); result.setNotApplicableStockCount(notApplicableStocks);
+        result.setUnqueriedStockCount(unqueriedStocks);
+        result.setUncoveredStockCount(Math.max(0, requiredStocks - coveredStocks));
         result.setReliableRecordCount(reliableRecords); result.setInferredRecordCount(inferredRecords);
-        result.setCoveragePct(total == 0 ? BigDecimal.ZERO : BigDecimal.valueOf(coveredStocks)
-                .multiply(BigDecimal.valueOf(100)).divide(BigDecimal.valueOf(total), 2, java.math.RoundingMode.HALF_UP));
+        result.setEarliestReliableDate(earliestReliableDate);
+        result.setCoveragePct(coveragePct(coveredStocks, requiredStocks));
         result.setPartialResult(historyQueryFailed);
         result.setQueriedBatchCount(queriedBatchCount);
         result.setTotalBatchCount(totalBatchCount);
         result.setMessage(historyQueryFailed
-                ? "历史状态读取未完成，当前覆盖率为部分结果；未读取标的仍按上市日期和行情推断"
-                : coveredStocks >= total
-                ? "当前在市股票均有区间内可靠历史状态记录"
-                : "未覆盖标的在历史验证中仍按上市日期和行情推断，不能视为可靠ST/退市历史");
+                ? "历史状态读取未完成，当前为部分结果，完整连续覆盖率是保守下限；尚有" + unqueriedStocks + "只未完成诊断"
+                : requiredStocks == 0
+                ? "所选区间内没有需要验证历史状态的股票"
+                : coveredStocks >= requiredStocks
+                ? "需验证股票均已从上市日或查询起点连续覆盖到结束日"
+                : "完整连续覆盖" + coveredStocks + "只，部分覆盖" + partialCoveredStocks
+                + "只，完全缺失" + missingStocks + "只；部分和缺失区间仍按上市日期及行情保守推断");
         return result;
+    }
+
+    List<QuantSecurityEntity> removeLegacyBseDuplicates(List<QuantSecurityEntity> stocks) {
+        if (stocks == null || stocks.isEmpty()) return Collections.emptyList();
+        Set<String> canonicalBseCodes = stocks.stream()
+                .filter(Objects::nonNull)
+                .filter(item -> "BJ".equalsIgnoreCase(StringUtils.trimToEmpty(item.getMarket()))
+                        || StringUtils.endsWithIgnoreCase(item.getSymbol(), ".BJ"))
+                .map(QuantSecurityEntity::getCode)
+                .filter(StringUtils::isNotBlank)
+                .collect(Collectors.toSet());
+        return stocks.stream().filter(Objects::nonNull).filter(item -> !(
+                        StringUtils.startsWith(StringUtils.trimToEmpty(item.getCode()), "92")
+                                && ("SH".equalsIgnoreCase(StringUtils.trimToEmpty(item.getMarket()))
+                                || StringUtils.endsWithIgnoreCase(item.getSymbol(), ".SH"))
+                                && canonicalBseCodes.contains(item.getCode())))
+                .collect(Collectors.toList());
+    }
+
+    /** 返回尚未从上市日或指定起点连续覆盖到结束日的股票，供历史回填安全续跑。 */
+    public List<QuantSecurityEntity> filterNotFullyCovered(List<QuantSecurityEntity> stocks,
+                                                            LocalDate startDate, LocalDate endDate) {
+        if (stocks == null || stocks.isEmpty()) return Collections.emptyList();
+        List<Long> ids = stocks.stream().filter(Objects::nonNull).map(QuantSecurityEntity::getSecurityId)
+                .filter(Objects::nonNull).collect(Collectors.toList());
+        Map<Long, List<QuantSecurityStatusHistoryEntity>> histories = load(ids, startDate, endDate);
+        List<QuantSecurityEntity> result = new ArrayList<>();
+        for (QuantSecurityEntity stock : stocks) {
+            if (stock == null || stock.getSecurityId() == null) continue;
+            LocalDate requiredStart = stock.getListingDate() != null && stock.getListingDate().isAfter(startDate)
+                    ? stock.getListingDate() : startDate;
+            if (requiredStart.isAfter(endDate)) continue;
+            if (continuousCoverage(histories.get(stock.getSecurityId()), requiredStart, endDate)
+                    != CoverageLevel.FULL) {
+                result.add(stock);
+            }
+        }
+        return result;
+    }
+
+    private CoverageLevel continuousCoverage(List<QuantSecurityStatusHistoryEntity> histories,
+                                             LocalDate requiredStart, LocalDate requiredEnd) {
+        if (histories == null || histories.isEmpty()) return CoverageLevel.MISSING;
+        List<QuantSecurityStatusHistoryEntity> reliable = histories.stream()
+                .filter(item -> item != null && Boolean.TRUE.equals(item.getReliableFlag())
+                        && item.getEffectiveStartDate() != null)
+                .sorted(Comparator.comparing(QuantSecurityStatusHistoryEntity::getEffectiveStartDate)
+                        .thenComparing(item -> item.getEffectiveEndDate() == null
+                                ? LocalDate.MAX : item.getEffectiveEndDate()))
+                .collect(Collectors.toList());
+        LocalDate nextRequiredDate = requiredStart;
+        boolean hasOverlap = false;
+        for (QuantSecurityStatusHistoryEntity item : reliable) {
+            LocalDate segmentStart = item.getEffectiveStartDate();
+            LocalDate segmentEnd = item.getEffectiveEndDate() == null ? requiredEnd : item.getEffectiveEndDate();
+            if (segmentStart.isAfter(requiredEnd) || segmentEnd.isBefore(requiredStart)) continue;
+            hasOverlap = true;
+            if (segmentEnd.isBefore(nextRequiredDate)) continue;
+            if (segmentStart.isAfter(nextRequiredDate)) continue;
+            if (!segmentEnd.isBefore(requiredEnd)) return CoverageLevel.FULL;
+            nextRequiredDate = segmentEnd.plusDays(1);
+        }
+        return hasOverlap ? CoverageLevel.PARTIAL : CoverageLevel.MISSING;
+    }
+
+    private BigDecimal coveragePct(int covered, int required) {
+        return required == 0 ? BigDecimal.ZERO : BigDecimal.valueOf(covered)
+                .multiply(BigDecimal.valueOf(100))
+                .divide(BigDecimal.valueOf(required), 2, java.math.RoundingMode.HALF_UP);
     }
 
     private QuantSecurityStatusHistoryCoverageVO coverageResult(LocalDate start, LocalDate end,
@@ -182,16 +332,24 @@ public class QuantSecurityStatusHistoryService {
                                                                   int reliable, int inferred, String message) {
         QuantSecurityStatusHistoryCoverageVO result = new QuantSecurityStatusHistoryCoverageVO();
         result.setStartDate(start); result.setEndDate(end);
-        result.setListedStockCount(total); result.setCoveredStockCount(covered);
-        result.setUncoveredStockCount(uncovered); result.setReliableRecordCount(reliable);
+        result.setListedStockCount(total); result.setRequiredStockCount(total);
+        result.setCoveredStockCount(covered); result.setPartialCoveredStockCount(0);
+        result.setMissingStockCount(uncovered); result.setUncoveredStockCount(uncovered);
+        result.setNotApplicableStockCount(0); result.setUnqueriedStockCount(0);
+        result.setReliableRecordCount(reliable);
         result.setInferredRecordCount(inferred);
-        result.setCoveragePct(total == 0 ? BigDecimal.ZERO : BigDecimal.valueOf(covered)
-                .multiply(BigDecimal.valueOf(100)).divide(BigDecimal.valueOf(total), 2, java.math.RoundingMode.HALF_UP));
+        result.setCoveragePct(coveragePct(covered, total));
         result.setPartialResult(false);
         result.setQueriedBatchCount(0);
         result.setTotalBatchCount(0);
         result.setMessage(message);
         return result;
+    }
+
+    private enum CoverageLevel {
+        FULL,
+        PARTIAL,
+        MISSING
     }
 
     /** 仅判断某日的上市、新股、ST和退市状态，不把缺少当日日K等同于停牌。 */
@@ -275,9 +433,9 @@ public class QuantSecurityStatusHistoryService {
 
     public boolean isStOrDelistingName(String type, String name) {
         if (!"STOCK".equalsIgnoreCase(type) || StringUtils.isBlank(name)) return false;
-        String normalized = name.trim().toUpperCase();
-        return normalized.startsWith("ST") || normalized.startsWith("*ST")
-                || normalized.startsWith("S*ST") || normalized.contains("退");
+        String normalized = name.trim().toUpperCase().replaceAll("\\s+", "");
+        return normalized.matches("^(?:S|G)?\\*?ST.*") || normalized.startsWith("PT")
+                || normalized.contains("退");
     }
 
     @Data

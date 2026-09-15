@@ -18,6 +18,16 @@ public class QuantIntradayFeatureVO {
     private boolean vwapReady;
     private BigDecimal ema5;
     private BigDecimal ema10;
+    /** 只读技术证据，不参与当前盘中评分。 */
+    private BigDecimal macd;
+    private BigDecimal macdSignal;
+    private BigDecimal macdHistogram;
+    private BigDecimal kdjK;
+    private BigDecimal kdjD;
+    private BigDecimal kdjJ;
+    private BigDecimal bollingerUpper;
+    private BigDecimal bollingerMiddle;
+    private BigDecimal bollingerLower;
     private BigDecimal momentum3Pct;
     private BigDecimal momentum6Pct;
     private BigDecimal volumeRatio;

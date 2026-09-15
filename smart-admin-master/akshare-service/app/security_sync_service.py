@@ -1,17 +1,21 @@
 from __future__ import annotations
 
 import copy
+import json
 import re
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, time as day_time, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
 import akshare as ak
 import baostock as bs
 import pandas as pd
+import requests
 
 from app.config import CONFIG
 from app.index_service import INDEX_DATA_SERVICE, INDEX_DEFINITIONS
@@ -25,6 +29,7 @@ from app.market_service import (
 
 SUPPORTED_TYPES = {"STOCK", "ETF", "CONVERTIBLE_BOND", "INDEX"}
 ADJUST_MAP = {"forward": "qfq", "backward": "hfq", "none": ""}
+BAOSTOCK_FAILURE_COOLDOWN_SECONDS = 300
 
 
 class SecuritySyncDataError(RuntimeError):
@@ -45,6 +50,13 @@ class SecuritySyncDataService:
         self._cache_lock = threading.Lock()
         self._request_lock = threading.Lock()
         self._baostock_lock = threading.Lock()
+        self._baostock_unavailable_until = 0.0
+        self._baostock_last_error = ""
+        self._szse_name_change_lock = threading.Lock()
+        self._szse_name_change_cache_expires_at = 0.0
+        self._szse_name_change_events: Dict[str, List[Dict[str, Any]]] = {}
+        self._sse_risk_event_cache: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+        self._sse_daily_name_cache: Dict[str, Optional[Dict[str, Any]]] = {}
         self._last_request_at = 0.0
         self._zone = ZoneInfo(CONFIG.market.timezone)
 
@@ -121,6 +133,148 @@ class SecuritySyncDataService:
             force_refresh=force_refresh,
             loader=lambda: self._load_industries(normalized_date),
         )
+
+    def financial_disclosures(
+        self, report_date: str, force_refresh: bool = False
+    ) -> Dict[str, Any]:
+        normalized_date = self._parse_financial_report_date(report_date)
+        return self._cached(
+            key=f"financial-disclosures:{normalized_date}",
+            ttl=CONFIG.market.security_industry_cache_seconds,
+            force_refresh=force_refresh,
+            loader=lambda: self._load_financial_disclosures(normalized_date),
+        )
+
+    @staticmethod
+    def _parse_financial_report_date(value: str) -> date:
+        try:
+            report_date = date.fromisoformat((value or "").strip())
+        except ValueError as exc:
+            raise SecuritySyncDataError("财报报告期必须为YYYY-MM-DD") from exc
+        if (report_date.month, report_date.day) not in {
+            (3, 31), (6, 30), (9, 30), (12, 31)
+        }:
+            raise SecuritySyncDataError("财报报告期只支持季末、半年末和年末")
+        return report_date
+
+    def _load_financial_disclosures(self, report_date: date) -> Dict[str, Any]:
+        suffix = {
+            (3, 31): "一季",
+            (6, 30): "半年报",
+            (9, 30): "三季",
+            (12, 31): "年报",
+        }[(report_date.month, report_date.day)]
+        period = f"{report_date.year}{suffix}"
+        try:
+            frame = self._with_retries(
+                lambda: ak.stock_report_disclosure(market="沪深京", period=period)
+            )
+        except Exception as exc:
+            raise SecuritySyncDataError(
+                f"巨潮资讯{period}实际披露日读取失败：{exc}"
+            ) from exc
+        items = self._normalize_financial_disclosures(frame, report_date)
+        if not items:
+            raise SecuritySyncDataError(f"巨潮资讯{period}未返回有效实际披露日")
+        return {
+            "provider": "CNINFO",
+            "source": "巨潮资讯预约披露",
+            "reportDate": report_date.isoformat(),
+            "dataTime": iso_datetime(datetime.now(self._zone)),
+            "itemCount": len(items),
+            "items": items,
+            "warnings": [],
+        }
+
+    @staticmethod
+    def _normalize_financial_disclosures(
+        frame: Optional[pd.DataFrame], report_date: date
+    ) -> List[Dict[str, Any]]:
+        if frame is None or frame.empty or len(frame.columns) < 3:
+            return []
+        result: Dict[str, Dict[str, Any]] = {}
+        for _, row in frame.iterrows():
+            code = re.sub(r"\D", "", str(row.iloc[0] or ""))[:6]
+            disclosure_date = SecuritySyncDataService._date_text(row.iloc[-1])
+            if not re.fullmatch(r"\d{6}", code) or disclosure_date is None:
+                continue
+            name = "" if pd.isna(row.iloc[1]) else str(row.iloc[1]).strip()
+            result[code] = {
+                "code": code,
+                "name": name,
+                "reportDate": report_date.isoformat(),
+                "disclosureDate": disclosure_date,
+            }
+        return sorted(result.values(), key=lambda item: item["code"])
+
+    def status_histories(
+        self,
+        symbols: List[str],
+        start_date: str,
+        end_date: str,
+        symbol_windows: Optional[List[str]] = None,
+        force_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        normalized_start = self._parse_status_date(start_date, "开始日期")
+        normalized_end = self._parse_status_date(end_date, "结束日期")
+        if normalized_start > normalized_end:
+            raise SecuritySyncDataError("历史状态开始日期不能晚于结束日期")
+        if normalized_end > date.today():
+            raise SecuritySyncDataError("历史状态结束日期不能晚于今天")
+        normalized_symbols = []
+        for raw_symbol in symbols or []:
+            _, symbol = normalize_symbol(raw_symbol)
+            if symbol not in normalized_symbols:
+                normalized_symbols.append(symbol)
+        if not normalized_symbols:
+            raise SecuritySyncDataError("至少需要一个股票代码")
+        if len(normalized_symbols) > 50:
+            raise SecuritySyncDataError("单批历史状态最多查询50只股票")
+        windows = self._parse_status_windows(
+            normalized_symbols, normalized_start, normalized_end, symbol_windows
+        )
+        window_cache_key = ",".join(
+            f"{symbol}|{windows[symbol][0]}|{windows[symbol][1]}"
+            for symbol in normalized_symbols
+        )
+        cache_key = (
+            "security-status-history:"
+            + ",".join(normalized_symbols)
+            + f":{normalized_start}:{normalized_end}:{window_cache_key}"
+        )
+        return self._cached(
+            key=cache_key,
+            ttl=CONFIG.market.security_sync_cache_seconds,
+            force_refresh=force_refresh,
+            loader=lambda: self._load_baostock_status_histories(
+                normalized_symbols, normalized_start, normalized_end, windows
+            ),
+        )
+
+    @staticmethod
+    def _parse_status_windows(
+        symbols: List[str],
+        start_date: date,
+        end_date: date,
+        raw_windows: Optional[List[str]],
+    ) -> Dict[str, Tuple[date, date]]:
+        result = {symbol: (start_date, end_date) for symbol in symbols}
+        allowed = set(symbols)
+        for raw_window in raw_windows or []:
+            raw_text = unquote(str(raw_window))
+            delimiter = "~" if "~" in raw_text else "|"
+            parts = [part.strip() for part in raw_text.split(delimiter)]
+            if len(parts) != 3:
+                raise SecuritySyncDataError("单股历史状态区间格式必须为代码~开始日期~结束日期")
+            _, symbol = normalize_symbol(parts[0])
+            if symbol not in allowed:
+                raise SecuritySyncDataError("单股历史状态区间包含未请求的股票代码")
+            item_start = SecuritySyncDataService._parse_status_date(parts[1], "单股开始日期")
+            item_end = SecuritySyncDataService._parse_status_date(parts[2], "单股结束日期")
+            if item_start < start_date or item_end > end_date or item_start > item_end:
+                raise SecuritySyncDataError("单股历史状态区间必须位于批次日期范围内")
+            result[symbol] = (item_start, item_end)
+        return result
 
     def enrichment(
         self, symbol: str, force_refresh: bool = False
@@ -427,6 +581,576 @@ class SecuritySyncDataService:
             raise SecuritySyncDataError("BaoStock未返回有效股票行业分类")
         return items
 
+    def _load_baostock_status_histories(
+        self,
+        symbols: List[str],
+        start_date: date,
+        end_date: date,
+        symbol_windows: Optional[Dict[str, Tuple[date, date]]] = None,
+    ) -> Dict[str, Any]:
+        items = []
+        warnings = []
+        with self._baostock_lock:
+            retry_after = self._baostock_unavailable_until - time.monotonic()
+            if retry_after > 0:
+                return self._load_exchange_status_histories(
+                    symbols,
+                    start_date,
+                    end_date,
+                    "BaoStock暂不可用，已启用5分钟熔断：" + self._baostock_last_error,
+                    symbol_windows,
+                )
+            try:
+                login_result = bs.login()
+            except Exception as exc:
+                reason = "BaoStock连接失败：" + (str(exc) or type(exc).__name__)
+                self._open_baostock_circuit(reason)
+                return self._load_exchange_status_histories(
+                    symbols, start_date, end_date, reason, symbol_windows,
+                )
+            if str(getattr(login_result, "error_code", "")) != "0":
+                reason = (
+                    "BaoStock登录失败："
+                    + str(getattr(login_result, "error_msg", "未知错误"))
+                )
+                self._open_baostock_circuit(reason)
+                return self._load_exchange_status_histories(
+                    symbols, start_date, end_date, reason, symbol_windows,
+                )
+            self._baostock_unavailable_until = 0.0
+            self._baostock_last_error = ""
+            try:
+                for symbol in symbols:
+                    try:
+                        item_start, item_end = (symbol_windows or {}).get(
+                            symbol, (start_date, end_date)
+                        )
+                        item = self._query_baostock_status_history(
+                            symbol, item_start, item_end
+                        )
+                    except Exception as exc:
+                        message = str(exc) or type(exc).__name__
+                        item = {"symbol": symbol, "segments": [], "error": message}
+                        warnings.append(f"{symbol}:{message}")
+                    items.append(item)
+            finally:
+                try:
+                    bs.logout()
+                except Exception:
+                    pass
+        succeeded = sum(1 for item in items if not item.get("error"))
+        failed_supported = [
+            item["symbol"] for item in items
+            if item.get("error") and item["symbol"].endswith((".SH", ".SZ"))
+        ]
+        if succeeded == 0 and failed_supported:
+            try:
+                return self._load_exchange_status_histories(
+                    symbols,
+                    start_date,
+                    end_date,
+                    "BaoStock本批次未返回可用历史状态",
+                    symbol_windows,
+                )
+            except Exception as exc:
+                warnings.append("交易所历史状态回退失败：" + (str(exc) or type(exc).__name__))
+        elif failed_supported:
+            try:
+                fallback = self._load_exchange_status_histories(
+                    failed_supported,
+                    start_date,
+                    end_date,
+                    "BaoStock部分股票未返回可用历史状态",
+                    symbol_windows,
+                )
+                replacements = {
+                    item["symbol"]: item
+                    for item in fallback.get("items") or []
+                    if not item.get("error")
+                }
+                items = [replacements.get(item["symbol"], item) for item in items]
+                warnings.extend(fallback.get("warnings") or [])
+                succeeded = sum(1 for item in items if not item.get("error"))
+            except Exception as exc:
+                warnings.append("交易所部分失败项回退失败：" + (str(exc) or type(exc).__name__))
+        return {
+            "provider": "BaoStock",
+            "source": "BaoStock历史日线isST字段",
+            "startDate": str(start_date),
+            "endDate": str(end_date),
+            "requestedCount": len(symbols),
+            "succeededCount": succeeded,
+            "failedCount": len(symbols) - succeeded,
+            "items": items,
+            "warnings": warnings,
+            "dataTime": iso_datetime(datetime.now(self._zone)),
+        }
+
+    def _open_baostock_circuit(self, reason: str) -> None:
+        self._baostock_unavailable_until = (
+            time.monotonic() + BAOSTOCK_FAILURE_COOLDOWN_SECONDS
+        )
+        self._baostock_last_error = reason
+
+    def _load_exchange_status_histories(
+        self,
+        symbols: List[str],
+        start_date: date,
+        end_date: date,
+        fallback_reason: str,
+        symbol_windows: Optional[Dict[str, Tuple[date, date]]] = None,
+    ) -> Dict[str, Any]:
+        szse_events: Dict[str, List[Dict[str, Any]]] = {}
+        sse_events: Dict[str, List[Dict[str, Any]]] = {}
+        szse_loaded = False
+        sse_loaded = False
+        errors = []
+        if any(symbol.endswith(".SZ") for symbol in symbols):
+            try:
+                szse_events = self._get_szse_name_change_events()
+                szse_loaded = True
+            except Exception as exc:
+                errors.append("深交所简称变更数据不可用：" + (str(exc) or type(exc).__name__))
+        if any(symbol.endswith(".SH") for symbol in symbols):
+            try:
+                sse_ranges = [
+                    (symbol_windows or {}).get(symbol, (start_date, end_date))
+                    for symbol in symbols if symbol.endswith(".SH")
+                ]
+                sse_events = self._get_sse_risk_events(
+                    min(item[0] for item in sse_ranges),
+                    max(item[1] for item in sse_ranges),
+                )
+                sse_loaded = True
+            except Exception as exc:
+                errors.append("上交所风险警示公告不可用：" + (str(exc) or type(exc).__name__))
+        if errors and not szse_loaded and not sse_loaded:
+            raise SecuritySyncDataError(fallback_reason + "；" + "；".join(errors))
+        items = []
+        warnings = [fallback_reason + "；已降级到沪深交易所官方历史状态证据"] + errors
+        for symbol in symbols:
+            try:
+                item_start, item_end = (symbol_windows or {}).get(
+                    symbol, (start_date, end_date)
+                )
+                if symbol.endswith(".SZ"):
+                    if not szse_loaded:
+                        raise SecuritySyncDataError("深交所简称变更数据当前不可用")
+                    item = self._query_szse_name_status_history(
+                        symbol, szse_events, item_start, item_end
+                    )
+                    item["provider"] = "SZSE"
+                elif symbol.endswith(".SH"):
+                    if not sse_loaded:
+                        raise SecuritySyncDataError("上交所风险警示公告当前不可用")
+                    item = self._query_sse_name_status_history(
+                        symbol, sse_events, item_start, item_end
+                    )
+                    item["provider"] = "SSE"
+                else:
+                    raise SecuritySyncDataError("沪深交易所官方历史状态回退暂不覆盖北交所")
+            except Exception as exc:
+                message = str(exc) or type(exc).__name__
+                item = {"symbol": symbol, "segments": [], "error": message}
+                warnings.append(f"{symbol}:{message}")
+            items.append(item)
+        succeeded = sum(1 for item in items if not item.get("error"))
+        return {
+            "provider": "EXCHANGE",
+            "source": "沪深交易所官方简称、风险警示公告及历史交易日简称",
+            "startDate": str(start_date),
+            "endDate": str(end_date),
+            "requestedCount": len(symbols),
+            "succeededCount": succeeded,
+            "failedCount": len(symbols) - succeeded,
+            "items": items,
+            "warnings": warnings,
+            "dataTime": iso_datetime(datetime.now(self._zone)),
+        }
+
+    def _get_sse_risk_events(
+        self, start_date: date, end_date: date
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        cache_key = f"{start_date}:{end_date}"
+        cached = self._sse_risk_event_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        result: Dict[str, List[Dict[str, Any]]] = {}
+        window_start = start_date - timedelta(days=14)
+        while window_start <= end_date:
+            window_end = min(window_start + timedelta(days=44), end_date)
+            page_no = 1
+            while True:
+                payload = self._request_sse_json(
+                    "https://query.sse.com.cn/security/stock/queryCompanyBulletinNew.do",
+                    {
+                        "isPagination": "true",
+                        "pageHelp.pageSize": "100",
+                        "pageHelp.cacheSize": "1",
+                        "pageHelp.pageNo": str(page_no),
+                        "pageHelp.beginPage": str(page_no),
+                        "pageHelp.endPage": str(page_no),
+                        "START_DATE": str(window_start),
+                        "END_DATE": str(window_end),
+                        "SECURITY_CODE": "",
+                        "TITLE": "风险警示",
+                        "BULLETIN_TYPE": "",
+                    },
+                )
+                groups = payload.get("result") or []
+                for group in groups:
+                    rows = group if isinstance(group, list) else [group]
+                    for row in rows:
+                        if not isinstance(row, dict) or str(row.get("ORG_FILE_TYPE") or "0").strip() != "0":
+                            continue
+                        code = re.sub(r"\D", "", str(row.get("SECURITY_CODE") or ""))
+                        title = str(row.get("TITLE") or "").strip()
+                        event_date = self._date_text(row.get("SSEDATE"))
+                        if len(code) != 6 or not event_date or not self._is_sse_status_event_title(title):
+                            continue
+                        result.setdefault(code, []).append({
+                            "date": date.fromisoformat(event_date),
+                            "title": title,
+                            "url": str(row.get("URL") or ""),
+                        })
+                page_help = payload.get("pageHelp") or {}
+                page_count = int(page_help.get("pageCount") or 0)
+                if page_no >= page_count:
+                    break
+                page_no += 1
+            window_start = window_end + timedelta(days=1)
+        for rows in result.values():
+            unique = {(row["date"], row["title"], row["url"]): row for row in rows}
+            rows[:] = sorted(unique.values(), key=lambda item: (item["date"], item["title"]))
+        self._sse_risk_event_cache[cache_key] = result
+        return result
+
+    @staticmethod
+    def _is_sse_status_event_title(title: str) -> bool:
+        normalized = SecuritySyncDataService._normalize_status_name(title)
+        if "风险警示" not in normalized or not ("实施" in normalized or "撤销" in normalized):
+            return False
+        return not any(word in normalized for word in ("可能", "申请", "进展"))
+
+    def _query_sse_name_status_history(
+        self,
+        symbol: str,
+        events: Dict[str, List[Dict[str, Any]]],
+        start_date: date,
+        end_date: date,
+    ) -> Dict[str, Any]:
+        match = re.fullmatch(r"(\d{6})\.SH", symbol)
+        if match is None:
+            raise SecuritySyncDataError("上交所历史状态仅覆盖沪市股票")
+        code = match.group(1)
+        first = self._find_sse_name_observation(code, start_date, 1, 14)
+        last = self._find_sse_name_observation(code, end_date, -1, 14)
+        if first is None or last is None or first["date"] > last["date"]:
+            raise SecuritySyncDataError("上交所未返回请求区间边界附近的历史交易日简称")
+        current_st = self._is_st_or_delisting_name(first["name"])
+        segment_start = first["date"]
+        segments = []
+        for event in events.get(code, []):
+            if event["date"] < start_date or event["date"] > end_date:
+                continue
+            changed = self._find_sse_status_change(code, event["date"], current_st)
+            if changed is None or changed["date"] > last["date"]:
+                continue
+            next_st = self._is_st_or_delisting_name(changed["name"])
+            if next_st == current_st:
+                continue
+            segments.append({
+                "effectiveStartDate": str(segment_start),
+                "effectiveEndDate": str(changed["date"] - timedelta(days=1)),
+                "listedFlag": True,
+                "stFlag": current_st,
+            })
+            segment_start = changed["date"]
+            current_st = next_st
+        segments.append({
+            "effectiveStartDate": str(segment_start),
+            "effectiveEndDate": str(last["date"]),
+            "listedFlag": True,
+            "stFlag": current_st,
+        })
+        return {
+            "symbol": symbol,
+            "firstObservationDate": str(first["date"]),
+            "lastObservationDate": str(last["date"]),
+            "segments": segments,
+            "error": None,
+        }
+
+    def _find_sse_status_change(
+        self, code: str, event_date: date, current_st: bool
+    ) -> Optional[Dict[str, Any]]:
+        for offset in range(0, 22):
+            observed = self._query_sse_daily_name(code, event_date + timedelta(days=offset))
+            if observed is not None and self._is_st_or_delisting_name(observed["name"]) != current_st:
+                return observed
+        return None
+
+    def _find_sse_name_observation(
+        self, code: str, target: date, direction: int, max_days: int
+    ) -> Optional[Dict[str, Any]]:
+        for offset in range(0, max_days + 1):
+            observed = self._query_sse_daily_name(
+                code, target + timedelta(days=offset * (1 if direction >= 0 else -1))
+            )
+            if observed is not None:
+                return observed
+        return None
+
+    def _query_sse_daily_name(self, code: str, trade_date: date) -> Optional[Dict[str, Any]]:
+        cache_key = f"{code}:{trade_date}"
+        if cache_key in self._sse_daily_name_cache:
+            return self._sse_daily_name_cache[cache_key]
+        payload = self._request_sse_json(
+            "https://query.sse.com.cn/commonQuery.do",
+            {
+                "sqlId": "COMMON_SSE_CP_GPJCTPZ_GPLB_CJGK_MRGK_C",
+                "SEC_CODE": code,
+                "TX_DATE": trade_date.strftime("%Y%m%d"),
+                "TX_DATE_MON": "",
+                "TX_DATE_YEAR": "",
+            },
+        )
+        rows = payload.get("result") or []
+        observed = None
+        if rows:
+            row = rows[0]
+            actual_date = self._date_text(row.get("TX_DATE"))
+            name = str(row.get("SEC_NAME") or "").strip()
+            if actual_date and name:
+                observed = {"date": date.fromisoformat(actual_date), "name": name}
+        self._sse_daily_name_cache[cache_key] = observed
+        return observed
+
+    def _request_sse_json(self, url: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        request_params = dict(params)
+        request_params["jsonCallBack"] = "callback"
+        self._throttle()
+        response = requests.get(
+            url,
+            params=request_params,
+            timeout=(5, 30),
+            headers={"Referer": "https://www.sse.com.cn/", "User-Agent": "Mozilla/5.0"},
+        )
+        response.raise_for_status()
+        text = response.content.decode("utf-8").strip()
+        begin = text.find("(")
+        end = text.rfind(")")
+        if begin < 0 or end <= begin:
+            raise SecuritySyncDataError("上交所接口返回格式异常")
+        payload = json.loads(text[begin + 1:end])
+        if payload.get("success") == "false":
+            raise SecuritySyncDataError(str(payload.get("error") or "上交所接口返回失败"))
+        return payload
+
+    def _get_szse_name_change_events(self) -> Dict[str, List[Dict[str, Any]]]:
+        with self._szse_name_change_lock:
+            if (
+                self._szse_name_change_events
+                and self._szse_name_change_cache_expires_at > time.monotonic()
+            ):
+                return self._szse_name_change_events
+            self._throttle()
+            frame = self._with_retries(
+                lambda: ak.stock_info_sz_change_name(symbol="简称变更")
+            )
+            events = self._normalize_szse_name_change_events(frame)
+            if not events:
+                raise SecuritySyncDataError("深交所未返回有效简称变更记录")
+            self._szse_name_change_events = events
+            self._szse_name_change_cache_expires_at = time.monotonic() + max(
+                3600, CONFIG.market.security_industry_cache_seconds
+            )
+            return self._szse_name_change_events
+
+    @staticmethod
+    def _normalize_szse_name_change_events(
+        frame: pd.DataFrame,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        required = {"变更日期", "证券代码", "变更前简称", "变更后简称"}
+        if frame is None or frame.empty or not required.issubset(frame.columns):
+            return {}
+        result: Dict[str, List[Dict[str, Any]]] = {}
+        for _, row in frame.iterrows():
+            event_date = SecuritySyncDataService._date_text(row.get("变更日期"))
+            code = re.sub(r"\D", "", str(row.get("证券代码") or "").strip()).zfill(6)
+            previous_name = SecuritySyncDataService._row_text(row, ["变更前简称"])
+            next_name = SecuritySyncDataService._row_text(row, ["变更后简称"])
+            if not event_date or not re.fullmatch(r"\d{6}", code) or not previous_name or not next_name:
+                continue
+            result.setdefault(code, []).append({
+                "date": date.fromisoformat(event_date),
+                "previousName": previous_name,
+                "nextName": next_name,
+            })
+        for rows in result.values():
+            rows.sort(key=lambda item: item["date"])
+        return result
+
+    @staticmethod
+    def _query_szse_name_status_history(
+        symbol: str,
+        events: Dict[str, List[Dict[str, Any]]],
+        start_date: date,
+        end_date: date,
+    ) -> Dict[str, Any]:
+        match = re.fullmatch(r"(\d{6})\.SZ", symbol)
+        if match is None:
+            raise SecuritySyncDataError("深交所简称变更历史仅覆盖深市股票")
+        rows = list(events.get(match.group(1)) or [])
+        if not rows:
+            raise SecuritySyncDataError("深交所未提供该股票简称变更历史")
+        current_name = SecuritySyncDataService._normalize_status_name(rows[0]["previousName"])
+        for row in rows:
+            previous_name = SecuritySyncDataService._normalize_status_name(row["previousName"])
+            if previous_name != current_name:
+                raise SecuritySyncDataError("深交所简称变更链不连续，拒绝推断历史状态")
+            current_name = SecuritySyncDataService._normalize_status_name(row["nextName"])
+
+        current_name = SecuritySyncDataService._normalize_status_name(rows[0]["previousName"])
+        current_st = SecuritySyncDataService._is_st_or_delisting_name(current_name)
+        segment_start = start_date
+        segments = []
+        for row in rows:
+            event_date = row["date"]
+            next_name = SecuritySyncDataService._normalize_status_name(row["nextName"])
+            next_st = SecuritySyncDataService._is_st_or_delisting_name(next_name)
+            if event_date <= start_date:
+                current_name = next_name
+                current_st = next_st
+                continue
+            if event_date > end_date:
+                break
+            if next_st != current_st:
+                segments.append({
+                    "effectiveStartDate": str(segment_start),
+                    "effectiveEndDate": str(event_date - timedelta(days=1)),
+                    "listedFlag": True,
+                    "stFlag": current_st,
+                })
+                segment_start = event_date
+            current_name = next_name
+            current_st = next_st
+        segments.append({
+            "effectiveStartDate": str(segment_start),
+            "effectiveEndDate": str(end_date),
+            "listedFlag": True,
+            "stFlag": current_st,
+        })
+        return {
+            "symbol": symbol,
+            "firstObservationDate": str(start_date),
+            "lastObservationDate": str(end_date),
+            "segments": segments,
+            "error": None,
+        }
+
+    @staticmethod
+    def _normalize_status_name(value: Any) -> str:
+        normalized = unicodedata.normalize("NFKC", str(value or "")).upper()
+        return re.sub(r"\s+", "", normalized)
+
+    @staticmethod
+    def _is_st_or_delisting_name(value: Any) -> bool:
+        normalized = SecuritySyncDataService._normalize_status_name(value)
+        return bool(re.match(r"^(?:S|G)?\*?ST", normalized)) or normalized.startswith("PT") or "退" in normalized
+
+    def _query_baostock_status_history(
+        self, symbol: str, start_date: date, end_date: date
+    ) -> Dict[str, Any]:
+        match = re.fullmatch(r"(\d{6})\.(SH|SZ|BJ)", symbol)
+        if match is None:
+            raise SecuritySyncDataError("股票代码格式无效")
+        provider_code = f"{match.group(2).lower()}.{match.group(1)}"
+        query_result = bs.query_history_k_data_plus(
+            provider_code,
+            "date,code,tradestatus,isST",
+            start_date=str(start_date),
+            end_date=str(end_date),
+            frequency="d",
+            adjustflag="3",
+        )
+        if str(getattr(query_result, "error_code", "")) != "0":
+            raise SecuritySyncDataError(
+                "BaoStock历史状态查询失败："
+                + str(getattr(query_result, "error_msg", "未知错误"))
+            )
+        fields = list(getattr(query_result, "fields", []) or [])
+        rows = []
+        while query_result.next():
+            rows.append(query_result.get_row_data())
+        frame = pd.DataFrame(rows, columns=fields)
+        segments = self._normalize_baostock_status_segments(frame)
+        if not segments:
+            raise SecuritySyncDataError("BaoStock未返回可用isST历史")
+        return {
+            "symbol": symbol,
+            "firstObservationDate": segments[0]["effectiveStartDate"],
+            "lastObservationDate": segments[-1]["effectiveEndDate"],
+            "segments": segments,
+            "error": None,
+        }
+
+    @staticmethod
+    def _normalize_baostock_status_segments(
+        frame: pd.DataFrame,
+    ) -> List[Dict[str, Any]]:
+        required = {"date", "isST"}
+        if frame is None or frame.empty or not required.issubset(frame.columns):
+            return []
+        observations = []
+        for _, row in frame.iterrows():
+            observation_date = SecuritySyncDataService._date_text(row.get("date"))
+            raw_st = str(row.get("isST") or "").strip()
+            if not observation_date or raw_st not in {"0", "1"}:
+                continue
+            observations.append((date.fromisoformat(observation_date), raw_st == "1"))
+        if not observations:
+            return []
+        observations.sort(key=lambda item: item[0])
+        deduplicated = []
+        for item in observations:
+            if deduplicated and deduplicated[-1][0] == item[0]:
+                deduplicated[-1] = item
+            else:
+                deduplicated.append(item)
+        result = []
+        segment_start, segment_st = deduplicated[0]
+        previous_date = segment_start
+        for observation_date, st_flag in deduplicated[1:]:
+            if st_flag != segment_st:
+                result.append(
+                    {
+                        "effectiveStartDate": str(segment_start),
+                        "effectiveEndDate": str(observation_date - timedelta(days=1)),
+                        "listedFlag": True,
+                        "stFlag": segment_st,
+                    }
+                )
+                segment_start = observation_date
+                segment_st = st_flag
+            previous_date = observation_date
+        result.append(
+            {
+                "effectiveStartDate": str(segment_start),
+                "effectiveEndDate": str(previous_date),
+                "listedFlag": True,
+                "stFlag": segment_st,
+            }
+        )
+        return result
+
+    @staticmethod
+    def _parse_status_date(value: str, label: str) -> date:
+        try:
+            return date.fromisoformat((value or "").strip())
+        except ValueError as exc:
+            raise SecuritySyncDataError(f"历史状态{label}必须为YYYY-MM-DD") from exc
+
     def _load_eastmoney_industry_items(self) -> Tuple[List[Dict[str, Any]], List[str]]:
         self._throttle()
         boards = self._with_retries(ak.stock_board_industry_name_em)
@@ -609,6 +1333,13 @@ class SecuritySyncDataService:
     def _date_text(value: Any) -> Optional[str]:
         if value is None or pd.isna(value):
             return None
+        text = str(value).strip()
+        if re.fullmatch(r"\d{8}(?:\.0)?", text):
+            text = text[:8]
+            try:
+                return datetime.strptime(text, "%Y%m%d").date().isoformat()
+            except ValueError:
+                return None
         parsed = pd.to_datetime(value, errors="coerce")
         return None if pd.isna(parsed) else str(parsed.date())
 
@@ -1141,18 +1872,21 @@ class SecuritySyncDataService:
                 "code": ["证券代码", "公司代码"],
                 "name": ["证券简称", "公司简称"],
                 "listing": ["上市日期"],
+                "delisting": ["终止上市日期", "暂停上市日期"],
                 "industry": [],
             },
             "SZ": {
                 "code": ["A股代码", "证券代码"],
                 "name": ["A股简称", "证券简称"],
                 "listing": ["A股上市日期", "上市日期"],
+                "delisting": ["终止上市日期", "暂停上市日期"],
                 "industry": ["所属行业"],
             },
             "BJ": {
                 "code": ["证券代码"],
                 "name": ["证券简称"],
                 "listing": ["上市日期"],
+                "delisting": ["终止上市日期", "暂停上市日期"],
                 "industry": ["所属行业"],
             },
         }[market]
@@ -1164,6 +1898,9 @@ class SecuritySyncDataService:
                 continue
             name = SecuritySyncDataService._row_text(row, candidates["name"]) or code
             listing_date = SecuritySyncDataService._row_date(row, candidates["listing"])
+            termination_date = SecuritySyncDataService._row_date(row, ["终止上市日期"])
+            suspension_date = SecuritySyncDataService._row_date(row, ["暂停上市日期"])
+            delisting_date = termination_date or suspension_date
             industry_name = SecuritySyncDataService._row_text(row, candidates["industry"])
             result.append(
                 {
@@ -1174,6 +1911,10 @@ class SecuritySyncDataService:
                     "exchange": market,
                     "region": "CN",
                     "listingDate": listing_date,
+                    "delistingDate": delisting_date,
+                    "delistingStatus": (
+                        "DELISTED" if termination_date else "SUSPENDED" if suspension_date else None
+                    ),
                     "listedFlag": listed,
                     "industryName": industry_name,
                     "industrySource": "EXCHANGE" if industry_name else None,
@@ -1229,8 +1970,8 @@ class SecuritySyncDataService:
             if not re.fullmatch(r"\d{6}", code):
                 continue
             market = (
-                "SH" if code.startswith(("5", "6", "9"))
-                else "BJ" if code.startswith(("4", "8"))
+                "BJ" if code.startswith(("4", "8", "92"))
+                else "SH" if code.startswith(("5", "6", "9"))
                 else "SZ"
             )
             result.append(

@@ -19,6 +19,11 @@
       <div v-if="pool.dataNote" class="section-body">
         <a-alert :type="pool.fullMarketComparable === false ? 'warning' : 'info'" show-icon :message="pool.dataNote" />
       </div>
+      <div v-if="pool.multiHorizonEvidenceStatus !== 'AVAILABLE'" class="section-body">
+        <a-alert :type="pool.multiHorizonEvidenceStatus === 'ERROR' ? 'error' : 'warning'" show-icon
+          :message="'多周期证据：' + evidenceStatusText(pool.multiHorizonEvidenceStatus)"
+          :description="pool.multiHorizonEvidenceNote || '当前保持横截面基础排序。'" />
+      </div>
       <div v-if="topIndustryStats.length" class="industry-strip">
         <div class="industry-title"><strong>行业分布</strong><span>看机会是否过度集中</span></div>
         <div v-for="item in topIndustryStats" :key="industryNameOf(item)" class="industry-row">
@@ -141,6 +146,7 @@ const summary = computed(() => [
   { label: '入选数量', value: String(pool.qualifiedCount || 0) },
   { label: '最高推荐分', value: metricNumber(candidates.value[0]?.recommendationScore) },
   { label: '稳定排序', value: pool.rankingHistoryAvailable ? '历史可用' : '降级', note: rankingMethodText(pool.rankingMethodVersion) },
+  { label: '多周期证据', value: evidenceStatusText(pool.multiHorizonEvidenceStatus), note: pool.multiHorizonEvidenceMethodVersion || '暂无协议版本' },
   { label: '最高旧总分', value: String(pool.highestScore ?? '--') },
 ]);
 
@@ -171,7 +177,8 @@ function scoreChange(value) {
   const n = Number(value || 0);
   return (n > 0 ? '+' : '') + n + '分';
 }
-function rankingMethodText(value) { return value === 'MULTI_HORIZON_STABILITY_V1' ? '多周期稳定 V1' : value || '旧排序'; }
+function rankingMethodText(value) { return ({ MULTI_HORIZON_STABILITY_V1: '多周期稳定 V1', MULTI_HORIZON_STABILITY_V2: '多周期稳定 V2', MULTI_HORIZON_STABILITY_V3: '合格证据稳定 V3' })[value] || value || '旧排序'; }
+function evidenceStatusText(value) { return ({ AVAILABLE: '已通过并参与排序', UNQUALIFIED: '验证未通过', MISSING: '尚未生成', INCOMPATIBLE: '协议不兼容', INVALID: '结果无效', ERROR: '读取失败', SIMULATION: '模拟不读取' })[value] || '状态未知'; }
 function stabilityText(value) { return ({ STABLE: '相对稳定', OBSERVING: '观察中', RANK_JUMP: '排名跳变', HORIZON_DIVERGED: '周期分歧', NEGATIVE_EVIDENCE: '证据偏弱', EVIDENCE_MISSING: '证据不足' })[value] || '待观察'; }
 function confidenceColor(value) { return ({ HIGH: 'green', MEDIUM: 'blue', LOW: 'orange' })[value] || 'default'; }
 function groupColor(value) { return ({ POSITIVE: 'green', WEAK: 'orange', INSUFFICIENT: 'default' })[value] || 'default'; }

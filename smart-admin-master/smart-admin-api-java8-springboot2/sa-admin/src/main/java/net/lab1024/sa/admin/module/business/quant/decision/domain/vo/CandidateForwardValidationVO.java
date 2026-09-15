@@ -29,6 +29,8 @@ public class CandidateForwardValidationVO {
     private List<DailyTrendVO> dailyTrends = new ArrayList<>();
     private List<NamedCountVO> invalidationReasons = new ArrayList<>();
     private List<NamedCountVO> topIndustries = new ArrayList<>();
+    private TwoWeekTrialVO twoWeekTrial = new TwoWeekTrialVO();
+    private TwoWeekTrialVO latestCompletedTwoWeekTrial = new TwoWeekTrialVO();
     private ChallengerSummaryVO challenger = new ChallengerSummaryVO();
     private DriftSummaryVO drift = new DriftSummaryVO();
 
@@ -36,6 +38,11 @@ public class CandidateForwardValidationVO {
     public static class HorizonSummaryVO {
         private Integer holdingDays;
         private Integer sampleCount;
+        private Integer pendingCount;
+        private BigDecimal maturityPct;
+        private Integer minimumSampleCount;
+        private Integer remainingToMinimumCount;
+        private Boolean sampleQualified;
         private BigDecimal hitRatePct;
         private BigDecimal averageReturnPct;
         private BigDecimal averageBenchmarkPct;
@@ -73,6 +80,43 @@ public class CandidateForwardValidationVO {
         private BigDecimal averagePredictionPct;
         private BigDecimal averageActualExcessPct;
         private String note;
+    }
+
+    /** 最近正式快照中按行业去重选出的10交易日只读观察篮子。 */
+    @Data
+    public static class TwoWeekTrialVO {
+        private LocalDate snapshotDate;
+        private Integer holdingTradingDays = 10;
+        private Integer selectedCount = 0;
+        private Integer industryCount = 0;
+        private Integer maturedCount = 0;
+        private BigDecimal maturityPct = BigDecimal.ZERO;
+        /** EMPTY / OBSERVING / PARTIAL / COMPLETED。 */
+        private String status = "EMPTY";
+        private BigDecimal hitRatePct;
+        private BigDecimal averageReturnPct;
+        private BigDecimal averageBenchmarkPct;
+        private BigDecimal averageExcessPct;
+        private String note;
+        private List<TwoWeekPositionVO> positions = new ArrayList<>();
+    }
+
+    @Data
+    public static class TwoWeekPositionVO {
+        private Long securityId;
+        private String symbol;
+        private String securityName;
+        private String industryName;
+        private Integer rankNo;
+        private BigDecimal entryClose;
+        private BigDecimal recommendationScore;
+        private LocalDate outcomeTradeDate;
+        private BigDecimal returnPct;
+        private BigDecimal benchmarkPct;
+        private BigDecimal excessPct;
+        private String benchmarkType;
+        /** OBSERVING / MATURED。 */
+        private String status;
     }
 
     @Data

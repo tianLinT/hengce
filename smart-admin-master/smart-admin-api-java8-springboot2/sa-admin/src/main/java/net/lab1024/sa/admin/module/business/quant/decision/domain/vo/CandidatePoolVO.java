@@ -49,6 +49,10 @@ public class CandidatePoolVO {
     private String rankingMethodVersion;
     private Boolean rankingHistoryAvailable;
     private Long strategyVersionId;
+    /** AVAILABLE/UNQUALIFIED/MISSING/INCOMPATIBLE/INVALID/ERROR/SIMULATION。 */
+    private String multiHorizonEvidenceStatus;
+    private String multiHorizonEvidenceMethodVersion;
+    private String multiHorizonEvidenceNote;
     private List<QuantCandidateHorizonEvidenceVO> horizonEvidences = new ArrayList<>();
     private List<QuantCandidateGroupStabilityVO> groupStabilities = new ArrayList<>();
     /** 是否加载到可用的旁路挑战者模型。 */

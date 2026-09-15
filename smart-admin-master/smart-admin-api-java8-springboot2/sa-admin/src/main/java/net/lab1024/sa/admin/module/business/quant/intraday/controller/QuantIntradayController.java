@@ -15,6 +15,7 @@ import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntrad
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayReplayDetailVO;
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayReplayStatsVO;
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayReplayVO;
+import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradayPromotionReadinessVO;
 import net.lab1024.sa.admin.module.business.quant.intraday.domain.vo.QuantIntradaySignalAdoptionVO;
 import net.lab1024.sa.admin.module.business.quant.intraday.service.QuantIntradayDecisionService;
 import net.lab1024.sa.admin.module.business.quant.intraday.service.QuantIntradayReplayService;
@@ -103,6 +104,14 @@ public class QuantIntradayController {
         return ResponseDTO.ok(quantIntradayStrategyConfigService.saveVersion(form));
     }
 
+    @PostMapping("/strategy/config/promotion-readiness")
+    @Operation(summary = "预检盘中策略正式启用证据", description = "比较1分钟确认通过与未通过样本的扣费后表现，不保存配置。")
+    @SaCheckPermission("quant:decision:update")
+    public ResponseDTO<QuantIntradayPromotionReadinessVO> promotionReadiness(
+            @RequestBody @Valid QuantIntradayConfigSaveForm form) {
+        return ResponseDTO.ok(quantIntradayStrategyConfigService.promotionReadiness(form));
+    }
+
     @PostMapping("/replay/start")
     @Operation(summary = "执行单日分钟顺序回放", description = "只使用当前时点之前的分钟K计算信号，不接券商、不生成真实订单。")
     @SaCheckPermission("quant:decision:analyze")
@@ -131,9 +140,11 @@ public class QuantIntradayController {
     }
 
     @GetMapping("/replay/{runId}/detail")
-    @Operation(summary = "查询单次分钟回放逐次明细", description = "返回逐次信号、下一根模拟成交和1分钟影子确认状态，不生成订单。")
+    @Operation(summary = "查询单次分钟回放逐次明细", description = "返回逐次信号、下一根模拟成交和1分钟影子确认状态；支持 offset/limit 分页，不生成订单。")
     @SaCheckPermission("quant:decision:query")
-    public ResponseDTO<QuantIntradayReplayDetailVO> replayDetail(@PathVariable Long runId) {
-        return ResponseDTO.ok(quantIntradayReplayService.detail(runId));
+    public ResponseDTO<QuantIntradayReplayDetailVO> replayDetail(@PathVariable Long runId,
+                                                                  @RequestParam(defaultValue = "0") int offset,
+                                                                  @RequestParam(defaultValue = "2000") int limit) {
+        return ResponseDTO.ok(quantIntradayReplayService.detail(runId, offset, limit));
     }
 }

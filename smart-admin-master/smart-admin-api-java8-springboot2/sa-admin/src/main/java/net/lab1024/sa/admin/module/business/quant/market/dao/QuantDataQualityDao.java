@@ -24,6 +24,26 @@ public interface QuantDataQualityDao extends BaseMapper<QuantDataQualityEntity> 
             "calendar_source=VALUES(calendar_source), check_time=VALUES(check_time)")
     int upsert(QuantDataQualityEntity entity);
 
+    /**
+     * 全量质量巡检按批落库，减少每只标的一次数据库往返；失败时由服务层逐只降级。
+     */
+    @Insert({"<script>",
+            "INSERT INTO t_quant_data_quality (security_id, adjust_type, actual_count, expected_count, earliest_date, latest_date, ",
+            "expected_latest_date, missing_count, duplicate_count, abnormal_price_count, abnormal_volume_count, max_continuous_gap, ",
+            "quality_status, problem_reason, calendar_source, check_time) VALUES ",
+            "<foreach collection='list' item='item' separator=','>",
+            "(#{item.securityId}, #{item.adjustType}, #{item.actualCount}, #{item.expectedCount}, #{item.earliestDate}, #{item.latestDate}, ",
+            "#{item.expectedLatestDate}, #{item.missingCount}, #{item.duplicateCount}, #{item.abnormalPriceCount}, #{item.abnormalVolumeCount}, ",
+            "#{item.maxContinuousGap}, #{item.qualityStatus}, #{item.problemReason}, #{item.calendarSource}, #{item.checkTime})",
+            "</foreach>",
+            "ON DUPLICATE KEY UPDATE actual_count=VALUES(actual_count), expected_count=VALUES(expected_count), earliest_date=VALUES(earliest_date), ",
+            "latest_date=VALUES(latest_date), expected_latest_date=VALUES(expected_latest_date), missing_count=VALUES(missing_count), ",
+            "duplicate_count=VALUES(duplicate_count), abnormal_price_count=VALUES(abnormal_price_count), abnormal_volume_count=VALUES(abnormal_volume_count), ",
+            "max_continuous_gap=VALUES(max_continuous_gap), quality_status=VALUES(quality_status), problem_reason=VALUES(problem_reason), ",
+            "calendar_source=VALUES(calendar_source), check_time=VALUES(check_time)",
+            "</script>"})
+    int upsertBatch(@Param("list") List<QuantDataQualityEntity> list);
+
     @Select("SELECT * FROM t_quant_data_quality WHERE security_id = #{securityId} AND adjust_type = #{adjustType} LIMIT 1")
     QuantDataQualityEntity selectBySecurity(@Param("securityId") Long securityId, @Param("adjustType") String adjustType);
 

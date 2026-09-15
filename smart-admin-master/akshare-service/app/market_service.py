@@ -676,10 +676,10 @@ def normalize_symbol(symbol: str) -> Tuple[str, str]:
         )
     if len(parts) > 1 and parts[1] in {"SH", "SZ", "BJ"}:
         market = parts[1]
+    elif code.startswith(("4", "8", "92")):
+        market = "BJ"
     elif code.startswith(("5", "6", "9")):
         market = "SH"
-    elif code.startswith(("4", "8")):
-        market = "BJ"
     else:
         market = "SZ"
     return code, f"{code}.{market}"

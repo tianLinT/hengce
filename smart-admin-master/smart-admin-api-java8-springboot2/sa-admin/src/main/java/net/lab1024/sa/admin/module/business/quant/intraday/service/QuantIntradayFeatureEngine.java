@@ -41,6 +41,24 @@ public class QuantIntradayFeatureEngine {
         BigDecimal earlyVwap = vwap(bars, Math.max(1, bars.size() / 2));
         BigDecimal ema5 = ema(bars, 5);
         BigDecimal ema10 = ema(bars, 10);
+        MacdValues macd = macd(bars);
+        if (macd != null) {
+            result.setMacd(scale(macd.value, 6));
+            result.setMacdSignal(scale(macd.signal, 6));
+            result.setMacdHistogram(scale(macd.histogram, 6));
+        }
+        KdjValues kdj = kdj(bars, 9);
+        if (kdj != null) {
+            result.setKdjK(scale(kdj.k, 4));
+            result.setKdjD(scale(kdj.d, 4));
+            result.setKdjJ(scale(kdj.j, 4));
+        }
+        BollingerValues bollinger = bollinger(bars, 20);
+        if (bollinger != null) {
+            result.setBollingerUpper(scale(bollinger.upper, 4));
+            result.setBollingerMiddle(scale(bollinger.middle, 4));
+            result.setBollingerLower(scale(bollinger.lower, 4));
+        }
         BigDecimal momentum3 = returnPct(bars, 3);
         BigDecimal momentum6 = returnPct(bars, 6);
         BigDecimal volumeRatio = volumeRatio(bars);
@@ -206,6 +224,63 @@ public class QuantIntradayFeatureEngine {
         return value;
     }
 
+    private MacdValues macd(List<MinuteKlineVO> bars) {
+        if (bars.size() < 26) return null;
+        BigDecimal alpha12 = new BigDecimal("2").divide(new BigDecimal("13"), 12, RoundingMode.HALF_UP);
+        BigDecimal alpha26 = new BigDecimal("2").divide(new BigDecimal("27"), 12, RoundingMode.HALF_UP);
+        BigDecimal alpha9 = new BigDecimal("2").divide(new BigDecimal("10"), 12, RoundingMode.HALF_UP);
+        BigDecimal ema12 = bars.get(0).getClosePrice();
+        BigDecimal ema26 = ema12;
+        BigDecimal signal = BigDecimal.ZERO;
+        BigDecimal value = BigDecimal.ZERO;
+        for (int i = 1; i < bars.size(); i++) {
+            BigDecimal close = bars.get(i).getClosePrice();
+            ema12 = close.multiply(alpha12).add(ema12.multiply(BigDecimal.ONE.subtract(alpha12)));
+            ema26 = close.multiply(alpha26).add(ema26.multiply(BigDecimal.ONE.subtract(alpha26)));
+            value = ema12.subtract(ema26);
+            signal = i == 1 ? value : value.multiply(alpha9).add(signal.multiply(BigDecimal.ONE.subtract(alpha9)));
+        }
+        return new MacdValues(value, signal, value.subtract(signal));
+    }
+
+    private KdjValues kdj(List<MinuteKlineVO> bars, int period) {
+        if (bars.size() < period) return null;
+        BigDecimal k = new BigDecimal("50");
+        BigDecimal d = new BigDecimal("50");
+        for (int i = period - 1; i < bars.size(); i++) {
+            BigDecimal high = bars.get(i).getHighPrice();
+            BigDecimal low = bars.get(i).getLowPrice();
+            for (int j = i - period + 1; j <= i; j++) {
+                high = high.max(bars.get(j).getHighPrice());
+                low = low.min(bars.get(j).getLowPrice());
+            }
+            BigDecimal range = high.subtract(low);
+            BigDecimal rsv = range.signum() == 0 ? new BigDecimal("50")
+                    : bars.get(i).getClosePrice().subtract(low).multiply(HUNDRED)
+                    .divide(range, 8, RoundingMode.HALF_UP);
+            k = k.multiply(new BigDecimal("2")).add(rsv).divide(new BigDecimal("3"), 8, RoundingMode.HALF_UP);
+            d = d.multiply(new BigDecimal("2")).add(k).divide(new BigDecimal("3"), 8, RoundingMode.HALF_UP);
+        }
+        return new KdjValues(k, d, k.multiply(new BigDecimal("3")).subtract(d.multiply(new BigDecimal("2"))));
+    }
+
+    private BollingerValues bollinger(List<MinuteKlineVO> bars, int period) {
+        if (bars.size() < period) return null;
+        int start = bars.size() - period;
+        BigDecimal sum = BigDecimal.ZERO;
+        for (int i = start; i < bars.size(); i++) sum = sum.add(bars.get(i).getClosePrice());
+        BigDecimal middle = sum.divide(BigDecimal.valueOf(period), 8, RoundingMode.HALF_UP);
+        BigDecimal variance = BigDecimal.ZERO;
+        for (int i = start; i < bars.size(); i++) {
+            BigDecimal delta = bars.get(i).getClosePrice().subtract(middle);
+            variance = variance.add(delta.multiply(delta));
+        }
+        BigDecimal deviation = BigDecimal.valueOf(Math.sqrt(variance
+                .divide(BigDecimal.valueOf(period), 12, RoundingMode.HALF_UP).doubleValue()));
+        return new BollingerValues(middle.add(deviation.multiply(new BigDecimal("2"))), middle,
+                middle.subtract(deviation.multiply(new BigDecimal("2"))));
+    }
+
     private BigDecimal returnPct(List<MinuteKlineVO> bars, int period) {
         BigDecimal base = bars.get(Math.max(0, bars.size() - period - 1)).getClosePrice();
         return percent(bars.get(bars.size() - 1).getClosePrice().subtract(base), base);
@@ -253,6 +328,42 @@ public class QuantIntradayFeatureEngine {
         private BigDecimal securityReturnPct;
         private BigDecimal benchmarkReturnPct;
         private BigDecimal relativePct;
+    }
+
+    private static class MacdValues {
+        private final BigDecimal value;
+        private final BigDecimal signal;
+        private final BigDecimal histogram;
+
+        private MacdValues(BigDecimal value, BigDecimal signal, BigDecimal histogram) {
+            this.value = value;
+            this.signal = signal;
+            this.histogram = histogram;
+        }
+    }
+
+    private static class KdjValues {
+        private final BigDecimal k;
+        private final BigDecimal d;
+        private final BigDecimal j;
+
+        private KdjValues(BigDecimal k, BigDecimal d, BigDecimal j) {
+            this.k = k;
+            this.d = d;
+            this.j = j;
+        }
+    }
+
+    private static class BollingerValues {
+        private final BigDecimal upper;
+        private final BigDecimal middle;
+        private final BigDecimal lower;
+
+        private BollingerValues(BigDecimal upper, BigDecimal middle, BigDecimal lower) {
+            this.upper = upper;
+            this.middle = middle;
+            this.lower = lower;
+        }
     }
 
     private int momentumScore(BigDecimal value, int max) {

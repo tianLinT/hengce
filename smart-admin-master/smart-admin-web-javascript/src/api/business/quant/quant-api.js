@@ -35,6 +35,12 @@ async function requestInsightWithRetry(request, hasContent) {
 export const quantApi = {
   querySecurities: (param) => postRequest('/quant/security/query', param),
   getSecurityCoverage: () => getRequest('/quant/security/coverage'),
+  getSecurityStatusHistoryCoverage: (params) => getRequest('/quant/security/masterData/status/history/coverage', params),
+  startSecurityStatusHistoryBackfill: ({ startDate, endDate, retryFailedOnly = false }) => postRequest(
+    `/quant/security/masterData/status/history/backfill/start?startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}&retryFailedOnly=${retryFailedOnly}`,
+  ),
+  pauseSecurityStatusHistoryBackfill: () => postRequest('/quant/security/masterData/status/history/backfill/pause'),
+  getSecurityStatusHistoryBackfillStatus: () => getRequest('/quant/security/masterData/status/history/backfill/status'),
   syncSecurities: () => getRequest('/quant/security/sync'),
   refreshSecurityMasterData: () => postRequest('/quant/security/masterData/refresh'),
   startSecurityEnrichment: () => postRequest('/quant/security/masterData/enrichment/start'),
@@ -61,6 +67,7 @@ export const quantApi = {
   getSecuritySyncTasks: (limit = 20) => getRequest('/quant/security/sync/tasks', { limit }),
   getSecuritySyncTaskDetails: (taskId) => getRequest(`/quant/security/sync/tasks/${taskId}/details`),
   checkKlineDataQuality: () => getRequest('/quant/security/quality/check'),
+  getKlineDataQualityStatus: () => getRequest('/quant/security/quality/status'),
   getKlines: (param) => postRequest('/quant/security/klines', param),
   getKlineDrawing: (param) => postRequest('/quant/security/drawing/get', param),
   saveKlineDrawing: (param) => postRequest('/quant/security/drawing/save', param),

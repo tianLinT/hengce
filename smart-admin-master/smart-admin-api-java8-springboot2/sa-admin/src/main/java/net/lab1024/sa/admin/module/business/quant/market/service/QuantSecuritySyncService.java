@@ -162,6 +162,8 @@ public class QuantSecuritySyncService {
             }
         }
 
+        int retiredLegacyBseDuplicates = securityDao.retireLegacyBseMarketDuplicates();
+
         String masterDataMessage = securityMasterDataService.refreshIndustryStyleFromExistingData();
         String industryMessage;
         boolean industryFailed = false;
@@ -178,6 +180,7 @@ public class QuantSecuritySyncService {
                 + "，更新" + value(task.getUpdatedCount())
                 + "，跳过未变化" + value(task.getSkippedCount())
                 + "，失败" + value(task.getFailedCount())
+                + "，退出历史错误北交所重复记录" + retiredLegacyBseDuplicates
                 + "；" + masterDataMessage
                 + "；" + industryMessage);
         taskDao.updateById(task);
@@ -253,7 +256,7 @@ public class QuantSecuritySyncService {
             detail.setSyncAction("SKIP");
             detail.setErrorMessage("数据源字段与本地一致，未写库");
             task.setSkippedCount(value(task.getSkippedCount()) + 1);
-            recordStatusHistory(existing);
+            recordStatusHistory(existing, dto);
             return;
         }
 
@@ -272,13 +275,18 @@ public class QuantSecuritySyncService {
             detail.setChangeFields(StringUtils.abbreviate(String.join(",", changedFields), 500));
             task.setUpdatedCount(value(task.getUpdatedCount()) + 1);
         }
-        recordStatusHistory(entity);
+        recordStatusHistory(entity, dto);
     }
 
-    private void recordStatusHistory(QuantSecurityEntity security) {
+    private void recordStatusHistory(QuantSecurityEntity security, TickFlowInstrumentDTO source) {
         if (securityStatusHistoryService == null || security == null || security.getSecurityId() == null) return;
         try {
             securityStatusHistoryService.recordCurrentStatus(security, java.time.LocalDate.now(), "MASTER_SYNC", true);
+            if (source != null && Boolean.FALSE.equals(source.getListedFlag())
+                    && source.getDelistingDate() != null) {
+                securityStatusHistoryService.recordExchangeExitStatus(
+                        security, source.getDelistingDate(), source.getDelistingStatus());
+            }
         } catch (RuntimeException exception) {
             log.warn("证券{}历史状态留痕失败，不中断主数据同步: {}", security.getSymbol(), exception.getMessage());
         }

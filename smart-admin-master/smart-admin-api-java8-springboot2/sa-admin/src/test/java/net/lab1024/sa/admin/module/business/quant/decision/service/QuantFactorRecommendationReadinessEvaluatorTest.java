@@ -65,6 +65,36 @@ class QuantFactorRecommendationReadinessEvaluatorTest {
     }
 
     @Test
+    void reportsCoverageGateWhenWeightSearchIsFrozen() {
+        FactorLayerValidationResultVO validation = validation("SEARCH_FROZEN", 0);
+        validation.getWalkForwardValidation().setWeightSearchEnabled(false);
+        validation.getWalkForwardValidation().setWeightSearchStatus("FROZEN_HISTORY");
+
+        QuantFactorRecommendationResultVO result = evaluate(config(0), validation, 100, 90);
+
+        assertFalse(result.getRecommendationAvailable());
+        assertFalse(result.getWalkForwardQualified());
+        assertTrue(result.getBlockingReasons().stream().anyMatch(item -> item.contains("多因子权重搜索已冻结")));
+        assertTrue(result.getNextActions().stream().anyMatch(item -> item.contains("数据补齐")));
+    }
+
+    @Test
+    void legacyStockV10WithoutContinuousCoverageCannotGenerateRecommendation() {
+        FactorLayerValidationResultVO validation = validation("READY_FOR_FORWARD", 0);
+        validation.setHistoricalContinuousCoverageRequired(null);
+        validation.setHistoricalContinuousCoverageStatus(null);
+        validation.setHistoricalContinuousCoveragePct(null);
+        validation.setHistoricalContinuousCoverageStartDate(null);
+        validation.setHistoricalContinuousCoverageEndDate(null);
+
+        QuantFactorRecommendationResultVO result = evaluate(config(0), validation, 100, 90);
+
+        assertFalse(result.getRecommendationAvailable());
+        assertTrue(result.getBlockingReasons().stream().anyMatch(item -> item.contains("至少四年")));
+        assertTrue(result.getNextActions().stream().anyMatch(item -> item.contains("标的中心")));
+    }
+
+    @Test
     void reportsFixedHoldoutFailureExplicitly() {
         FactorLayerValidationResultVO validation = validation("UNSTABLE", 0);
         FactorLayerValidationResultVO.FixedHoldoutValidationVO holdout =
@@ -122,6 +152,23 @@ class QuantFactorRecommendationReadinessEvaluatorTest {
         assertTrue(result.getWalkForwardQualified());
     }
 
+    @Test
+    void reportsScoreDistributionRiskWithoutAutomaticallyChangingWeights() {
+        FactorLayerValidationResultVO validation = validation("READY_FOR_FORWARD", 0);
+        FactorLayerValidationResultVO.FactorScoreDistributionAuditVO audit =
+                new FactorLayerValidationResultVO.FactorScoreDistributionAuditVO();
+        audit.setFactorCode("MOMENTUM");
+        audit.setFactorName("动量");
+        audit.setStatus("LOW_VARIANCE");
+        validation.getFactorScoreDistributionAudits().add(audit);
+
+        QuantFactorRecommendationResultVO result = evaluate(config(0), validation, 100, 90);
+
+        assertTrue(result.getRecommendationAvailable());
+        assertTrue(result.getReadinessWarnings().stream().anyMatch(item -> item.contains("动量")));
+        assertTrue(result.getNextActions().stream().anyMatch(item -> item.contains("边界饱和")));
+    }
+
     private QuantFactorRecommendationResultVO evaluate(QuantFactorConfigEntity config,
                                                        FactorLayerValidationResultVO validation,
                                                        int listed,
@@ -139,6 +186,13 @@ class QuantFactorRecommendationReadinessEvaluatorTest {
 
     private FactorLayerValidationResultVO validation(String walkConclusion, int negativeCount) {
         FactorLayerValidationResultVO result = new FactorLayerValidationResultVO();
+        result.setSecurityType("STOCK");
+        result.setHistoricalContinuousCoverageRequired(true);
+        result.setHistoricalContinuousCoverageStatus("AVAILABLE");
+        result.setHistoricalContinuousCoveragePartialResult(false);
+        result.setHistoricalContinuousCoveragePct(new BigDecimal("90.00"));
+        result.setHistoricalContinuousCoverageStartDate(java.time.LocalDate.of(2022, 8, 19));
+        result.setHistoricalContinuousCoverageEndDate(java.time.LocalDate.of(2026, 8, 19));
         for (int index = 0; index < 4; index++) {
             result.getFactors().add(factor("F" + index, "因子" + index, index < negativeCount));
         }
