@@ -65,6 +65,9 @@
 
     <a-alert class="source-note" type="info" show-icon :message="`公开市场数据 · ${result.tradeDate || tradeDate}`" :description="cacheDescription" />
     <a-alert v-if="warnings.length" class="warning-note" type="warning" show-icon :message="warningTitle" :description="warnings.join('；')" />
+    <a-alert v-if="errorMessage" class="error-note" type="error" show-icon :message="errorMessage">
+      <template #action><a-button size="small" @click="loadData(true)">重新加载</a-button></template>
+    </a-alert>
 
     <MarketHeatOverview v-if="view === 'heat' && heatActivity" :section="heatActivity" :data-time="result.dataTime" />
 
@@ -96,11 +99,12 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onActivated, onMounted, ref } from 'vue';
 import dayjs from 'dayjs';
 import { ReloadOutlined } from '@ant-design/icons-vue';
 import { quantApi } from '/@/api/business/quant/quant-api';
 import { cacheTime, hasRows, readCache, writeCache } from '/@/utils/stale-cache';
+import { smartSentry } from '/@/lib/smart-sentry';
 import InsightDataTable from './insight-data-table.vue';
 import QuantState from '/@/views/business/quant/components/QuantState.vue';
 import MarketHeatOverview from './market-heat-overview.vue';
@@ -118,6 +122,9 @@ const errorMessage = ref('');
 const cacheMeta = ref({ savedAt: 0, stale: false });
 const currentCacheKey = ref('');
 const result = ref({ sections: [], warnings: [] });
+let requestVersion = 0;
+let requestInFlight = false;
+let lastLoadAt = 0;
 const scope = ref({ flow: 'industry', changes: 'stock', limit: 'pool' }[props.view] || '');
 const changeType = ref('大笔买入');
 const limit = ref(100);
@@ -171,6 +178,8 @@ function cacheKey() {
   return ['pc:market-insight', props.view, scope.value, tradeDate.value, changeType.value, limit.value].join(':');
 }
 async function loadData(forceRefresh = false) {
+  const currentRequestVersion = ++requestVersion;
+  requestInFlight = true;
   const key = cacheKey();
   const cached = !forceRefresh ? readCache(key) : null;
   if (cached?.data) {
@@ -188,13 +197,23 @@ async function loadData(forceRefresh = false) {
       limit: limit.value,
       forceRefresh,
     });
+    if (currentRequestVersion !== requestVersion) return;
     const data = response.data || { sections: [], warnings: [] };
     result.value = data;
     currentCacheKey.value = key;
     cacheMeta.value = { savedAt: 0, stale: false };
+    errorMessage.value = '';
+    lastLoadAt = Date.now();
     if (hasRows(data, ['sections'])) writeCache(key, data);
+  } catch (error) {
+    if (currentRequestVersion !== requestVersion) return;
+    errorMessage.value = '看盘数据加载失败，当前仍保留上一次可用结果。';
+    smartSentry.captureError(error);
   } finally {
-    if (showLoading) loading.value = false;
+    if (currentRequestVersion === requestVersion) {
+      requestInFlight = false;
+      if (showLoading) loading.value = false;
+    }
   }
 }
 function disabledFutureDate(current) { return current && current > dayjs().endOf('day'); }
@@ -226,6 +245,11 @@ function sectionSummary(section) {
 }
 
 onMounted(() => loadData());
+onActivated(() => {
+  if (loading.value || requestInFlight) return;
+  if (lastLoadAt && Date.now() - lastLoadAt < 60 * 1000) return;
+  loadData();
+});
 </script>
 
 <style scoped lang="less">
@@ -253,7 +277,7 @@ onMounted(() => loadData());
 .summary-card { min-width: 0; padding: 14px 16px; border: 1px solid #e7ebf1; border-radius: 14px; background: #fff; box-shadow: 0 8px 18px rgba(31,45,61,.04); display: flex; flex-direction: column; gap: 5px; }
 .summary-card span { color: #7b838e; font-size: 12px; }.summary-card strong { color: #1f2733; font-size: 22px; line-height: 1.15; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.summary-card small { color: #8b929c; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .summary-card.tone-red { border-top: 3px solid #cf1322; }.summary-card.tone-blue { border-top: 3px solid #1677ff; }.summary-card.tone-green { border-top: 3px solid #168f63; }.summary-card.tone-orange { border-top: 3px solid #d46b08; }.summary-card.tone-gray { border-top: 3px solid #69717d; }
-.source-note, .warning-note { margin-bottom: 12px; border-radius: 10px; }
+.source-note, .warning-note, .error-note { margin-bottom: 12px; border-radius: 10px; }
 .dataset-stack { display: flex; flex-direction: column; gap: 14px; }
 .dataset-section { overflow: hidden; border: 1px solid #e3e8ef; border-radius: 15px; background: #fff; box-shadow: 0 12px 28px rgba(31,45,61,.05); }
 .dataset-section > header { min-height: 74px; padding: 14px 16px; border-bottom: 1px solid #eef1f5; background: linear-gradient(180deg, #fff 0%, #fafbfd 100%); display: flex; align-items: center; justify-content: space-between; gap: 16px; }

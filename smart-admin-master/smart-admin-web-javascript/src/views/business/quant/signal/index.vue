@@ -7,6 +7,9 @@
       <a-form-item class="smart-query-form-item"><a-button type="primary" @click="search"><SearchOutlined />查询</a-button><a-button class="ml8" @click="reset"><ReloadOutlined />重置</a-button></a-form-item>
     </a-row>
   </a-form>
+  <a-alert v-if="loadError" class="load-error" type="warning" show-icon closable :message="loadError" @close="loadError = ''">
+    <template #action><a-button size="small" @click="loadData">重新加载</a-button></template>
+  </a-alert>
   <a-card size="small" :bordered="false">
     <a-table size="small" bordered row-key="signalId" :loading="loading" :columns="columns" :data-source="tableData" :pagination="false" :scroll="{ x: 1280 }">
       <template #bodyCell="{ column, record }">
@@ -22,7 +25,7 @@
 </template>
 
 <script setup>
-  import { onMounted, reactive, ref, watch } from 'vue';
+  import { onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
   import { ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue';
   import { quantApi } from '/@/api/business/quant/quant-api';
   import { SIGNAL_ACTION_MAP, SIGNAL_ACTION_OPTIONS, SIGNAL_STAGE_MAP } from '/@/constants/business/quant/quant-const';
@@ -33,6 +36,9 @@
   const tableData = ref([]);
   const total = ref(0);
   const loading = ref(false);
+  const loadError = ref('');
+  let pageActive = false;
+  let loadRequestVersion = 0;
   const stageOptions = [{ label: '盘中预警', value: 'INTRADAY' }, { label: '收盘确认', value: 'CLOSE' }];
   const columns = [
     { title: '交易日', dataIndex: 'tradeDate', width: 110 },
@@ -47,16 +53,37 @@
     { title: '生成时间', dataIndex: 'createTime', width: 170 },
   ];
   watch(tradeDate, (value) => { queryForm.tradeDate = value; });
-  async function loadData() { loading.value = true; try { const result = await quantApi.querySignals(queryForm); tableData.value = result.data.list; total.value = result.data.total; } catch (error) { smartSentry.captureError(error); } finally { loading.value = false; } }
+  async function loadData() {
+    const requestVersion = ++loadRequestVersion;
+    loading.value = true;
+    loadError.value = '';
+    try {
+      const result = await quantApi.querySignals(queryForm);
+      if (requestVersion !== loadRequestVersion) return;
+      tableData.value = result.data.list;
+      total.value = result.data.total;
+    } catch (error) {
+      if (requestVersion !== loadRequestVersion) return;
+      loadError.value = '信号记录加载失败，已保留当前数据。';
+      smartSentry.captureError(error);
+    } finally {
+      if (requestVersion === loadRequestVersion) loading.value = false;
+    }
+  }
   function search() { queryForm.pageNum = 1; loadData(); }
   function reset() { tradeDate.value = undefined; Object.assign(queryForm, { tradeDate: undefined, signalStage: undefined, signalType: undefined, pageNum: 1 }); loadData(); }
   function formatPrice(value) { return value == null ? '--' : Number(value).toFixed(Number(value) < 10 ? 3 : 2); }
   function signalColor(type) { return ['RISK', 'CLEAR'].includes(type) ? 'red' : type === 'REDUCE' ? 'orange' : ['TREND_UP', 'BUY_WATCH'].includes(type) ? 'green' : 'default'; }
-  onMounted(loadData);
+  function deactivatePage() { pageActive = false; loadRequestVersion += 1; loading.value = false; }
+  onMounted(() => { pageActive = true; loadData(); });
+  onActivated(() => { if (!pageActive) { pageActive = true; loadData(); } });
+  onDeactivated(deactivatePage);
+  onBeforeUnmount(deactivatePage);
 </script>
 
 <style scoped lang="less">
   .ml8 { margin-left: 8px; }
+  .load-error { margin-bottom: 12px; }
   .security-cell { display: flex; flex-direction: column; line-height: 1.45; }
   .security-cell span { color: #7a8089; font-size: 12px; }
 </style>

@@ -17,6 +17,8 @@ public class QuantPatternForwardValidationSummaryVO {
     private String adjustType;
     private Integer runCount = 0;
     private Integer sampleCount = 0;
+    private Integer unresolvedCount = 0;
+    private Integer duplicateExcludedCount = 0;
     private BigDecimal hitRatePct = BigDecimal.ZERO;
     private BigDecimal averageDirectionReturnPct = BigDecimal.ZERO;
     private BigDecimal falseBreakoutRatePct = BigDecimal.ZERO;
@@ -27,6 +29,9 @@ public class QuantPatternForwardValidationSummaryVO {
     private List<RecentRun> recentRuns = new ArrayList<>();
     private List<RegimeStat> regimeStats = new ArrayList<>();
     private List<PatternRegimeStat> patternRegimeStats = new ArrayList<>();
+    private List<PatternRegimeStat> riskPatternRegimeStats = new ArrayList<>();
+    private List<FailureReasonStat> failureReasonStats = new ArrayList<>();
+    private List<TimeSegmentStat> timeSegmentStats = new ArrayList<>();
 
     @Data
     public static class RecentRun {
@@ -66,5 +71,23 @@ public class QuantPatternForwardValidationSummaryVO {
         private String patternType;
         private String patternName;
         private String direction;
+    }
+
+    @Data
+    public static class FailureReasonStat {
+        private String reasonCode;
+        private String reasonLabel;
+        private Integer count = 0;
+        private BigDecimal sharePct = BigDecimal.ZERO;
+        private BigDecimal averageDirectionReturnPct = BigDecimal.ZERO;
+        private LocalDate lastConfirmationDate;
+    }
+
+    @Data
+    public static class TimeSegmentStat extends RegimeStat {
+        private Integer segmentNo;
+        private String segmentLabel;
+        private LocalDate startDate;
+        private LocalDate endDate;
     }
 }

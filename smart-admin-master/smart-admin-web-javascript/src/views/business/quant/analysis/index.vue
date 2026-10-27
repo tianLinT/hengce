@@ -44,6 +44,9 @@
       :message="analysisCacheTitle"
       :description="analysisCacheDescription"
     />
+    <a-alert v-if="errorMessage" class="error-note" type="error" show-icon :message="errorMessage">
+      <template #action><a-button size="small" @click="analyze(true)">重新加载</a-button></template>
+    </a-alert>
     <a-alert v-for="warning in analysis.warnings" :key="warning" class="warning-note" type="warning" show-icon :message="warning" closable />
 
     <MajorIndexMarket />
@@ -204,7 +207,7 @@
 </template>
 
 <script setup>
-  import { computed, nextTick, onMounted, reactive, ref } from 'vue';
+  import { computed, nextTick, onActivated, onMounted, reactive, ref } from 'vue';
   import dayjs from 'dayjs';
   import { message } from 'ant-design-vue';
   import { ExportOutlined, FireOutlined, FundOutlined, NotificationOutlined, ReloadOutlined, RiseOutlined, SearchOutlined, UndoOutlined } from '@ant-design/icons-vue';
@@ -228,8 +231,12 @@
   const newsFilter = ref('');
   const newsMedia = ref('ALL');
   const loading = ref(false);
+  const errorMessage = ref('');
   const cacheMeta = ref({ savedAt: 0, stale: false });
   const currentCacheKey = ref('');
+  let analysisRequestVersion = 0;
+  let analysisInFlight = false;
+  let lastLoadAt = 0;
   const securitySection = ref();
   const emptyAnalysis = () => ({
     keyword: '', sectorType: 'INDUSTRY', tradeDate: '', realtimeFlag: true, dataTime: '', marketSource: '', newsSource: '', dataNote: '',
@@ -314,6 +321,8 @@
     forceRefresh = forceRefresh === true;
     const query = keyword.value?.trim();
     if (!query) return message.warning('请输入行业主题');
+    const requestVersion = ++analysisRequestVersion;
+    analysisInFlight = true;
     keyword.value = query;
     const key = analysisCacheKey(query);
     const cached = !forceRefresh ? readCache(key) : null;
@@ -326,16 +335,24 @@
     if (showLoading) loading.value = true;
     try {
       const result = await quantApi.getMarketAnalysis({ tradeDate: tradeDate.value, keyword: query, sectorType: sectorType.value, forceRefresh });
+      if (requestVersion !== analysisRequestVersion) return;
       const data = result.data || {};
       Object.assign(analysis, emptyAnalysis(), data);
       currentCacheKey.value = key;
       cacheMeta.value = { savedAt: 0, stale: false };
+      errorMessage.value = '';
+      lastLoadAt = Date.now();
       newsMedia.value = 'ALL';
       if (hasRows(data, ['hotSectors', 'relatedSectors', 'relatedSecurities', 'events'])) writeCache(key, data);
     } catch (error) {
+      if (requestVersion !== analysisRequestVersion) return;
+      errorMessage.value = '行情分析加载失败，当前仍保留上一次可用结果。';
       smartSentry.captureError(error);
     } finally {
-      if (showLoading) loading.value = false;
+      if (requestVersion === analysisRequestVersion) {
+        analysisInFlight = false;
+        if (showLoading) loading.value = false;
+      }
     }
   }
   function selectKeyword(value) { keyword.value = value; analyze(); }
@@ -393,6 +410,11 @@
   function priceClass(value) { return Number(value) > 0 ? 'price-up' : Number(value) < 0 ? 'price-down' : ''; }
 
   onMounted(analyze);
+  onActivated(() => {
+    if (loading.value || analysisInFlight) return;
+    if (lastLoadAt && Date.now() - lastLoadAt < 60 * 1000) return;
+    analyze();
+  });
 </script>
 
 <style scoped lang="less">
@@ -439,7 +461,7 @@
     box-shadow: 0 6px 18px rgba(21, 35, 52, 0.05);
   }
   .ml8 { margin-left: 8px; }
-  .data-note, .warning-note { margin-bottom: 10px; }
+  .data-note, .warning-note, .error-note { margin-bottom: 10px; }
   .market-summary { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)) minmax(220px, 1.4fr); align-items: stretch; overflow: hidden; border: 1px solid #e4eaf1; border-radius: 8px; margin-bottom: 18px; background: #fff; box-shadow: 0 8px 22px rgba(21, 35, 52, 0.06); }
   .summary-item { display: flex; flex-direction: column; justify-content: center; min-height: 76px; padding: 12px 18px; border-right: 1px solid #edf0f3; }
   .summary-label { color: #7a8089; font-size: 12px; }

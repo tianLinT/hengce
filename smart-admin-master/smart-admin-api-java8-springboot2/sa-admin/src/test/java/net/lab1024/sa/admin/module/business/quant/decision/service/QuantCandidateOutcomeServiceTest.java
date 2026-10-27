@@ -22,6 +22,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -87,6 +89,35 @@ class QuantCandidateOutcomeServiceTest {
         assertEquals(0, result.getUpdatedCount());
         assertTrue(result.getMessage().contains("低于90%，暂停真实结果回填"));
         verifyNoInteractions(snapshotDao, tradeCalendarDao);
+    }
+
+    @Test
+    void malformedPendingRowsMustBeSkippedWithoutBlockingOutcomeFill() {
+        LocalDate latest = LocalDate.of(2026, 8, 29);
+        QuantCandidateRankSnapshotEntity missingDate = snapshot(latest.minusDays(2), "银行");
+        missingDate.setQuoteDate(null);
+        QuantCandidateRankSnapshotEntity future = snapshot(latest.plusDays(1), "软件");
+        when(dataQualityService.latestCompletedTradingDate()).thenReturn(latest);
+        when(securityDao.countListedSecurities("STOCK")).thenReturn(100);
+        when(dailyQuoteDao.countQuotesOnDate(latest, "STOCK")).thenReturn(95);
+        when(snapshotDao.selectPendingOutcomes(latest, 100))
+                .thenReturn(Arrays.asList(null, missingDate, future));
+
+        QuantCandidateOutcomeService.FillResult result = service.fillPending(100);
+
+        assertEquals("没有可回填的有效正式候选", result.getMessage());
+        assertEquals(0, result.getScannedCount());
+        verifyNoInteractions(tradeCalendarDao);
+    }
+
+    @Test
+    void tradingCalendarMustBeSortedDeduplicatedAndCappedAtLatestDate() {
+        LocalDate latest = LocalDate.of(2026, 8, 29);
+        List<LocalDate> normalized = service.normalizeTradingDates(Arrays.asList(
+                latest.plusDays(1), latest.minusDays(1), latest.minusDays(3),
+                latest.minusDays(1), null, latest), latest);
+
+        assertEquals(Arrays.asList(latest.minusDays(3), latest.minusDays(1), latest), normalized);
     }
 
     @Test
@@ -203,6 +234,22 @@ class QuantCandidateOutcomeServiceTest {
         assertEquals(2, result.size());
         verify(dailyQuoteDao, times(2))
                 .selectBySecurityIdsAndDateRange(anyList(), eq(start), eq(end), eq("forward"));
+    }
+
+    @Test
+    void duplicateQuoteDateMustChooseNewestSourceRecord() {
+        LocalDate date = LocalDate.of(2026, 8, 1);
+        QuantDailyQuoteEntity older = quote(date, "10");
+        older.setSourceTimestamp(100L);
+        older.setUpdateTime(LocalDateTime.of(2026, 8, 2, 10, 0));
+        QuantDailyQuoteEntity newer = quote(date, "11");
+        newer.setSourceTimestamp(200L);
+        newer.setUpdateTime(LocalDateTime.of(2026, 8, 2, 9, 0));
+
+        Map<Long, java.util.NavigableMap<LocalDate, BigDecimal>> prices =
+                service.buildPriceMap(java.util.Arrays.asList(newer, older));
+
+        assertEquals(new BigDecimal("11"), prices.get(9L).get(date));
     }
 
     @Test

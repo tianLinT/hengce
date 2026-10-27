@@ -15,6 +15,14 @@ import java.util.List;
 @Data
 public class QuantPatternAnalysisVO {
 
+    /** 本次研判对应的标的主数据，用于将行业/概念上下文与价格形态明确区分。 */
+    private Long securityId;
+    private String industryName;
+    private String conceptNames;
+    /** AVAILABLE、CONCEPT_UNAVAILABLE、INDUSTRY_UNAVAILABLE。仅用于展示和诊断，不参与形态评分。 */
+    private String marketContextStatus;
+    private String marketContextNote;
+
     /** DETECTED、REGIME_ONLY、INSUFFICIENT_DATA。 */
     private String status;
     /** 形态编码，例如 HEAD_SHOULDERS_TOP。 */
@@ -37,6 +45,13 @@ public class QuantPatternAnalysisVO {
     private String period;
     /** 形态强度，范围0至100，不等同于胜率。 */
     private Integer confidence;
+    /** 基于历史验证样本池给出的可信等级，不参与自动交易。 */
+    private PatternReliability patternReliability = new PatternReliability();
+    /** 人工复核清单结论：READY / OBSERVE / RISK / NO_PATTERN。 */
+    private String reviewConclusion = "OBSERVE";
+    private String reviewConclusionLabel = "继续观察";
+    /** 用于人工复核当前形态能否进入候选讨论，不参与自动交易。 */
+    private List<PatternReviewItem> reviewChecklist = new ArrayList<>();
     /** 当前形态与条件的简要结论。 */
     private String summary;
     private LocalDate latestTradeDate;
@@ -103,6 +118,13 @@ public class QuantPatternAnalysisVO {
     private Integer factorAlignmentAdjustment;
     /** 形态和日线因子联动结论。 */
     private String factorAlignmentNote;
+    /** 日K动量复核证据，仅用于研判和风险提示，不直接改变正式推荐分数。 */
+    private String momentumStatus;
+    private BigDecimal macdDif;
+    private BigDecimal macdDea;
+    private BigDecimal macdHistogram;
+    private String volumeConfirmationStatus;
+    private String momentumNote;
     /** 大周期校验实际使用的最后一根已完成K线日期。 */
     private LocalDate higherPeriodLatestTradeDate;
     private BigDecimal riskRewardRatio;
@@ -113,6 +135,42 @@ public class QuantPatternAnalysisVO {
     private List<String> evidence = new ArrayList<>();
     private List<String> risks = new ArrayList<>();
     private String disclaimer = "形态研判是条件化概率分析，不构成收益承诺或自动交易指令。";
+
+    /** 当前形态在历史验证样本池中的参考表现。 */
+    @Data
+    public static class PatternReliability {
+        /** TRUSTED / WATCH / INSUFFICIENT / RISKY / NO_SAMPLE / LIFECYCLE_END。 */
+        private String reliabilityStatus = "NO_SAMPLE";
+        private String reliabilityLabel = "缺少历史样本";
+        private String reliabilityNote = "尚未匹配到同类形态历史验证样本，仅可按结构观察。";
+        private Integer sampleCount = 0;
+        private Integer minimumSampleCount = 20;
+        private BigDecimal hitRatePct;
+        private BigDecimal averageDirectionReturnPct;
+        private BigDecimal falseBreakoutRatePct;
+        private String matchedPatternType;
+        private String matchedPatternName;
+        private String matchedDirection;
+        private String matchedMarketRegime;
+        private String matchedMarketRegimeLabel;
+        private String sourceConclusion;
+        /** 为什么给出该可信等级。 */
+        private List<String> decisionReasons = new ArrayList<>();
+        /** 下一步如何补证据或如何使用该结论。 */
+        private List<String> nextActions = new ArrayList<>();
+    }
+
+    /** 当前形态进入人工复核前需要逐项检查的条件。 */
+    @Data
+    public static class PatternReviewItem {
+        /** PRICE_STATE / RISK_REWARD / FACTOR_ALIGNMENT / MOMENTUM_CONFIRMATION / HIGHER_PERIOD / HISTORY_SAMPLE / MARKET_RISK。 */
+        private String code;
+        private String label;
+        /** PASS / WATCH / RISK。 */
+        private String status;
+        private String statusLabel;
+        private String note;
+    }
 
     /** 图形关键点，例如左肩、头部、颈线。 */
     @Data

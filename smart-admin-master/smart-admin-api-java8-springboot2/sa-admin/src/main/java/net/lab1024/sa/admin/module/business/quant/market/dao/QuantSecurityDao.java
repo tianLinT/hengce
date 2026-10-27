@@ -27,6 +27,24 @@ public interface QuantSecurityDao extends BaseMapper<QuantSecurityEntity> {
             "</script>"})
     int upsertZhituBatch(@Param("items") List<QuantSecurityEntity> items);
 
+    /** 独立概念板块标的使用 CONCEPT.BKxxxx 作为统一代码，不参与股票/ETF主数据同步。 */
+    @Insert({"<script>",
+            "INSERT INTO t_quant_security",
+            "(symbol, code, security_name, security_type, market, region, concept_names, style_tag, listed_flag, deleted_flag, t0_allowed_flag, master_data_status, master_data_message, master_data_update_time, create_time, update_time)",
+            "VALUES",
+            "<foreach collection='items' item='item' separator=','>",
+            "(#{item.symbol}, #{item.code}, #{item.securityName}, 'CONCEPT', 'CONCEPT', 'CN', #{item.conceptNames}, 'CONCEPT', 1, 0, 0, 'AVAILABLE', '概念板块目录、代码、市场和独立日K已覆盖', NOW(), #{item.createTime}, #{item.updateTime})",
+            "</foreach>",
+            "ON DUPLICATE KEY UPDATE security_name=VALUES(security_name), security_type='CONCEPT', market='CONCEPT', concept_names=VALUES(concept_names), style_tag='CONCEPT', listed_flag=1, deleted_flag=0, master_data_status='AVAILABLE', master_data_message='概念板块目录、代码、市场和独立日K已覆盖', master_data_update_time=NOW(), update_time=NOW()",
+            "</script>"})
+    int upsertConceptBatch(@Param("items") List<QuantSecurityEntity> items);
+
+    @Select({"<script>",
+            "SELECT * FROM t_quant_security WHERE symbol IN",
+            "<foreach collection='symbols' item='symbol' open='(' separator=',' close=')'>#{symbol}</foreach>",
+            "</script>"})
+    List<QuantSecurityEntity> selectBySymbols(@Param("symbols") List<String> symbols);
+
     @Select("SELECT s.* FROM t_quant_security s " +
             "INNER JOIN t_quant_data_quality dq ON dq.security_id = s.security_id " +
             "AND dq.adjust_type = 'forward' AND dq.quality_status = 'COMPLETE' AND dq.actual_count >= 61 " +

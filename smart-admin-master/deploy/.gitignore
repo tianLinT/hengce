@@ -4,6 +4,8 @@ backups/
 data/
 logs/
 release/
+certs/*
+!certs/README.md
 *.tar.gz
 *.sql
 *.sql.gz

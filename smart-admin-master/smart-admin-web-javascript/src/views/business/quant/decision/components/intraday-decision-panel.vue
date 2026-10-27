@@ -134,7 +134,7 @@
 </template>
 
 <script setup>
-  import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+  import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
   import dayjs from 'dayjs';
   import { ReloadOutlined } from '@ant-design/icons-vue';
   import { message } from 'ant-design-vue';
@@ -202,8 +202,19 @@
     return items.length ? [...new Set(items)] : ['盘中信号可能随行情变化，仅在结果有效期内作为人工参考。'];
   });
 
-  onMounted(() => { tickTimer = window.setInterval(() => { nowTick.value = Date.now(); }, 1000); });
-  onBeforeUnmount(() => { if (tickTimer) window.clearInterval(tickTimer); });
+  function startTickTimer() {
+    if (tickTimer) return;
+    nowTick.value = Date.now();
+    tickTimer = window.setInterval(() => { nowTick.value = Date.now(); }, 1000);
+  }
+  function stopTickTimer() {
+    if (tickTimer) window.clearInterval(tickTimer);
+    tickTimer = null;
+  }
+  onMounted(startTickTimer);
+  onActivated(startTickTimer);
+  onDeactivated(stopTickTimer);
+  onBeforeUnmount(stopTickTimer);
   watch(() => props.securityId, () => { result.value = null; latestAdoption.value = null; recentAdoptions.value = []; });
 
   async function loadDecision(forceRefresh) {

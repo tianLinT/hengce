@@ -2,6 +2,7 @@ package net.lab1024.sa.admin.module.business.quant.market.domain.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
@@ -50,6 +51,9 @@ public class QuantKlineSyncDetailEntity {
      * 同步失败时的错误信息。
      */
     private String errorMessage;
+    /** 根据失败类型生成的下一步处理建议，不落库，避免改变既有升级结构。 */
+    @TableField(exist = false)
+    private String retrySuggestion;
     /**
      * 任务或明细开始时间。
      */

@@ -4,6 +4,7 @@
       <div><span>{{ today }}</span><h1>{{ session.displayName }}，{{ greeting }}</h1><p>今日市场、持仓、风险与系统状态已汇总</p></div>
       <SafetyCertificateFilled :class="riskAllowed ? 'safe' : 'blocked'" />
     </section>
+    <StateBlock v-if="!loading && homeRequestFailed" type="error" title="首页数据暂时不可用" description="网络或行情服务没有返回数据，已有本地内容不会被清空。" action-text="重新加载" @action="load" />
 
     <PageSection title="今日市场" :description="quoteTime">
       <div class="index-scroll">
@@ -98,6 +99,12 @@ const monitor = reactive({ riskGate: null, dataHealth: {}, taskHealth: {}, alert
 const notification = reactive({});
 const notificationHistory = ref([]);
 const notificationSilences = ref([]);
+const failedRequests = ref(0);
+const primaryRequestsFailed = ref(0);
+function homeCacheKey() {
+  const userKey = session.user?.employeeId || session.user?.loginName || 'anonymous';
+  return `hengce-mobile-home-cache-v1:${userKey}`;
+}
 const today = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date());
 const greeting = computed(() => { const hour = new Date().getHours(); if (hour < 6) return '夜深了'; if (hour < 12) return '上午好'; if (hour < 14) return '中午好'; if (hour < 18) return '下午好'; return '晚上好'; });
 const positions = computed(() => [...(portfolio.positions || [])].sort((a, b) => Number(b.marketValue || 0) - Number(a.marketValue || 0)));
@@ -106,6 +113,7 @@ const riskReason = computed(() => monitor.riskGate?.reasons?.[0]?.message || '�
 const openAlerts = computed(() => (monitor.alerts || []).filter((item) => item.alertStatus !== 'RESOLVED'));
 const quoteTime = computed(() => indexQuotes.value[0]?.quoteTime ? `更新 ${String(indexQuotes.value[0].quoteTime).replace('T', ' ').slice(5, 16)}` : '等待行情更新');
 const latestNotification = computed(() => notificationHistory.value[0]);
+const homeRequestFailed = computed(() => primaryRequestsFailed.value === 2);
 const notificationTone = computed(() => notification.enabledFlag ? 'on' : notification.verifiedFlag || notification.bindingId ? 'paused' : 'off');
 const notificationHeadline = computed(() => notification.enabledFlag ? '提醒已启用' : notification.verifiedFlag ? '提醒已暂停' : notification.bindingId ? '已绑定待测试' : '尚未绑定提醒');
 const notificationSummary = computed(() => notification.enabledFlag ? '微信消息通道正常' : notification.bindingId ? '已绑定但未启用，建议测试或开启' : '绑定后可接收持仓研究和风险提示');
@@ -132,16 +140,67 @@ const quick = [
   { title: '持仓提醒', note: '微信研究与风险提示', path: '/notifications', icon: NotificationOutlined },
   { title: '运行监控', note: '告警和风险门禁', path: '/monitor', icon: SafetyCertificateFilled },
 ];
+let loadVersion = 0;
 async function load() {
+  const currentVersion = ++loadVersion;
   loading.value = true;
-  const [overview, quotes, health, noticeStatus, noticeHistory, noticeSilence] = await Promise.allSettled([quantApi.overview(false), quantApi.indexQuotes(), quantApi.monitor(), quantApi.notificationSelf(), quantApi.notificationHistory(3), quantApi.notificationTodaySilences()]);
+  failedRequests.value = 0;
+  // 首屏只等待本地账户与风控摘要；行情、通知属于增强内容，延后加载。
+  const [overview, health] = await Promise.allSettled([quantApi.overview(false), quantApi.monitor()]);
+  if (currentVersion !== loadVersion) return;
+  primaryRequestsFailed.value = [overview, health].filter((item) => item.status === 'rejected').length;
+  failedRequests.value = primaryRequestsFailed.value;
   if (overview.status === 'fulfilled') Object.assign(portfolio, overview.value.data || {});
-  if (quotes.status === 'fulfilled') indexQuotes.value = quotes.value.data || [];
   if (health.status === 'fulfilled') Object.assign(monitor, health.value.data || {});
+  persistHomeCache();
+  loading.value = false;
+  // 让首屏先完成一次绘制，再请求第三方行情和通知历史。
+  setTimeout(() => loadSecondary(currentVersion), 0);
+}
+async function loadSecondary(currentVersion) {
+  const [quotes, noticeStatus, noticeHistory, noticeSilence] = await Promise.allSettled([
+    quantApi.indexQuotes(),
+    quantApi.notificationSelf(),
+    quantApi.notificationHistory(3),
+    quantApi.notificationTodaySilences(),
+  ]);
+  if (currentVersion !== loadVersion) return;
+  failedRequests.value += [quotes, noticeStatus, noticeHistory, noticeSilence]
+    .filter((item) => item.status === 'rejected').length;
+  if (quotes.status === 'fulfilled') indexQuotes.value = quotes.value.data || [];
   if (noticeStatus.status === 'fulfilled') Object.assign(notification, noticeStatus.value.data || {});
   if (noticeHistory.status === 'fulfilled') notificationHistory.value = noticeHistory.value.data || [];
   if (noticeSilence.status === 'fulfilled') notificationSilences.value = noticeSilence.value.data || [];
-  loading.value = false;
+  persistHomeCache();
+}
+function persistHomeCache() {
+  try {
+    sessionStorage.setItem(homeCacheKey(), JSON.stringify({
+      savedAt: Date.now(),
+      indexQuotes: indexQuotes.value,
+      portfolio: { ...portfolio, positions: portfolio.positions || [] },
+      monitor: { ...monitor, alerts: monitor.alerts || [] },
+      notification: { ...notification },
+      notificationHistory: notificationHistory.value,
+      notificationSilences: notificationSilences.value,
+    }));
+  } catch (e) {
+    // Storage may be unavailable in private browsing; live requests remain the source of truth.
+  }
+}
+function restoreHomeCache() {
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(homeCacheKey()) || 'null');
+    if (!cached || Date.now() - Number(cached.savedAt || 0) > 5 * 60 * 1000) return;
+    indexQuotes.value = cached.indexQuotes || [];
+    Object.assign(portfolio, cached.portfolio || {});
+    Object.assign(monitor, cached.monitor || {});
+    Object.assign(notification, cached.notification || {});
+    notificationHistory.value = cached.notificationHistory || [];
+    notificationSilences.value = cached.notificationSilences || [];
+  } catch (e) {
+    // Ignore malformed or unavailable cache and fall back to live data.
+  }
 }
 function openPositionDecision(item) {
   localStorage.setItem('hengce_mobile_security', JSON.stringify(item));
@@ -151,7 +210,10 @@ function taskName(value) { return ({ SUCCESS: '正常', RUNNING: '同步中', FA
 function severityName(value) { return ({ CRITICAL: '严重', WARNING: '警告', INFO: '提示', HIGH: '高', MEDIUM: '中', LOW: '低' }[value] || '提醒'); }
 function auditLabel(value) { return String(value || '').replace(/买入/g, '关注').replace(/卖出/g, '退出观察').replace(/加仓/g, '增强观察').replace(/减仓/g, '降低风险观察').replace(/止损/g, '风险线').replace(/清仓/g, '退出观察').replace(/交易/g, '研究'); }
 function formatNoticeTime(value) { return value ? String(value).replace('T', ' ').slice(5, 16) : '--'; }
-onMounted(load);
+onMounted(() => {
+  restoreHomeCache();
+  load();
+});
 </script>
 
 <style scoped>

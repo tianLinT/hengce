@@ -10,10 +10,20 @@
 
 import { createApp } from 'vue';
 import Antd, { message } from 'ant-design-vue';
-import * as antIcons from '@ant-design/icons-vue';
+import {
+  AlertOutlined, AliwangwangOutlined, AntDesignOutlined, ApartmentOutlined, ApiOutlined,
+  AppstoreAddOutlined, AppstoreOutlined, AuditOutlined, BankOutlined, BarChartOutlined,
+  BarcodeOutlined, BellOutlined, BorderInnerOutlined, ClearOutlined, CodepenCircleOutlined,
+  CoffeeOutlined, ConsoleSqlOutlined, CopyOutlined, DashboardOutlined, ExperimentOutlined,
+  FallOutlined, FileProtectOutlined, FileSearchOutlined, FileWordOutlined, FireOutlined,
+  FolderOpenOutlined, FolderViewOutlined, FundOutlined, HeartOutlined, HomeOutlined,
+  LineChartOutlined, LockOutlined, LoginOutlined, NodeCollapseOutlined, NotificationOutlined,
+  NumberOutlined, ReadOutlined, ReloadOutlined, RiseOutlined, SafetyCertificateOutlined,
+  SafetyOutlined, SearchOutlined, SettingOutlined, ShopOutlined, SlidersOutlined, SoundOutlined,
+  StarOutlined, StockOutlined, ThunderboltOutlined, UserAddOutlined, UserSwitchOutlined,
+  VideoCameraOutlined,
+} from '@ant-design/icons-vue';
 import lodash from 'lodash';
-import JsonViewer from 'vue3-json-viewer';
-import 'vue3-json-viewer/dist/index.css';
 import App from './App.vue';
 import { smartSentry } from '/@/lib/smart-sentry';
 import { loginApi } from '/@/api/system/login-api';
@@ -30,6 +40,23 @@ import 'vue3-tabs-chrome/dist/vue3-tabs-chrome.css';
 import '/@/theme/index.less';
 import { localRead } from '/@/utils/local-util.js';
 import LocalStorageKeyConst from '/@/constants/local-storage-key-const.js';
+
+// Menu icons are resolved dynamically from the database. Keep this registry
+// limited to icons used by menus; the admin icon picker loads the full library
+// only when that screen is opened.
+const antIcons = {
+  AlertOutlined, AliwangwangOutlined, AntDesignOutlined, ApartmentOutlined, ApiOutlined,
+  AppstoreAddOutlined, AppstoreOutlined, AuditOutlined, BankOutlined, BarChartOutlined,
+  BarcodeOutlined, BellOutlined, BorderInnerOutlined, ClearOutlined, CodepenCircleOutlined,
+  CoffeeOutlined, ConsoleSqlOutlined, CopyOutlined, DashboardOutlined, ExperimentOutlined,
+  FallOutlined, FileProtectOutlined, FileSearchOutlined, FileWordOutlined, FireOutlined,
+  FolderOpenOutlined, FolderViewOutlined, FundOutlined, HeartOutlined, HomeOutlined,
+  LineChartOutlined, LockOutlined, LoginOutlined, NodeCollapseOutlined, NotificationOutlined,
+  NumberOutlined, ReadOutlined, ReloadOutlined, RiseOutlined, SafetyCertificateOutlined,
+  SafetyOutlined, SearchOutlined, SettingOutlined, ShopOutlined, SlidersOutlined, SoundOutlined,
+  StarOutlined, StockOutlined, ThunderboltOutlined, UserAddOutlined, UserSwitchOutlined,
+  VideoCameraOutlined,
+};
 
 /*
  * -------------------- ※ 着重 解释说明下main.js的初始化逻辑 begin ※ --------------------
@@ -66,7 +93,7 @@ async function getLoginInfo() {
 
 function initVue() {
   let vueApp = createApp(App);
-  let app = vueApp.use(router).use(store).use(i18n).use(Antd).use(smartEnumPlugin, constantsInfo).use(privilegePlugin).use(JsonViewer);
+  let app = vueApp.use(router).use(store).use(i18n).use(Antd).use(smartEnumPlugin, constantsInfo).use(privilegePlugin);
   //注入权限
   app.directive('privilege', {
     mounted(el, binding) {

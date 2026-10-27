@@ -132,6 +132,7 @@ export function formatPatternTooltip(params) {
   return [
     `<div class="kline-tooltip-title"><strong>${scenario}</strong><span>情景分析</span></div>`,
     `<div class="kline-tooltip-row"><span>节点</span><strong>${point.label || '--'}</strong></div>`,
+    `<div class="kline-tooltip-row"><span>周期</span><strong>${Number(point.futureBars) > 0 ? `T+${point.futureBars}` : '当前'}</strong></div>`,
     `<div class="kline-tooltip-row"><span>价格</span><strong style="color:${item.color || TERMINAL_TEXT}">${formatPrice(point.price)}</strong></div>`,
   ].join('');
 }

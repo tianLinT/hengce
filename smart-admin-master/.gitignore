@@ -23,3 +23,24 @@ target/
 **/node_modules
 **/.vscode
 
+### Local dependency caches ###
+.pnpm-store/
+**/.venv/
+**/__pycache__/
+*.py[cod]
+
+### Runtime output ###
+*.log
+*.log.gz
+**/logs/
+**/runtime/
+artifacts/*.log
+artifacts/logs/
+artifacts/runtime/
+
+### Local backups ###
+backup/
+
+### Local release archives ###
+/release/
+

@@ -21,6 +21,16 @@ export const useSessionStore = defineStore('mobile-session', {
       this.user = {};
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(USER_KEY);
+      try {
+        ['hengce-mobile-home-cache-v1:', 'hengce-mobile-watchlist-cache-v1:'].forEach((prefix) => {
+          for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
+            const key = sessionStorage.key(index);
+            if (key?.startsWith(prefix)) sessionStorage.removeItem(key);
+          }
+        });
+      } catch (e) {
+        // Ignore storage restrictions; the authentication state is still cleared.
+      }
     },
   },
 });

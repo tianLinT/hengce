@@ -18,6 +18,11 @@
             <a-tag :color="marketStatusMeta.color">{{ marketStatusMeta.label }}</a-tag>
           </div>
           <small>{{ activePeriodLabel }} · {{ activeChartType === 'line' ? '折线' : 'K线' }}</small>
+          <div class="market-context-line">
+            <span>{{ security?.industryName || '行业未覆盖' }}</span>
+            <span v-if="security?.conceptNames"> · {{ security.conceptNames }}</span>
+            <span v-else class="context-missing"> · 概念未覆盖</span>
+          </div>
         </div>
         <div class="live-price">
           <strong :class="priceClass(displayChangeAmount)">{{ formatChartPrice(displayPrice) }}</strong>
@@ -183,12 +188,28 @@
         v-if="patternVisible"
         :analysis="patternAnalysis"
         :loading="patternLoading"
+        :review-saving="patternReviewSaving"
+        :forward-backfilling="patternForwardBackfilling"
+        :review-summary="patternReviewSummary"
+        :review-summary-loading="patternReviewSummaryLoading"
         :scenario-visibility="patternScenarioVisibility"
         @toggle-scenario="togglePatternScenario"
         @refresh="loadPatternAnalysis(true)"
         @convert="convertPatternToDrawings"
+        @save-review="savePatternManualReview"
+        @backfill-review="backfillPatternManualReview"
+        @show-review-summary="loadPatternReviewSummary"
         @close="closePatternAnalysis"
       />
+      <a-alert
+        v-if="patternError"
+        class="pattern-error"
+        type="warning"
+        show-icon
+        :message="patternError"
+      >
+        <template #action><a-button size="small" @click="loadPatternAnalysis(true)">重新研判</a-button></template>
+      </a-alert>
 
       <div v-show="viewMode === 'history'" class="chart-stage">
         <a-spin :spinning="loading && !historyRows.length">
@@ -217,7 +238,7 @@
 </template>
 
 <script setup>
-  import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+  import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue';
   import { Modal, message } from 'ant-design-vue';
   import { CheckOutlined, CloudDownloadOutlined, DownOutlined, EditOutlined, ExperimentOutlined, LineChartOutlined, RadarChartOutlined, SettingOutlined, StockOutlined, SyncOutlined } from '@ant-design/icons-vue';
   import * as echarts from 'echarts';
@@ -312,6 +333,7 @@
   let historyChart;
   let minuteChart;
   let realtimeTimer;
+  let componentActive = true;
   const userStore = useUserStore();
   const drawingPanelOpen = ref(false);
   const drawingState = ref({
@@ -330,9 +352,15 @@
   const patternPanelOpen = ref(false);
   const patternRequestedByUser = ref(false);
   const patternLoading = ref(false);
+  const patternReviewSaving = ref(false);
+  const patternForwardBackfilling = ref(false);
+  const patternReviewSummaryLoading = ref(false);
+  const patternReviewSummary = ref();
+  const patternError = ref('');
   const patternAnalysis = ref();
   const patternContextKey = ref('');
   const patternScenarioVisibility = ref({ MAIN: true, ALTERNATE: true, INVALID: true });
+  let patternRequestVersion = 0;
 
   const historyRows = computed(() => buildHistoryRows(dataList.value, historyPeriod.value));
   const minuteRows = computed(() => withIndicators(addMinuteMetrics(minuteBars.value, realtimeQuote.value?.prevClose)));
@@ -686,9 +714,11 @@ const marketStatusMeta = computed(() => {
   }
 
   function resetPatternAnalysis() {
+    patternRequestVersion += 1;
     patternRequestedByUser.value = false;
     patternPanelOpen.value = false;
     patternAnalysis.value = undefined;
+    patternError.value = '';
     patternContextKey.value = '';
     patternScenarioVisibility.value = { MAIN: true, ALTERNATE: true, INVALID: true };
   }
@@ -716,10 +746,23 @@ const marketStatusMeta = computed(() => {
       nextTick(renderHistoryChart);
       return;
     }
+    const currentRequestVersion = ++patternRequestVersion;
+    const requestSecurityId = security.value.securityId;
+    const requestPeriod = historyPeriod.value;
+    const requestAdjustType = adjustType.value;
     patternLoading.value = true;
+    patternError.value = '';
     try {
-      const result = await quantApi.analyzeKlinePattern({ securityId: security.value.securityId, adjustType: adjustType.value, period: historyPeriod.value, count: 600 });
+      const result = await quantApi.analyzeKlinePattern({ securityId: requestSecurityId, adjustType: requestAdjustType, period: requestPeriod, count: 600 });
+      if (currentRequestVersion !== patternRequestVersion || currentPatternContextKey() !== contextKey) return;
       patternAnalysis.value = result.data;
+      if (result.data?.industryName || result.data?.conceptNames) {
+        security.value = {
+          ...security.value,
+          industryName: result.data.industryName || security.value.industryName,
+          conceptNames: result.data.conceptNames || security.value.conceptNames,
+        };
+      }
       patternContextKey.value = contextKey;
       patternScenarioVisibility.value = { MAIN: true, ALTERNATE: true, INVALID: true };
       patternPanelOpen.value = true;
@@ -727,11 +770,15 @@ const marketStatusMeta = computed(() => {
       await nextTick();
       renderHistoryChart();
     } catch (error) {
-      patternRequestedByUser.value = false;
-      patternPanelOpen.value = false;
+      if (currentRequestVersion !== patternRequestVersion) return;
+      patternError.value = '形态研判暂时失败，已保留上一份结果。';
+      if (!patternAnalysis.value) {
+        patternRequestedByUser.value = false;
+        patternPanelOpen.value = false;
+      }
       smartSentry.captureError(error);
     } finally {
-      patternLoading.value = false;
+      if (currentRequestVersion === patternRequestVersion) patternLoading.value = false;
     }
   }
 
@@ -767,6 +814,70 @@ const marketStatusMeta = computed(() => {
       drawingManager.setTool('select');
       message.success('已转为 ' + count + ' 个可编辑画线');
       nextTick(resizeCharts);
+    }
+  }
+
+  async function savePatternManualReview() {
+    if (!security.value?.securityId || !patternAnalysis.value || patternReviewSaving.value) return;
+    patternReviewSaving.value = true;
+    try {
+      const response = await quantApi.saveKlinePatternManualReview({
+        securityId: security.value.securityId,
+        symbol: security.value.symbol,
+        securityName: security.value.securityName,
+        securityType: security.value.securityType,
+        period: historyPeriod.value,
+        adjustType: adjustType.value,
+        analysisDate: patternAnalysis.value.latestTradeDate || latestHistory.value?.tradeDate,
+        reviewAction: patternAnalysis.value.reviewConclusion === 'RISK' ? 'WATCH' : 'TRACK',
+        reviewNote: patternAnalysis.value.reviewConclusionLabel || 'K线智能形态研判留痕',
+        analysis: patternAnalysis.value,
+      });
+      const data = response?.data || {};
+      if (data.storageAvailable === false) {
+        message.warning(data.message || 'K线形态复核留痕暂不可用，请先执行相关SQL');
+      } else {
+        message.success(data.message || '已保存K线形态复核留痕');
+      }
+    } catch (error) {
+      message.error('保存K线形态复核留痕失败');
+      smartSentry.captureError(error);
+    } finally {
+      patternReviewSaving.value = false;
+    }
+  }
+
+  async function backfillPatternManualReview() {
+    if (patternForwardBackfilling.value) return;
+    patternForwardBackfilling.value = true;
+    try {
+      const response = await quantApi.backfillKlinePatternManualReview(100);
+      const data = response?.data || {};
+      if (data.storageAvailable === false) {
+        message.warning(data.message || 'K线形态复核前向字段暂不可用，请先执行相关SQL');
+      } else {
+        message.success(data.message || `已回填${data.updatedCount || 0}条K线形态复核表现`);
+        if ((data.notes || []).length) message.info(data.notes[0]);
+      }
+    } catch (error) {
+      message.error('回填K线形态复核表现失败');
+      smartSentry.captureError(error);
+    } finally {
+      patternForwardBackfilling.value = false;
+    }
+  }
+
+  async function loadPatternReviewSummary(filter = {}) {
+    if (patternReviewSummaryLoading.value) return;
+    patternReviewSummaryLoading.value = true;
+    try {
+      const response = await quantApi.getKlinePatternManualReviewSummary({ limit: 500, ...filter });
+      patternReviewSummary.value = response?.data || {};
+    } catch (error) {
+      patternReviewSummary.value = { storageAvailable: false, note: '读取历史跟踪结果失败' };
+      smartSentry.captureError(error);
+    } finally {
+      patternReviewSummaryLoading.value = false;
     }
   }
 
@@ -952,7 +1063,8 @@ const marketStatusMeta = computed(() => {
   }
 
   function appendHistoryProjectionSpace(values, period) {
-    const count = { day: 24, week: 16, month: 12, quarter: 6, year: 3 }[period] || 0;
+    // 保证 T+5/T+10/T+20 三档条件路径都有独立的横轴位置。
+    const count = { day: 24, week: 24, month: 24, quarter: 20, year: 20 }[period] || 0;
     if (!count || !values.length) return [...values];
     const result = [...values];
     const last = String(values[values.length - 1] || '');
@@ -1363,8 +1475,9 @@ const marketStatusMeta = computed(() => {
 
   function startRealtimeTimer() {
     stopRealtimeTimer();
+    if (!componentActive) return;
     realtimeTimer = window.setInterval(() => {
-      if (!visible.value || document.hidden || viewMode.value === 'history' || !isRealtimeWindow()) return;
+      if (!componentActive || !visible.value || document.hidden || viewMode.value === 'history' || !isRealtimeWindow()) return;
       loadRealtimeData(false);
     }, 5000);
   }
@@ -1380,8 +1493,17 @@ const marketStatusMeta = computed(() => {
     drawingManager.render();
   }
 
-  onMounted(() => window.addEventListener('resize', resizeCharts));
+  onMounted(() => { componentActive = true; window.addEventListener('resize', resizeCharts); });
+  onActivated(() => {
+    componentActive = true;
+    if (visible.value) startRealtimeTimer();
+  });
+  onDeactivated(() => {
+    componentActive = false;
+    stopRealtimeTimer();
+  });
   onBeforeUnmount(() => {
+    componentActive = false;
     stopRealtimeTimer();
     if (drawingSaveTimer) clearTimeout(drawingSaveTimer);
     window.removeEventListener('resize', resizeCharts);
@@ -1410,6 +1532,8 @@ const marketStatusMeta = computed(() => {
   .identity-line > span:not(.market-dot) { color: #8f9aaa; font-size: 12px; }
   .identity-line :deep(.ant-tag) { margin-inline-end: 0; border-radius: 999px; }
   .instrument-identity small { display: block; margin-top: 9px; color: #778393; }
+  .market-context-line { display: flex; gap: 4px; margin-top: 5px; overflow: hidden; color: #a0abb7; font-size: 11px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+  .market-context-line .context-missing { color: #d59b3f; }
   .market-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: #68717d; }
   .market-dot.online { background: #ff3b3b; box-shadow: 0 0 0 5px rgba(255,59,59,.11); }
   .market-dot.waiting { background: #f4c20d; box-shadow: 0 0 0 5px rgba(244,194,13,.1); }
@@ -1431,8 +1555,8 @@ const marketStatusMeta = computed(() => {
   .period-tab:hover { border-color: #4fa8d8; color: #fff; background: #2b333d; }
   .period-tab.active { border-color: #29b6f6; color: #fff; background: linear-gradient(135deg, #126b98, #0f89bd); box-shadow: 0 6px 16px rgba(41,182,246,.18); }
   .more-period-tab { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 84px; }
-  .terminal-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; }
-  .toolbar-group { display: inline-flex; align-items: center; gap: 5px; min-height: 31px; padding: 3px 5px; border: 1px solid rgba(63,73,86,.86); border-radius: 10px; background: linear-gradient(180deg, rgba(39,45,54,.96), rgba(29,34,42,.96)); box-shadow: inset 0 1px 0 rgba(255,255,255,.035); }
+  .terminal-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; min-width: 0; }
+  .toolbar-group { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; min-height: 31px; padding: 3px 5px; border: 1px solid rgba(63,73,86,.86); border-radius: 10px; background: linear-gradient(180deg, rgba(39,45,54,.96), rgba(29,34,42,.96)); box-shadow: inset 0 1px 0 rgba(255,255,255,.035); white-space: nowrap; }
   .toolbar-label { padding: 0 4px 0 3px; color: #788493; font-size: 11px; line-height: 1; white-space: nowrap; }
   .data-group { padding-left: 7px; }
   .refresh-group { padding: 3px; }
@@ -1447,11 +1571,13 @@ const marketStatusMeta = computed(() => {
   .source-badge { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border: 1px solid #37414c; border-radius: 999px; color: #93a0ad; font-size: 11px; background: rgba(255,255,255,.02); white-space: nowrap; }
   .cache-badge { height: 24px; padding: 0 9px; border: 1px solid #42402d; border-radius: 999px; color: #f0b849; font-size: 11px; line-height: 22px; background: rgba(240,184,73,.08); white-space: nowrap; }
   .source-badge i { width: 6px; height: 6px; border-radius: 50%; background: #00d16f; box-shadow: 0 0 0 3px rgba(0,209,111,.12); }
-  .chart-type-switch { display: flex; overflow: hidden; border: 1px solid #3a4049; border-radius: 8px; background: #20262e; }
-  .chart-type-switch :deep(.ant-btn) { width: 31px; height: 25px; border-radius: 0; color: #89929d; }
+  .chart-type-switch { display: inline-flex; flex: 0 0 auto; overflow: hidden; border: 1px solid #3a4049; border-radius: 8px; background: #20262e; }
+  .chart-type-switch :deep(.ant-btn) { flex: 0 0 31px; width: 31px; min-width: 31px; height: 25px; padding: 0 !important; border-radius: 0; color: #89929d; }
   .chart-type-switch :deep(.ant-btn + .ant-btn) { border-left: 1px solid #3a4049; }
   .chart-type-switch :deep(.ant-btn.active) { color: #38bdf8; background: linear-gradient(180deg, #263d4b, #21323d); }
-  .tool-icon { width: 29px; height: 25px; border-radius: 8px; color: #a7afb9 !important; }
+  .analysis-group, .refresh-group { flex: 0 0 auto; gap: 4px; }
+  .tool-icon { display: inline-flex; flex: 0 0 30px; align-items: center; justify-content: center; width: 30px; min-width: 30px; height: 28px; min-height: 28px; padding: 0 !important; border-radius: 8px; color: #a7afb9 !important; line-height: 1; }
+  .tool-icon :deep(.anticon) { flex: 0 0 auto; line-height: 1; }
   .tool-icon:hover { color: #38bdf8 !important; background: #27313c !important; }
   .tool-icon.active { color: #38bdf8 !important; background: #243a48 !important; box-shadow: inset 0 0 0 1px rgba(56,189,248,.18); }
   .analysis-strip { display: grid; grid-template-columns: minmax(410px, 1.35fr) minmax(360px, 1fr); gap: 10px; padding: 10px 12px; border-bottom: 1px solid #2d323a; background: linear-gradient(180deg, #171a20 0%, #15181d 100%); }
@@ -1476,6 +1602,7 @@ const marketStatusMeta = computed(() => {
   .market-terminal.drawing-open .kline-chart { height: calc(100vh - 322px); min-height: 500px; }
   .market-terminal.pattern-open .kline-chart { height: calc(100vh - 368px); min-height: 450px; }
   .market-terminal.drawing-open.pattern-open .kline-chart { height: calc(100vh - 410px); min-height: 420px; }
+  .pattern-error { margin: 8px 12px 0; }
   .chart-empty { height: 520px; padding-top: 150px; background: #16181d; }
   .chart-empty :deep(.ant-empty-description) { color: #727c88; }
   .drawing-sync-strip { display: flex; align-items: center; gap: 10px; height: 25px; padding: 0 14px; border-bottom: 1px solid #30353d; background: #1d2128; font-size: 11px; }

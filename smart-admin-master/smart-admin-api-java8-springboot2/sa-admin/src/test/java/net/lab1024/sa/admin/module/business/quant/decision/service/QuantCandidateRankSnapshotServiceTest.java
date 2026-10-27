@@ -53,6 +53,7 @@ class QuantCandidateRankSnapshotServiceTest {
         row.setSecurityId(2L);
         row.setStrategyKey("ACTIVE:31");
         row.setSecurityType("ETF");
+        row.setQuoteDate(quoteDate.minusDays(1));
         when(snapshotDao.selectHistory(eq(7L), eq("ACTIVE:31"), eq("ETF"),
                 eq(quoteDate.minusDays(90)), eq(quoteDate.minusDays(1)), eq(Arrays.asList(2L, 3L))))
                 .thenReturn(Collections.singletonList(row));
@@ -63,6 +64,70 @@ class QuantCandidateRankSnapshotServiceTest {
         assertTrue(result.isStorageAvailable());
         assertEquals(1, result.getHistories().size());
         assertEquals(row, result.getHistories().get(2L).get(0));
+    }
+
+    @Test
+    void historyMustIgnoreAnomalousFutureSnapshotReturnedByStorage() {
+        LocalDate quoteDate = LocalDate.of(2026, 8, 29);
+        QuantCandidateRankSnapshotEntity future = new QuantCandidateRankSnapshotEntity();
+        future.setSecurityId(2L);
+        future.setQuoteDate(quoteDate.plusDays(1));
+        QuantCandidateRankSnapshotEntity current = new QuantCandidateRankSnapshotEntity();
+        current.setSecurityId(2L);
+        current.setQuoteDate(quoteDate.minusDays(1));
+        when(snapshotDao.selectHistory(any(), any(), any(), any(), any(), anyList()))
+                .thenReturn(Arrays.asList(future, current));
+
+        QuantCandidateRankSnapshotService.HistoryResult result = service.load(
+                7L, "ACTIVE:31", "ETF", quoteDate, Collections.singletonList(2L));
+
+        assertTrue(result.isStorageAvailable());
+        assertEquals(Collections.singletonList(current), result.getHistories().get(2L));
+    }
+
+    @Test
+    void historyMustIgnoreMalformedAndOutOfWindowSnapshotsReturnedByStorage() {
+        LocalDate quoteDate = LocalDate.of(2026, 8, 29);
+        QuantCandidateRankSnapshotEntity missingDate = new QuantCandidateRankSnapshotEntity();
+        missingDate.setSecurityId(2L);
+        QuantCandidateRankSnapshotEntity tooOld = new QuantCandidateRankSnapshotEntity();
+        tooOld.setSecurityId(2L);
+        tooOld.setQuoteDate(quoteDate.minusDays(91));
+        QuantCandidateRankSnapshotEntity unrelated = new QuantCandidateRankSnapshotEntity();
+        unrelated.setSecurityId(99L);
+        unrelated.setQuoteDate(quoteDate.minusDays(1));
+        QuantCandidateRankSnapshotEntity valid = new QuantCandidateRankSnapshotEntity();
+        valid.setSecurityId(2L);
+        valid.setQuoteDate(quoteDate.minusDays(1));
+        when(snapshotDao.selectHistory(any(), any(), any(), any(), any(), anyList()))
+                .thenReturn(Arrays.asList(missingDate, tooOld, unrelated, valid));
+
+        QuantCandidateRankSnapshotService.HistoryResult result = service.load(
+                7L, "ACTIVE:31", "ETF", quoteDate, Collections.singletonList(2L));
+
+        assertTrue(result.isStorageAvailable());
+        assertEquals(Collections.singletonList(valid), result.getHistories().get(2L));
+        assertFalse(result.getHistories().containsKey(99L));
+    }
+
+    @Test
+    void historyMustBeSortedNewestFirstWhenStorageReturnsRowsOutOfOrder() {
+        LocalDate quoteDate = LocalDate.of(2026, 8, 29);
+        QuantCandidateRankSnapshotEntity older = new QuantCandidateRankSnapshotEntity();
+        older.setSecurityId(2L);
+        older.setQuoteDate(quoteDate.minusDays(5));
+        older.setSnapshotId(10L);
+        QuantCandidateRankSnapshotEntity newer = new QuantCandidateRankSnapshotEntity();
+        newer.setSecurityId(2L);
+        newer.setQuoteDate(quoteDate.minusDays(1));
+        newer.setSnapshotId(11L);
+        when(snapshotDao.selectHistory(any(), any(), any(), any(), any(), anyList()))
+                .thenReturn(Arrays.asList(older, newer));
+
+        QuantCandidateRankSnapshotService.HistoryResult result = service.load(
+                7L, "ACTIVE:31", "ETF", quoteDate, Collections.singletonList(2L));
+
+        assertEquals(Arrays.asList(newer, older), result.getHistories().get(2L));
     }
 
     @Test

@@ -132,4 +132,40 @@ class QuantOpsHealthServiceTest {
         assertEquals("STORAGE_UNAVAILABLE", result.getStatus());
         assertFalse(result.getObservationStarted());
     }
+
+    @Test
+    void sqlUpgradeLedgerMapsRecentRowsWithoutExposingScriptPath() {
+        Map<String, Object> row = new HashMap<>();
+        row.put("record_id", 7L);
+        row.put("script_name", "20261012-smart-insight.sql");
+        row.put("script_checksum", "0123456789abcdef0123456789abcdef");
+        row.put("upgrade_version", "V62");
+        row.put("execute_status", "SUCCESS");
+        row.put("operator_name", "ubuntu");
+        row.put("host_name", "quant-prod");
+        row.put("start_time", Timestamp.valueOf("2026-10-12 18:00:00"));
+        row.put("finish_time", Timestamp.valueOf("2026-10-12 18:00:02"));
+        row.put("duration_millis", 2000L);
+        row.put("message", "applied");
+        when(jdbcTemplate.queryForList(anyString())).thenReturn(Collections.singletonList(row));
+
+        QuantMonitorOverviewVO.SqlUpgradeLedger result = service.sqlUpgradeLedger();
+
+        assertTrue(result.getStorageAvailable());
+        assertEquals(1, result.getRecords().size());
+        assertEquals("V62", result.getRecords().get(0).getUpgradeVersion());
+        assertEquals(LocalDateTime.of(2026, 10, 12, 18, 0, 2), result.getRecords().get(0).getFinishTime());
+    }
+
+    @Test
+    void missingSqlUpgradeLedgerTableMustDegradeWithoutThrowing() {
+        when(jdbcTemplate.queryForList(anyString()))
+                .thenThrow(new DataAccessResourceFailureException("table does not exist"));
+
+        QuantMonitorOverviewVO.SqlUpgradeLedger result = service.sqlUpgradeLedger();
+
+        assertFalse(result.getStorageAvailable());
+        assertTrue(result.getMessage().contains("建表 SQL"));
+        assertTrue(result.getRecords().isEmpty());
+    }
 }

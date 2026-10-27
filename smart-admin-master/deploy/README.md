@@ -484,6 +484,8 @@ bash scripts/post-deploy-verify.sh --public-url https://hengce.cloud
 bash scripts/daily-db-backup.sh
 cat backups/LATEST_DB_BACKUP
 
+手工执行 `bash scripts/backup.sh` 也会在正式落盘前校验最小体积和 gzip 完整性，并输出 SHA-256；成功后会更新 `backups/LATEST_DB_BACKUP`，中断的导出不会留下可误用的正式备份文件。
+
 # 停止和启动
 docker compose stop
 docker compose start

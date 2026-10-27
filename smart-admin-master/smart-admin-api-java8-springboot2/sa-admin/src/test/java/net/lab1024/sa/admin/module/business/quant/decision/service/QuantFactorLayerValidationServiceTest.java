@@ -40,6 +40,20 @@ class QuantFactorLayerValidationServiceTest {
     private final QuantFactorLayerValidationService service = new QuantFactorLayerValidationService();
 
     @Test
+    void zeroWeightTechnicalFactorMustStillEnterValidationSnapshot() {
+        QuantDecisionEngine.Metrics metrics = new QuantDecisionEngine.Metrics();
+        metrics.getRawFactorScores().put("VOLUME", 11);
+        metrics.getRawFactorMaxScores().put("VOLUME", 15);
+        Map<String, Integer> scores = new LinkedHashMap<>();
+        Map<String, Integer> maximums = new LinkedHashMap<>();
+
+        service.appendIndependentTechnicalScores(metrics, scores, maximums);
+
+        assertEquals(11, scores.get("VOLUME").intValue());
+        assertEquals(15, maximums.get("VOLUME").intValue());
+    }
+
+    @Test
     void shouldRouteFundamentalModelsToIndependentDiagnosticSegments() {
         assertEquals("FUNDAMENTAL_FINANCIAL",
                 service.fundamentalSegmentCode(QuantFundamentalFactorScorer.MODEL_FINANCIAL));

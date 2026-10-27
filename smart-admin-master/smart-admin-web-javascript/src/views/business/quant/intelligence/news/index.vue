@@ -28,6 +28,9 @@
       </div>
     </section>
     <a-alert v-for="warning in result.warnings || []" :key="warning" type="warning" show-icon class="warning-note" :message="warning" />
+    <a-alert v-if="errorMessage && items.length" type="warning" show-icon class="warning-note" :message="errorMessage" closable @close="errorMessage = ''">
+      <template #action><a-button size="small" @click="loadNews(true)">重新加载</a-button></template>
+    </a-alert>
 
     <a-spin :spinning="loading">
       <section v-if="items.length" class="news-list">
@@ -55,7 +58,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue';
 import dayjs from 'dayjs';
 import { ExportOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons-vue';
 import { quantApi } from '/@/api/business/quant/quant-api';
@@ -73,6 +76,8 @@ const result = ref({ items: [], warnings: [] });
 const detailVisible = ref(false);
 const selectedItem = ref(null);
 let refreshTimer;
+let pageActive = false;
+let requestVersion = 0;
 const items = computed(() => result.value.items || []);
 const sourceOptions = [
   { label: '聚合资讯', value: 'aggregate' }, { label: '财经资讯', value: 'eastmoney' },
@@ -86,6 +91,7 @@ function cacheKey() {
 }
 async function loadNews(forceRefresh = false) {
   const key = cacheKey();
+  const currentRequestVersion = ++requestVersion;
   const cached = !forceRefresh ? readCache(key) : null;
   if (cached?.data) {
     result.value = cached.data;
@@ -94,6 +100,7 @@ async function loadNews(forceRefresh = false) {
   const keyChanged = currentCacheKey.value !== key;
   const showLoading = forceRefresh || (!cached && (keyChanged || items.value.length === 0));
   if (showLoading) loading.value = true;
+  errorMessage.value = '';
   try {
     const response = await quantApi.getInsightNews({
       keyword: keyword.value.trim() || 'A股',
@@ -103,13 +110,16 @@ async function loadNews(forceRefresh = false) {
       limit: 100,
       forceRefresh,
     });
+    if (currentRequestVersion !== requestVersion) return;
     const data = response.data || { items: [], warnings: [] };
     result.value = data;
     currentCacheKey.value = key;
     cacheMeta.value = { savedAt: 0, stale: false };
     if (hasRows(data, ['items'])) writeCache(key, data);
+  } catch (error) {
+    if (currentRequestVersion === requestVersion) errorMessage.value = '资讯加载失败，已保留上次可用内容，请稍后重试。';
   } finally {
-    if (showLoading) loading.value = false;
+    if (showLoading && currentRequestVersion === requestVersion) loading.value = false;
   }
 }
 function showDetail(item) { selectedItem.value = item; detailVisible.value = true; }
@@ -117,13 +127,33 @@ function formatTime(value) { return String(value || '').replace('T', ' '); }
 function datePart(value) { return formatTime(value).slice(0, 10); }
 function timePart(value) { return formatTime(value).slice(11, 16); }
 function disabledFutureDate(current) { return current && current > dayjs().endOf('day'); }
-onMounted(() => {
-  loadNews();
+function startRefreshTimer() {
+  window.clearInterval(refreshTimer);
+  if (!pageActive) return;
   refreshTimer = window.setInterval(() => {
-    if (!document.hidden) loadNews();
+    if (pageActive && !document.hidden && !loading.value) loadNews();
   }, 60000);
+}
+function stopRefreshTimer() {
+  pageActive = false;
+  requestVersion += 1;
+  loading.value = false;
+  window.clearInterval(refreshTimer);
+  refreshTimer = undefined;
+}
+onMounted(() => {
+  pageActive = true;
+  loadNews();
+  startRefreshTimer();
 });
-onBeforeUnmount(() => window.clearInterval(refreshTimer));
+onActivated(() => {
+  if (pageActive) return;
+  pageActive = true;
+  loadNews();
+  startRefreshTimer();
+});
+onDeactivated(stopRefreshTimer);
+onBeforeUnmount(stopRefreshTimer);
 </script>
 
 <style scoped lang="less">

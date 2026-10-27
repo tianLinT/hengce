@@ -54,6 +54,7 @@
 <script setup>
   import { reactive, ref } from 'vue';
   import { JsonViewer } from 'vue3-json-viewer';
+  import 'vue3-json-viewer/dist/index.css';
   import { operateLogApi } from '/@/api/support/operate-log-api';
   import { smartSentry } from '/@/lib/smart-sentry';
   import { SmartLoading } from '/@/components/framework/smart-loading';

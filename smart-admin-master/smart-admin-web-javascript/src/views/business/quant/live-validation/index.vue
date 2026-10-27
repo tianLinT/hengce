@@ -13,6 +13,9 @@
     </header>
 
     <a-alert type="warning" show-icon message="这里只记录人工在券商端已经完成的成交，不会连接券商或发送委托。错误记录必须作废后重新录入。" />
+    <a-alert v-if="loadError" class="load-error" type="warning" show-icon closable :message="loadError" @close="loadError = ''">
+      <template #action><a-button size="small" @click="load">重新加载</a-button></template>
+    </a-alert>
 
     <a-empty v-if="!overview.paperAccount" class="empty-state" description="请先在个股决策的模拟盘创建模拟账户" />
     <a-empty v-else-if="!overview.account" class="empty-state" description="请先建立小资金验证账户">
@@ -118,7 +121,7 @@
 </template>
 
 <script setup>
-  import { computed, onMounted, reactive, ref } from 'vue';
+  import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue';
   import dayjs from 'dayjs';
   import { message } from 'ant-design-vue';
   import { DownloadOutlined, FileTextOutlined, InboxOutlined, PlusOutlined, ReloadOutlined, SettingOutlined, UploadOutlined } from '@ant-design/icons-vue';
@@ -127,13 +130,15 @@
 
   const blankOverview = () => ({ account: null, paperAccount: null, summary: { warnings: [] }, trades: [], weeklyComparisons: [], paperFills: [], audits: [] });
   const overview = reactive(blankOverview());
-  const loading = ref(false); const saving = ref(false); const activeTab = ref('trades');
+  const loading = ref(false); const saving = ref(false); const activeTab = ref('trades'); const loadError = ref('');
   const accountVisible = ref(false); const tradeVisible = ref(false); const importVisible = ref(false); const voidVisible = ref(false);
   const importFiles = ref([]); const importFile = ref(null);
   const accountForm = reactive({ paperAccountId: null, accountName: '', brokerAlias: '', initialCapital: 100000, capitalStagePct: 5, accountStatus: 'PREPARING', note: '', operationReason: '' });
   const tradeDefaults = () => ({ validationAccountId: null, paperFillId: null, externalTradeId: '', symbol: '', tradeTime: dayjs(), side: 'BUY', quantity: null, price: null, commission: 0, stampDuty: 0, transferFee: 0, otherFee: 0, remark: '' });
   const tradeForm = reactive(tradeDefaults());
   const voidForm = reactive({ liveTradeId: null, securityName: '', side: '', quantity: null, reason: '' });
+  let pageActive = false;
+  let loadRequestVersion = 0;
   const stageOptions = [5, 10, 20, 30, 50].map((value) => ({ label: `${value}%`, value }));
   const statusOptions = [{ label: '准备中', value: 'PREPARING' }, { label: '运行中', value: 'RUNNING' }, { label: '已暂停', value: 'PAUSED' }, { label: '已完成', value: 'COMPLETED' }];
   const sideOptions = [{ label: '买入', value: 'BUY' }, { label: '卖出', value: 'SELL' }];
@@ -150,7 +155,22 @@
   const weeklyColumns = [{ title: '周区间', dataIndex: 'period' }, { title: '匹配/成交', dataIndex: 'match' }, { title: '价格不利偏差', dataIndex: 'averageExecutionDeviationPct' }, { title: '数量完成率', dataIndex: 'averageQuantityCompletionPct' }, { title: '真实成交额', dataIndex: 'actualTurnover' }, { title: '真实费用', dataIndex: 'actualTotalFee' }];
   const auditColumns = [{ title: '时间', dataIndex: 'createTime', width: 170 }, { title: '操作', dataIndex: 'operationType', width: 150 }, { title: '摘要', dataIndex: 'operationSummary' }, { title: '原因', dataIndex: 'reason' }];
 
-  async function load() { loading.value = true; try { Object.assign(overview, blankOverview(), (await quantLiveValidationApi.overview()).data || {}); } catch (error) { smartSentry.captureError(error); } finally { loading.value = false; } }
+  async function load() {
+    const requestVersion = ++loadRequestVersion;
+    loading.value = true;
+    loadError.value = '';
+    try {
+      const data = (await quantLiveValidationApi.overview()).data || {};
+      if (requestVersion !== loadRequestVersion) return;
+      Object.assign(overview, blankOverview(), data);
+    } catch (error) {
+      if (requestVersion !== loadRequestVersion) return;
+      loadError.value = '小资金验证数据加载失败，已保留当前对账结果。';
+      smartSentry.captureError(error);
+    } finally {
+      if (requestVersion === loadRequestVersion) loading.value = false;
+    }
+  }
   function openAccount() { const a = overview.account || {}; Object.assign(accountForm, { paperAccountId: overview.paperAccount?.accountId, accountName: a.accountName || '小资金人工验证', brokerAlias: a.brokerAlias || '', initialCapital: Number(a.initialCapital || overview.paperAccount?.initialCash || 100000), capitalStagePct: a.capitalStagePct || 5, accountStatus: a.accountStatus || 'PREPARING', note: a.note || '', operationReason: '' }); accountVisible.value = true; }
   async function saveAccount() { if (!accountForm.accountName.trim() || !accountForm.operationReason.trim()) return message.warning('请填写账户名称和操作原因'); saving.value = true; try { Object.assign(overview, (await quantLiveValidationApi.saveAccount(accountForm)).data); accountVisible.value = false; message.success('验证账户已保存'); } finally { saving.value = false; } }
   function openTrade() { Object.assign(tradeForm, tradeDefaults(), { validationAccountId: overview.account.validationAccountId }); tradeVisible.value = true; }
@@ -167,7 +187,11 @@
   function pct(value) { return value == null ? '--' : `${Number(value).toFixed(2)}%`; }
   function signedPct(value) { return value == null ? '--' : `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%`; }
   function deviationClass(value) { return Number(value || 0) > 0 ? 'adverse' : Number(value || 0) < 0 ? 'favorable' : ''; }
-  onMounted(load);
+  function deactivatePage() { pageActive = false; loadRequestVersion += 1; loading.value = false; }
+  onMounted(() => { pageActive = true; load(); });
+  onActivated(() => { if (!pageActive) { pageActive = true; load(); } });
+  onDeactivated(deactivatePage);
+  onBeforeUnmount(deactivatePage);
 </script>
 
 <style scoped lang="less">
@@ -175,6 +199,7 @@
   .page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; margin-bottom: 16px; }
   .page-head h1 { margin: 0; font-size: 22px; letter-spacing: 0; } .page-head p { margin: 4px 0 0; color: #707780; }
   .empty-state { padding: 80px 0; }
+  .load-error { margin-top: 10px; }
   .stage-band { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: center; margin-top: 16px; padding: 16px 18px; border: 1px solid #dfe5ea; border-left: 4px solid #1677ff; background: #fff; }
   .stage-band > div, .summary-strip > div { min-width: 0; display: flex; flex-direction: column; } .stage-band span, .summary-strip span { color: #707780; font-size: 12px; }
   .stage-band strong { margin-top: 3px; font-size: 19px; } .stage-band small, .summary-strip small { color: #8b9199; }

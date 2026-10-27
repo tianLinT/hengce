@@ -1,6 +1,7 @@
 package net.lab1024.sa.admin.module.business.quant.market.client;
 
 import lombok.extern.slf4j.Slf4j;
+import net.lab1024.sa.admin.module.business.quant.analysis.client.EastmoneyAnalysisClient;
 import net.lab1024.sa.admin.module.business.quant.market.config.TickFlowConfig;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDataResultDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowInstrumentDTO;
@@ -37,6 +38,9 @@ public class QuantSecurityDataClient {
 
     @Resource
     private QuantDataSourceHealthService dataSourceHealthService;
+
+    @Resource
+    private EastmoneyAnalysisClient eastmoneyAnalysisClient;
 
     /** 查询可转债主数据；可转债暂属增强主数据，失败不影响A股/ETF基础同步。 */
     public List<TickFlowInstrumentDTO> getConvertibleBonds() {
@@ -102,6 +106,22 @@ public class QuantSecurityDataClient {
                 akshareFailure = exception.getMessage();
                 log.warn("AKShare日K不可用，切换TickFlow：{} {}", symbol, exception.getMessage());
                 dataSourceHealthService.recordFallback(AkshareMarketDataClient.SOURCE_CODE, "AKShare日K不可用，已切换TickFlow：" + symbol + " " + exception.getMessage());
+            }
+        }
+        // TickFlow does not cover standalone concept boards. When AKShare is unavailable,
+        // use Eastmoney's board-history endpoint instead of treating concept data as empty.
+        if ("CONCEPT".equalsIgnoreCase(securityType)) {
+            String conceptCode = StringUtils.substringAfter(symbol, ".");
+            if (StringUtils.isNotBlank(conceptCode)) {
+                try {
+                    List<TickFlowKlineDTO> conceptItems = eastmoneyAnalysisClient.getSectorKlines(conceptCode, count);
+                    if (CollectionUtils.isNotEmpty(conceptItems)) {
+                        dataSourceHealthService.recordFallback("EASTMONEY_CONCEPT", "概念日K已从东方财富板块历史接口恢复：" + symbol);
+                        return new QuantKlineDataResultDTO(conceptItems, "EASTMONEY_CONCEPT");
+                    }
+                } catch (RuntimeException exception) {
+                    log.warn("概念板块东方财富日K也不可用：{} {}", symbol, exception.getMessage());
+                }
             }
         }
         try {

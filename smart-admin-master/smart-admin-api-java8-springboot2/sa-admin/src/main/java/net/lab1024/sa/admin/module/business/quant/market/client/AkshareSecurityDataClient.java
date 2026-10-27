@@ -13,6 +13,8 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantSecurit
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantFinancialDisclosureBatchDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowInstrumentDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
+import net.lab1024.sa.admin.module.business.quant.analysis.domain.vo.SectorHeatVO;
+import net.lab1024.sa.admin.module.business.quant.analysis.domain.vo.ThemeSecurityVO;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceHealthService;
 import net.lab1024.sa.admin.module.business.quant.market.exception.QuantDataSourceErrorClassifier;
 import net.lab1024.sa.base.common.exception.BusinessException;
@@ -171,6 +173,85 @@ public class AkshareSecurityDataClient {
             if (StringUtils.isNotBlank(item.getString("masterDataUpdateTime"))) {
                 dto.setMasterDataUpdateTime(LocalDateTime.parse(item.getString("masterDataUpdateTime").replace(' ', 'T')));
             }
+            result.add(dto);
+        }
+        return result;
+    }
+
+    /** 读取独立概念板块目录，供概念成分同步在东方财富不可用时降级使用。 */
+    public List<SectorHeatVO> getConceptSectors() {
+        JSONObject root = exchange("/api/security/concepts", null, null, null, false, industryRestTemplate);
+        JSONArray items = root.getJSONArray("items");
+        List<SectorHeatVO> result = new ArrayList<>();
+        if (items == null) return result;
+        for (int i = 0; i < items.size(); i++) {
+            JSONObject item = items.getJSONObject(i);
+            SectorHeatVO vo = new SectorHeatVO();
+            vo.setSectorCode(item.getString("sectorCode"));
+            vo.setSectorName(item.getString("sectorName"));
+            vo.setSectorType(StringUtils.defaultIfBlank(item.getString("sectorType"), "概念"));
+            if (StringUtils.isNotBlank(item.getString("quoteDate"))) vo.setQuoteDate(LocalDate.parse(item.getString("quoteDate")));
+            vo.setLatestPoint(item.getBigDecimal("latestPoint"));
+            vo.setChangePct(item.getBigDecimal("changePct"));
+            vo.setChangeAmount(item.getBigDecimal("changeAmount"));
+            vo.setAmount(item.getBigDecimal("amount"));
+            vo.setRiseCount(item.getInteger("riseCount"));
+            vo.setFallCount(item.getInteger("fallCount"));
+            vo.setFlatCount(item.getInteger("flatCount"));
+            result.add(vo);
+        }
+        return result;
+    }
+
+    /** 读取一个独立概念的成分股票。 */
+    public List<ThemeSecurityVO> getConceptSecurities(String conceptCode, String conceptName, int count) {
+        String baseUrl = StringUtils.removeEnd(StringUtils.trimToEmpty(config.getBaseUrl()), "/");
+        UriComponentsBuilder builder = UriComponentsBuilder.fromHttpUrl(baseUrl)
+                .path("/api/security/concepts/" + conceptCode + "/constituents")
+                .queryParam("name", StringUtils.defaultString(conceptName))
+                .queryParam("forceRefresh", false);
+        JSONObject root = exchange("/api/security/concepts/" + conceptCode + "/constituents", builder, industryRestTemplate);
+        JSONArray items = root.getJSONArray("items");
+        List<ThemeSecurityVO> result = new ArrayList<>();
+        if (items == null) return result;
+        for (int i = 0; i < items.size() && result.size() < Math.max(1, count); i++) {
+            JSONObject item = items.getJSONObject(i);
+            ThemeSecurityVO vo = new ThemeSecurityVO();
+            vo.setCode(item.getString("code"));
+            vo.setSymbol(item.getString("symbol"));
+            vo.setSecurityName(item.getString("securityName"));
+            vo.setMarket(item.getString("market"));
+            vo.setSectorNames(item.getString("sectorNames"));
+            if (StringUtils.isNotBlank(item.getString("quoteDate"))) vo.setQuoteDate(LocalDate.parse(item.getString("quoteDate")));
+            vo.setLastPrice(item.getBigDecimal("lastPrice"));
+            vo.setChangePct(item.getBigDecimal("changePct"));
+            vo.setAmount(item.getBigDecimal("amount"));
+            vo.setTurnoverRate(item.getBigDecimal("turnoverRate"));
+            vo.setPeRatio(item.getBigDecimal("peRatio"));
+            result.add(vo);
+        }
+        return result;
+    }
+
+    /** 读取独立概念板块日K。 */
+    public List<TickFlowKlineDTO> getConceptKlines(String conceptCode, int count) {
+        JSONObject root = exchange("/api/security/CONCEPT." + conceptCode + "/daily",
+                "CONCEPT", count, "none", false, industryRestTemplate);
+        JSONArray items = root.getJSONArray("items");
+        List<TickFlowKlineDTO> result = new ArrayList<>();
+        if (items == null) return result;
+        for (int i = 0; i < items.size(); i++) {
+            JSONObject item = items.getJSONObject(i);
+            TickFlowKlineDTO dto = new TickFlowKlineDTO();
+            dto.setTradeDate(LocalDate.parse(item.getString("tradeDate")));
+            dto.setOpenPrice(item.getBigDecimal("openPrice"));
+            dto.setHighPrice(item.getBigDecimal("highPrice"));
+            dto.setLowPrice(item.getBigDecimal("lowPrice"));
+            dto.setClosePrice(item.getBigDecimal("closePrice"));
+            dto.setPrevClose(item.getBigDecimal("prevClose"));
+            dto.setVolume(item.getLong("volume"));
+            dto.setAmount(item.getBigDecimal("amount"));
+            dto.setTimestamp(item.getLong("timestamp"));
             result.add(dto);
         }
         return result;
@@ -478,7 +559,9 @@ public class AkshareSecurityDataClient {
                 throw new BusinessException("AKShare标的同步服务返回格式异常");
             }
             recordSuccess(baseUrl, operation, start);
-            recordCacheAndFallback(root);
+            if (!"DAILY_KLINE".equalsIgnoreCase(operation)) {
+                recordCacheAndFallback(root);
+            }
             return root;
         } catch (HttpStatusCodeException exception) {
             log.warn("AKShare标的同步服务返回HTTP状态：{}", exception.getRawStatusCode());

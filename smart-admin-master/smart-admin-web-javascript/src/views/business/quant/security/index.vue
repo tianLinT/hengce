@@ -13,6 +13,9 @@
       <a-form-item label="行业" class="smart-query-form-item">
         <a-input v-model:value="queryForm.industryName" allow-clear placeholder="如：化工/银行" style="width: 140px" @pressEnter="search" />
       </a-form-item>
+      <a-form-item label="概念筛选" class="smart-query-form-item">
+        <a-input v-model:value="queryForm.conceptKeyword" allow-clear placeholder="PCB/存储芯片" style="width: 165px" @pressEnter="search" />
+      </a-form-item>
       <a-form-item label="风格" class="smart-query-form-item">
         <a-select v-model:value="queryForm.styleTag" allow-clear :options="STYLE_TAG_OPTIONS" style="width: 140px" />
       </a-form-item>
@@ -36,7 +39,7 @@
       <div class="coverage-main">
         <span>主数据完整覆盖率</span>
         <strong>{{ coverage.coveragePct || 0 }}%</strong>
-        <em>完整 {{ coverage.availableCount }}，部分 {{ coverage.partialCount }}，待补齐 {{ coverage.pendingCount }}；有效行业 {{ coverage.industryCoveredCount || 0 }}/{{ coverage.stockCount || 0 }}</em>
+        <em>完整 {{ coverage.availableCount }}，部分 {{ coverage.partialCount }}，待补齐 {{ coverage.pendingCount }}；有效行业 {{ coverage.industryCoveredCount || 0 }}/{{ coverage.stockCount || 0 }}；概念 {{ coverage.conceptCoveredCount || 0 }}/{{ coverage.stockCount || 0 }}</em>
       </div>
       <div class="coverage-kpis">
         <article v-for="item in coverageCards" :key="item.label" :class="item.tone">
@@ -91,6 +94,7 @@
               <a-menu-item key="syncCurrentIndustry" :disabled="currentIndustrySyncStatus.running"><SyncOutlined /><span>重新同步当前行业</span></a-menu-item>
               <a-menu-item key="officialEnrichment"><SafetyCertificateOutlined /><span>官方资料补全</span></a-menu-item>
               <a-menu-item key="financialBackfill"><FundProjectionScreenOutlined /><span>财务指标补齐至70%</span></a-menu-item>
+              <a-menu-item key="conceptSync"><ClusterOutlined /><span>同步概念板块成分</span></a-menu-item>
               <a-menu-item key="statusHistoryBackfill" :disabled="statusHistoryBackfillStatus.running"><SafetyCertificateOutlined /><span>历史ST状态回填</span></a-menu-item>
               <a-menu-item key="industryBackfill" :disabled="industryBackfillStatus.running"><HistoryOutlined /><span>历史行业回填</span></a-menu-item>
               <a-menu-divider />
@@ -118,6 +122,15 @@
       </div>
       <div class="security-toolbar-meta">
         <span class="toolbar-note">{{ batchSyncNote }}</span>
+        <a-button
+          v-if="batchSyncStatus.running"
+          type="link"
+          danger
+          size="small"
+          :loading="batchSyncPauseLoading"
+          v-privilege="'quant:security:sync'"
+          @click="pauseBatchKlineSync"
+        >暂停同步</a-button>
         <a-button @click="openTaskHistory"><template #icon><HistoryOutlined /></template>同步记录</a-button>
       </div>
     </div>
@@ -159,6 +172,17 @@
       <strong>{{ securityEnrichmentStatus.processedCount || 0 }}/{{ securityEnrichmentStatus.totalCount || 0 }}</strong>
       <a-button type="link" size="small" @click="openSecurityEnrichment">查看进度</a-button>
     </div>
+    <div v-if="conceptSyncStatus.running || conceptSyncStatus.paused || conceptSyncStatus.finishTime" class="industry-backfill-note security-enrichment-note">
+      <SyncOutlined v-if="conceptSyncStatus.running" spin />
+      <ClusterOutlined v-else />
+      <span>{{ conceptSyncStatus.message || '概念板块成分同步状态' }} · {{ conceptSyncStatus.processedConceptCount || 0 }}/{{ conceptSyncStatus.totalConceptCount || 0 }}</span>
+      <a-button type="link" size="small" @click="openConceptSync">查看进度</a-button>
+    </div>
+    <a-alert v-if="loadError" class="security-load-alert" type="error" show-icon :message="loadError">
+      <template #action>
+        <a-button size="small" :loading="loading" @click="loadData">重新加载</a-button>
+      </template>
+    </a-alert>
     <a-table class="security-table quant-table" size="small" bordered row-key="securityId" :loading="loading" :columns="columns" :data-source="tableData" :pagination="false" :scroll="{ x: 2050 }" :row-class-name="securityRowClassName">
       <template #headerCell="{ column }">
         <QuantTermLabel :label="column.title" :term="column.dataIndex || column.key" :help="column.help" />
@@ -175,8 +199,11 @@
           <a-tag :color="typeColor(record.securityType)">{{ typeLabel(record.securityType) }}</a-tag>
         </template>
         <template v-else-if="column.dataIndex === 'industryName'">
-          <a-tooltip :title="record.conceptNames ? `概念：${record.conceptNames}` : '暂无概念数据'">
-            <span>{{ record.industryName || '待补充' }}</span>
+          <span>{{ record.industryName || '待补充' }}</span>
+        </template>
+        <template v-else-if="column.dataIndex === 'conceptNames'">
+          <a-tooltip :title="record.conceptNames ? `概念：${record.conceptNames}` : '概念资料尚未覆盖'">
+            <span :class="{ muted: !record.conceptNames }">{{ record.conceptNames || '未覆盖' }}</span>
           </a-tooltip>
         </template>
         <template v-else-if="column.dataIndex === 'masterDataStatus'">
@@ -299,7 +326,7 @@
         danger
         :loading="financialBackfillAction === 'stop'"
         @click="stopFinancialBackfill"
-      >停止任务</a-button>
+      >暂停任务</a-button>
       <a-button
         v-else
         type="primary"
@@ -342,6 +369,36 @@
       <p v-if="financialBackfillStatus.currentSymbol">当前标的：{{ financialBackfillStatus.currentSecurityName || '--' }} {{ financialBackfillStatus.currentSymbol }}</p>
       <p v-if="financialBackfillStatus.startTime">开始时间：{{ financialBackfillStatus.startTime }}<template v-if="financialBackfillStatus.finishTime"> · 结束时间：{{ financialBackfillStatus.finishTime }}</template></p>
       <a-alert v-if="financialBackfillStatus.lastError" type="warning" show-icon :message="financialBackfillStatus.lastError" />
+    </section>
+  </a-modal>
+
+  <a-modal v-model:open="conceptSyncVisible" title="概念板块成分同步" width="720px" :z-index="2000" get-container="body">
+    <template #footer>
+      <a-button @click="conceptSyncVisible = false">关闭</a-button>
+      <a-button v-if="conceptSyncStatus.canRetry" :loading="conceptSyncAction === 'retry'" @click="runConceptSyncAction('retry', quantApi.retryConceptSync, '失败概念重试已启动')">重试失败概念</a-button>
+      <a-button v-if="conceptSyncStatus.running" danger :loading="conceptSyncAction === 'pause'" @click="runConceptSyncAction('pause', quantApi.pauseConceptSync, '任务将在当前概念完成后暂停')">暂停</a-button>
+      <a-button v-else-if="conceptSyncStatus.canResume" type="primary" :loading="conceptSyncAction === 'resume'" @click="runConceptSyncAction('resume', quantApi.resumeConceptSync, '概念同步已继续')">继续同步</a-button>
+      <a-button v-else type="primary" :loading="conceptSyncAction === 'start'" @click="runConceptSyncAction('start', quantApi.startConceptSync, '概念板块成分同步已启动')">开始同步</a-button>
+    </template>
+    <a-alert type="info" show-icon message="按东方财富概念板块保存每日成分快照" description="PCB、存储芯片等概念不会硬编码。任务逐个概念执行，单个接口失败不会阻断后续；完成后会聚合回写标的中心概念列。概念标签只作上下文，不直接改变推荐分数。" class="industry-backfill-alert" />
+    <section class="industry-backfill-status security-enrichment-status">
+      <div class="industry-backfill-status-head">
+        <strong>{{ conceptSyncStatus.running ? '正在执行' : conceptSyncStatus.paused ? '已暂停' : '最近一次任务' }}</strong>
+        <a-tag :color="conceptSyncStatus.running ? 'processing' : conceptSyncStatus.paused ? 'warning' : conceptSyncStatus.failedConceptCount ? 'warning' : conceptSyncStatus.finishTime ? 'success' : 'default'">
+          {{ conceptSyncStatus.running ? '运行中' : conceptSyncStatus.paused ? '已暂停' : conceptSyncStatus.finishTime ? '已结束' : '未启动' }}
+        </a-tag>
+      </div>
+      <a-progress :percent="conceptSyncProgress" :status="conceptSyncStatus.running ? 'active' : conceptSyncStatus.failedConceptCount ? 'exception' : 'normal'" />
+      <div class="security-enrichment-metrics">
+        <span>已处理<strong>{{ conceptSyncStatus.processedConceptCount || 0 }}/{{ conceptSyncStatus.totalConceptCount || 0 }}</strong></span>
+        <span>成功<strong>{{ conceptSyncStatus.successConceptCount || 0 }}</strong></span>
+        <span>失败<strong>{{ conceptSyncStatus.failedConceptCount || 0 }}</strong></span>
+        <span>写入成分<strong>{{ conceptSyncStatus.constituentCount || 0 }}</strong></span>
+        <span>快照日<strong>{{ conceptSyncStatus.snapshotDate || '--' }}</strong></span>
+      </div>
+      <p>{{ conceptSyncStatus.message || '尚未执行概念板块成分同步' }}</p>
+      <p v-if="conceptSyncStatus.currentConcept">当前概念：{{ conceptSyncStatus.currentConcept }}</p>
+      <a-alert v-if="conceptSyncStatus.lastError" type="warning" show-icon :message="conceptSyncStatus.lastError" />
     </section>
   </a-modal>
 
@@ -417,12 +474,22 @@
     v-model:open="industryBackfillVisible"
     title="历史行业回填"
     width="680px"
-    ok-text="启动回填"
-    cancel-text="关闭"
-    :confirm-loading="industryBackfillStarting"
-    :ok-button-props="{ disabled: industryBackfillStatus.running }"
-    @ok="startIndustryBackfill"
   >
+    <template #footer>
+      <a-button @click="industryBackfillVisible = false">关闭</a-button>
+      <a-button
+        v-if="industryBackfillStatus.running"
+        danger
+        :loading="industryBackfillStarting"
+        @click="pauseIndustryBackfill"
+      >暂停任务</a-button>
+      <a-button
+        v-else
+        type="primary"
+        :loading="industryBackfillStarting"
+        @click="startIndustryBackfill"
+      >开始回填</a-button>
+    </template>
     <a-alert
       type="info"
       show-icon
@@ -676,12 +743,12 @@
 </template>
 
 <script setup>
-  import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+  import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue';
   import { onBeforeRouteLeave } from 'vue-router';
   import { message, Modal } from 'ant-design-vue';
   import dayjs from 'dayjs';
   import {
-    BankOutlined, CheckCircleOutlined, CloudDownloadOutlined, CloudSyncOutlined, DatabaseOutlined, DownOutlined, ExportOutlined,
+    BankOutlined, CheckCircleOutlined, CloudDownloadOutlined, CloudSyncOutlined, ClusterOutlined, DatabaseOutlined, DownOutlined, ExportOutlined,
     FundProjectionScreenOutlined, HistoryOutlined, LineChartOutlined, ReloadOutlined, SafetyCertificateOutlined,
     SearchOutlined, StockOutlined, SyncOutlined, VerticalAlignMiddleOutlined,
   } from '@ant-design/icons-vue';
@@ -699,6 +766,7 @@
     { label: '北交所', value: 'BSE' },
     { label: 'ETF', value: 'ETF' },
     { label: '指数', value: 'INDEX' },
+    { label: '概念板块', value: 'CONCEPT' },
     { label: '其他', value: 'OTHER' },
   ];
 
@@ -717,8 +785,9 @@
     { label: '同步失败', value: 'SYNC_FAILED' },
     { label: '未检查', value: 'UNCHECKED' },
   ];
-  const queryForm = reactive({ searchWord: '', securityType: undefined, market: undefined, industryName: '', styleTag: undefined, qualityStatus: undefined, includeInactive: false, pageNum: 1, pageSize: 20 });
+  const queryForm = reactive({ searchWord: '', securityType: undefined, market: undefined, industryName: '', conceptKeyword: '', styleTag: undefined, qualityStatus: undefined, includeInactive: false, pageNum: 1, pageSize: 20 });
   const loading = ref(false);
+  const loadError = ref('');
   const masterDataMenuOpen = ref(false);
   const klineMenuOpen = ref(false);
   const syncing = ref(false);
@@ -743,6 +812,14 @@
     currentSymbol: '', currentSecurityName: '', message: '', lastError: '', startTime: undefined, finishTime: undefined,
   });
   let financialBackfillStatusTimer;
+  const conceptSyncVisible = ref(false);
+  const conceptSyncAction = ref('');
+  const conceptSyncStatus = reactive({
+    taskId: undefined, taskStatus: '', snapshotDate: '', totalConceptCount: 0, processedConceptCount: 0,
+    successConceptCount: 0, failedConceptCount: 0, constituentCount: 0, currentConcept: '', lastError: '',
+    message: '', startTime: undefined, finishTime: undefined, running: false, paused: false, canResume: false, canRetry: false,
+  });
+  let conceptSyncStatusTimer;
   const statusHistoryBackfillVisible = ref(false);
   const statusHistoryBackfillAction = ref('');
   const statusHistoryBackfillEnd = dayjs().subtract(21, 'day');
@@ -760,6 +837,9 @@
   let statusHistoryBackfillStatusTimer;
   const currentIndustrySyncStatus = reactive({ running: false, success: false, message: '', startTime: undefined, finishTime: undefined });
   let currentIndustrySyncStatusTimer;
+  let statusPollingActive = true;
+  let activatedOnce = false;
+  let backgroundLoadTimer;
   const industryBackfillVisible = ref(false);
   const industryBackfillStarting = ref(false);
   const industryBackfillRange = ref([dayjs('2022-01-04').format('YYYY-MM-DD'), dayjs().subtract(1, 'day').format('YYYY-MM-DD')]);
@@ -776,6 +856,7 @@
   let qualityCheckStatusTimer;
   const syncingSecurityId = ref();
   const batchSyncStatus = reactive({ running: false, total: 0, processed: 0, success: 0, failed: 0, skipped: 0, pending: 0, currentSecurity: '', message: '' });
+  const batchSyncPauseLoading = ref(false);
   let batchStatusTimer;
   let securitySyncStatusTimer;
   const zhituBatchStatus = reactive({ configured: false, running: false, dailyLimit: 200, usedToday: 0, remainingToday: 0, total: 0, processed: 0, success: 0, failed: 0, staleTotal: 0, skippedFresh: 0, message: '' });
@@ -867,6 +948,10 @@
     if (!target) return 0;
     return Math.min(100, Math.round(Number(financialBackfillStatus.coveragePct || 0) * 100 / target));
   });
+  const conceptSyncProgress = computed(() => {
+    const total = Number(conceptSyncStatus.totalConceptCount || 0);
+    return total ? Math.min(100, Math.round(Number(conceptSyncStatus.processedConceptCount || 0) * 100 / total)) : 0;
+  });
   const statusHistoryBackfillProgress = computed(() => {
     const total = Number(statusHistoryBackfillStatus.totalCount || 0);
     if (!total) return Number(statusHistoryBackfillStatus.coveragePct || 0) >= 90 ? 100 : 0;
@@ -878,13 +963,15 @@
     { label: '总标的', value: coverage.totalCount || total.value || 0, note: `当前查询 ${total.value || 0} 条`, tone: 'brand' },
     { label: 'A股/ETF', value: `${coverageTypeCount('STOCK')}/${coverageTypeCount('ETF')}`, note: '股票 / ETF 主研究池', tone: 'info' },
     { label: '有效行业覆盖', value: `${coverage.industryCoveragePct || 0}%`, note: `${coverage.industryCoveredCount || 0}/${coverage.stockCount || 0}，${coverage.industryCount || 0} 类`, tone: Number(coverage.industryCoveragePct || 0) >= 90 && Number(coverage.industryCount || 0) >= 20 ? 'ok' : 'warn' },
+    { label: '概念覆盖', value: `${coverage.conceptCoveragePct || 0}%`, note: `${coverage.conceptCoveredCount || 0}/${coverage.stockCount || 0}，未覆盖不参与板块判断`, tone: Number(coverage.conceptCoveragePct || 0) >= 90 ? 'ok' : 'warn' },
     { label: '最近日K', value: latestKlineDate.value, note: '本地最新交易日', tone: 'ok' },
   ]);
 
   const columns = withQuantColumnHelp([
     { title: '名称/代码', dataIndex: 'security', width: 210, fixed: 'left', help: '标的名称、代码、市场和行业摘要；点击可直接打开K线。默认排序优先展示主板股票。' },
     { title: '品种', dataIndex: 'securityType', width: 78, fixed: 'left', help: '股票、ETF、指数等标的类型。' },
-    { title: '行业/概念', dataIndex: 'industryName', width: 145, help: '行业用于候选池分散和相对强弱分析；鼠标悬浮可看概念。' },
+    { title: '行业', dataIndex: 'industryName', width: 125, help: '行业用于候选池分散和相对强弱分析。' },
+    { title: '概念', dataIndex: 'conceptNames', width: 190, ellipsis: true, help: '公司资料或外部概念源回写的概念标签；未覆盖时不会被当作“无概念”。' },
     { title: '板块', dataIndex: 'styleTag', width: 88, help: '主板、创业板、科创板、北交所、ETF、指数等归类。' },
     { title: '资料状态', dataIndex: 'industrySource', width: 92, help: '行业、概念或主数据的补齐方式。普通使用只需关注是否已覆盖，不需要关心底层来源。' },
     { title: '上市日', dataIndex: 'listingDate', width: 100, help: '上市日期；新股历史样本不足时会影响回测和质量判断。' },
@@ -933,6 +1020,7 @@
     { title: '写入', dataIndex: 'writeCount', width: 65 },
     { title: '结果', dataIndex: 'syncResult', width: 85 },
     { title: '错误原因', dataIndex: 'errorMessage', ellipsis: true, width: 280 },
+    { title: '处理建议', dataIndex: 'retrySuggestion', ellipsis: true, width: 300 },
     { title: '完成时间', dataIndex: 'finishTime', width: 165 },
   ]);
 
@@ -962,10 +1050,10 @@
   ]);
   function typeLabel(type) { return SECURITY_FILTER_OPTIONS.find((item) => item.value === type)?.label || type; }
   function coverageTypeCount(type) { return coverage.typeCoverages?.find((item) => item.securityType === type)?.totalCount || 0; }
-  function typeColor(type) { return { ETF: 'cyan', INDEX: 'purple', STOCK: 'blue' }[type] || 'blue'; }
+  function typeColor(type) { return { ETF: 'cyan', INDEX: 'purple', CONCEPT: 'gold', STOCK: 'blue' }[type] || 'blue'; }
   function qualityLabel(status) { return QUALITY_STATUS_OPTIONS.find((item) => item.value === status)?.label || '未检查'; }
   function styleLabel(tag) { return STYLE_TAG_OPTIONS.find((item) => item.value === tag)?.label || tag || '待补充'; }
-  function styleColor(tag) { return { MAIN_BOARD: 'blue', CHINEXT: 'purple', STAR: 'magenta', BSE: 'orange', ETF: 'cyan', INDEX: 'purple', OTHER: 'default' }[tag] || 'default'; }
+  function styleColor(tag) { return { MAIN_BOARD: 'blue', CHINEXT: 'purple', STAR: 'magenta', BSE: 'orange', ETF: 'cyan', INDEX: 'purple', CONCEPT: 'gold', OTHER: 'default' }[tag] || 'default'; }
   function masterStatusLabel(status) { return { AVAILABLE: '已覆盖', PARTIAL: '部分覆盖', NO_COVERAGE: '未覆盖', PENDING: '待补齐' }[status] || status || '待补齐'; }
   function masterStatusColor(status) { return { AVAILABLE: 'green', PARTIAL: 'gold', NO_COVERAGE: 'red', PENDING: 'default' }[status] || 'default'; }
   function sourceLabel(source) { return { CNINFO: '官方资料', EXCHANGE: '官方资料', BAOSTOCK: '行业资料', SINA: '行业补充', ZHITU: '外部资料', AKSHARE: '行情补充', EASTMONEY: '行情补充', FINANCIAL: '财务补齐', MANUAL: '人工维护', RULE: '规则识别' }[source] || source; }
@@ -1014,10 +1102,22 @@
   }
 
 
-  async function loadCoverage() {
-    try {
-      Object.assign(coverage, (await quantApi.getSecurityCoverage()).data || {});
-    } catch (error) { smartSentry.captureError(error); }
+  let coverageLoadedAt = 0;
+  let coverageRequest;
+  let listRefreshTimer;
+  let listRefreshQueued = false;
+  let backgroundStatusLoadedAt = 0;
+  async function loadCoverage(force = false) {
+    if (!force && Date.now() - coverageLoadedAt < 30_000) return;
+    if (coverageRequest) return coverageRequest;
+    coverageRequest = quantApi.getSecurityCoverage()
+      .then((response) => {
+        Object.assign(coverage, response.data || {});
+        coverageLoadedAt = Date.now();
+      })
+      .catch((error) => { smartSentry.captureError(error); })
+      .finally(() => { coverageRequest = undefined; });
+    return coverageRequest;
   }
   function disableFutureCoverageDate(value) {
     return value && value.isAfter(dayjs().subtract(1, 'day'), 'day');
@@ -1034,17 +1134,43 @@
     finally { statusHistoryLoading.value = false; }
   }
   async function loadData() {
-    if (loading.value) return;
+    if (loading.value) {
+      listRefreshQueued = true;
+      return;
+    }
+    if (listRefreshTimer) {
+      clearTimeout(listRefreshTimer);
+      listRefreshTimer = undefined;
+    }
+    listRefreshQueued = false;
     loading.value = true;
+    loadError.value = '';
     try {
-      const result = await quantApi.querySecurities(queryForm);
+      const [result] = await Promise.all([quantApi.querySecurities(queryForm), loadCoverage()]);
       const payload = result?.data || {};
       const rows = Array.isArray(payload.list) ? payload.list : Array.isArray(payload.records) ? payload.records : [];
       tableData.value = sortSecurityRows(rows);
       total.value = Number(payload.total || rows.length || 0);
-      await loadCoverage();
-    } catch (error) { smartSentry.captureError(error); }
-    finally { loading.value = false; }
+    } catch (error) {
+      loadError.value = '标的列表加载失败，请检查后端服务后重新加载';
+      smartSentry.captureError(error);
+    }
+    finally {
+      loading.value = false;
+      if (listRefreshQueued && statusPollingActive) scheduleListRefresh(0);
+    }
+  }
+
+  // Several background tasks can finish together. Coalesce their list refreshes
+  // into one request so a completed batch does not trigger repeated queries.
+  function scheduleListRefresh(delay = 180) {
+    if (!statusPollingActive) return;
+    listRefreshQueued = true;
+    if (listRefreshTimer) clearTimeout(listRefreshTimer);
+    listRefreshTimer = window.setTimeout(() => {
+      listRefreshTimer = undefined;
+      if (statusPollingActive) loadData();
+    }, delay);
   }
 
   function search() { queryForm.pageNum = 1; loadData(); }
@@ -1053,7 +1179,7 @@
     loadData();
   }
   function reset() {
-    Object.assign(queryForm, { searchWord: '', securityType: undefined, market: undefined, industryName: '', styleTag: undefined, qualityStatus: undefined, includeInactive: false, pageNum: 1 });
+    Object.assign(queryForm, { searchWord: '', securityType: undefined, market: undefined, industryName: '', conceptKeyword: '', styleTag: undefined, qualityStatus: undefined, includeInactive: false, pageNum: 1 });
     loadData();
   }
 
@@ -1063,7 +1189,7 @@
       const result = await quantApi.syncSecurities();
       message.success(result.msg || '主数据同步任务已在后台启动');
       await loadSecuritySyncStatus();
-      if (syncing.value && !securitySyncStatusTimer) securitySyncStatusTimer = setInterval(loadSecuritySyncStatus, 3000);
+      if (statusPollingActive && syncing.value && !securitySyncStatusTimer) securitySyncStatusTimer = setInterval(loadSecuritySyncStatus, 3000);
     } catch (error) {
       syncing.value = false;
       smartSentry.captureError(error);
@@ -1077,6 +1203,7 @@
       syncCurrentIndustry: startCurrentIndustrySync,
       officialEnrichment: openSecurityEnrichment,
       financialBackfill: openFinancialBackfill,
+      conceptSync: openConceptSync,
       statusHistoryBackfill: openStatusHistoryBackfill,
       industryBackfill: openIndustryBackfill,
       syncStockList: confirmSyncStockList,
@@ -1126,7 +1253,7 @@
       const wasRunning = syncing.value;
       syncing.value = latest?.taskStatus === 'RUNNING';
       if (syncing.value) {
-        if (!securitySyncStatusTimer) securitySyncStatusTimer = setInterval(loadSecuritySyncStatus, 3000);
+        if (statusPollingActive && !securitySyncStatusTimer) securitySyncStatusTimer = setInterval(loadSecuritySyncStatus, 3000);
         return;
       }
       if (securitySyncStatusTimer) {
@@ -1136,7 +1263,7 @@
       if (wasRunning && latest) {
         const text = latest.message || `主数据同步任务#${latest.taskId}已结束`;
         latest.taskStatus === 'SUCCESS' ? message.success(text, 6) : message.warning(text, 8);
-        await loadData();
+        scheduleListRefresh();
       }
     } catch (error) {
       smartSentry.captureError(error);
@@ -1189,7 +1316,7 @@
     try {
       const wasRunning = securityEnrichmentStatus.running;
       Object.assign(securityEnrichmentStatus, (await quantApi.getSecurityEnrichmentStatus()).data || {});
-      if (securityEnrichmentStatus.running && !securityEnrichmentStatusTimer) {
+      if (statusPollingActive && securityEnrichmentStatus.running && !securityEnrichmentStatusTimer) {
         securityEnrichmentStatusTimer = setInterval(loadSecurityEnrichmentStatus, 3000);
       } else if (!securityEnrichmentStatus.running && securityEnrichmentStatusTimer) {
         clearInterval(securityEnrichmentStatusTimer);
@@ -1197,7 +1324,7 @@
         if (wasRunning) {
           const text = securityEnrichmentStatus.message || '官方资料补全任务已结束';
           securityEnrichmentStatus.failedCount || securityEnrichmentStatus.lastError ? message.warning(text, 8) : message.success(text, 6);
-          await loadData();
+          scheduleListRefresh();
         }
       }
     } catch (error) { smartSentry.captureError(error); }
@@ -1207,6 +1334,43 @@
     financialBackfillVisible.value = true;
     await nextTick();
     loadFinancialBackfillStatus();
+  }
+
+  async function openConceptSync() {
+    conceptSyncVisible.value = true;
+    await loadConceptSyncStatus();
+  }
+
+  async function runConceptSyncAction(action, request, successText) {
+    conceptSyncAction.value = action;
+    try {
+      const result = await request();
+      message.success(result.msg || successText);
+      await loadConceptSyncStatus();
+    } catch (error) {
+      const errorMessage = error?.data?.msg || error?.response?.data?.msg || error?.msg || error?.message;
+      message.error(errorMessage || '概念板块成分同步启动失败，请检查后端服务和数据源配置');
+      smartSentry.captureError(error);
+    }
+    finally { conceptSyncAction.value = ''; }
+  }
+
+  async function loadConceptSyncStatus() {
+    try {
+      const wasRunning = conceptSyncStatus.running;
+      Object.assign(conceptSyncStatus, (await quantApi.getConceptSyncStatus()).data || {});
+      if (statusPollingActive && conceptSyncStatus.running && !conceptSyncStatusTimer) {
+        conceptSyncStatusTimer = setInterval(loadConceptSyncStatus, 3000);
+      } else if (!conceptSyncStatus.running && conceptSyncStatusTimer) {
+        clearInterval(conceptSyncStatusTimer);
+        conceptSyncStatusTimer = undefined;
+        if (wasRunning) {
+          const text = conceptSyncStatus.message || '概念板块成分同步任务已结束';
+          conceptSyncStatus.failedConceptCount ? message.warning(text, 8) : message.success(text, 8);
+          scheduleListRefresh();
+        }
+      }
+    } catch (error) { smartSentry.captureError(error); }
   }
 
   async function runFinancialBackfillAction(action, request, successText) {
@@ -1231,7 +1395,7 @@
     try {
       const wasRunning = financialBackfillStatus.running;
       Object.assign(financialBackfillStatus, (await quantApi.getFinancialCoverageBackfillStatus()).data || {});
-      if (financialBackfillStatus.running && !financialBackfillStatusTimer) {
+      if (statusPollingActive && financialBackfillStatus.running && !financialBackfillStatusTimer) {
         financialBackfillStatusTimer = setInterval(loadFinancialBackfillStatus, 3000);
       } else if (!financialBackfillStatus.running && financialBackfillStatusTimer) {
         clearInterval(financialBackfillStatusTimer);
@@ -1241,7 +1405,7 @@
           Number(financialBackfillStatus.coveragePct || 0) >= 70
             ? message.success(text, 8)
             : message.warning(text, 10);
-          await loadData();
+          scheduleListRefresh();
         }
       }
     } catch (error) { smartSentry.captureError(error); }
@@ -1281,7 +1445,7 @@
     try {
       const wasRunning = statusHistoryBackfillStatus.running;
       Object.assign(statusHistoryBackfillStatus, (await quantApi.getSecurityStatusHistoryBackfillStatus()).data || {});
-      if (statusHistoryBackfillStatus.running && !statusHistoryBackfillStatusTimer) {
+      if (statusPollingActive && statusHistoryBackfillStatus.running && !statusHistoryBackfillStatusTimer) {
         statusHistoryBackfillStatusTimer = setInterval(loadStatusHistoryBackfillStatus, 3000);
       } else if (!statusHistoryBackfillStatus.running && statusHistoryBackfillStatusTimer) {
         clearInterval(statusHistoryBackfillStatusTimer);
@@ -1308,7 +1472,7 @@
     try {
       const wasRunning = currentIndustrySyncStatus.running;
       Object.assign(currentIndustrySyncStatus, (await quantApi.getCurrentIndustrySyncStatus()).data || {});
-      if (currentIndustrySyncStatus.running && !currentIndustrySyncStatusTimer) {
+      if (statusPollingActive && currentIndustrySyncStatus.running && !currentIndustrySyncStatusTimer) {
         currentIndustrySyncStatusTimer = setInterval(loadCurrentIndustrySyncStatus, 3000);
       } else if (!currentIndustrySyncStatus.running && currentIndustrySyncStatusTimer) {
         clearInterval(currentIndustrySyncStatusTimer);
@@ -1317,7 +1481,7 @@
           currentIndustrySyncStatus.success
             ? message.success(currentIndustrySyncStatus.message || '当前行业同步完成', 8)
             : message.warning(currentIndustrySyncStatus.message || '当前行业同步失败', 10);
-          await loadData();
+          scheduleListRefresh();
         }
       }
     } catch (error) { smartSentry.captureError(error); }
@@ -1347,11 +1511,21 @@
     finally { industryBackfillStarting.value = false; }
   }
 
+  async function pauseIndustryBackfill() {
+    industryBackfillStarting.value = true;
+    try {
+      const result = await quantApi.stopIndustryHistoryBackfill();
+      message.info(result.msg || '历史行业回填将在当前观察日完成后暂停');
+      await loadIndustryBackfillStatus();
+    } catch (error) { smartSentry.captureError(error); }
+    finally { industryBackfillStarting.value = false; }
+  }
+
   async function loadIndustryBackfillStatus() {
     try {
       const wasRunning = industryBackfillStatus.running;
       Object.assign(industryBackfillStatus, (await quantApi.getIndustryHistoryBackfillStatus()).data || {});
-      if (industryBackfillStatus.running && !industryBackfillStatusTimer) {
+      if (statusPollingActive && industryBackfillStatus.running && !industryBackfillStatusTimer) {
         industryBackfillStatusTimer = setInterval(loadIndustryBackfillStatus, 3000);
       } else if (!industryBackfillStatus.running && industryBackfillStatusTimer) {
         clearInterval(industryBackfillStatusTimer);
@@ -1368,7 +1542,7 @@
     try {
       const result = await quantApi.syncZhituSecurities();
       message.success(result.msg || 'A股清单同步完成');
-      await loadData();
+          scheduleListRefresh();
     } catch (error) { smartSentry.captureError(error); }
     finally { syncingZhitu.value = false; }
   }
@@ -1389,7 +1563,7 @@
         clearInterval(zhituBatchStatusTimer);
         zhituBatchStatusTimer = undefined;
         if (wasRunning) message.success(zhituBatchStatus.message || '公司资料补全完成');
-      } else if (zhituBatchStatus.running && !zhituBatchStatusTimer) {
+      } else if (statusPollingActive && zhituBatchStatus.running && !zhituBatchStatusTimer) {
         zhituBatchStatusTimer = setInterval(loadZhituBatchStatus, 2000);
       }
     } catch (error) { smartSentry.captureError(error); }
@@ -1411,6 +1585,16 @@
     await quantApi.startBatchKlineSync();
     message.success('已启动全部标的日K后台同步');
     await loadBatchSyncStatus();
+  }
+
+  async function pauseBatchKlineSync() {
+    batchSyncPauseLoading.value = true;
+    try {
+      const result = await quantApi.stopBatchKlineSync();
+      message.info(result.msg || '日K同步将在当前批次完成后暂停');
+      await loadBatchSyncStatus();
+    } catch (error) { smartSentry.captureError(error); }
+    finally { batchSyncPauseLoading.value = false; }
   }
 
   async function startFullBatchKlineSync() {
@@ -1439,12 +1623,12 @@
     try {
       const wasRunning = qualityCheckStatus.running;
       Object.assign(qualityCheckStatus, (await quantApi.getKlineDataQualityStatus()).data || {});
-      if (qualityCheckStatus.running && !qualityCheckStatusTimer) {
+      if (statusPollingActive && qualityCheckStatus.running && !qualityCheckStatusTimer) {
         qualityCheckStatusTimer = setInterval(loadQualityCheckStatus, 3000);
       } else if (!qualityCheckStatus.running && qualityCheckStatusTimer) {
         clearInterval(qualityCheckStatusTimer);
         qualityCheckStatusTimer = undefined;
-        await loadData();
+        scheduleListRefresh();
         if (wasRunning) {
           qualityCheckStatus.lastError
             ? message.warning(qualityCheckStatus.message || '数据质量检查异常结束', 8)
@@ -1460,8 +1644,9 @@
       if (!batchSyncStatus.running && batchStatusTimer) {
         clearInterval(batchStatusTimer);
         batchStatusTimer = undefined;
-        await Promise.all([loadData(), loadQualityCheckStatus()]);
-      } else if (batchSyncStatus.running && !batchStatusTimer) {
+        scheduleListRefresh();
+        await loadQualityCheckStatus();
+      } else if (statusPollingActive && batchSyncStatus.running && !batchStatusTimer) {
         batchStatusTimer = setInterval(loadBatchSyncStatus, 5000);
       }
     } catch (error) { smartSentry.captureError(error); }
@@ -1568,22 +1753,82 @@
   }
 
   function openKline(record) { klineDrawer.value.show(record); }
-  onMounted(() => { loadData(); loadStatusHistoryCoverage(); loadStatusHistoryBackfillStatus(); loadBatchSyncStatus(); loadQualityCheckStatus(); loadZhituBatchStatus(); loadSecuritySyncStatus(); loadSecurityEnrichmentStatus(); loadFinancialBackfillStatus(); loadCurrentIndustrySyncStatus(); loadIndustryBackfillStatus(); });
+
+  function loadBackgroundStatuses(force = false) {
+    if (!force && Date.now() - backgroundStatusLoadedAt < 5_000) return Promise.resolve();
+    backgroundStatusLoadedAt = Date.now();
+    return Promise.allSettled([
+      loadStatusHistoryBackfillStatus(), loadBatchSyncStatus(), loadQualityCheckStatus(),
+      loadZhituBatchStatus(), loadSecuritySyncStatus(), loadSecurityEnrichmentStatus(),
+      loadFinancialBackfillStatus(), loadCurrentIndustrySyncStatus(), loadIndustryBackfillStatus(),
+      loadConceptSyncStatus(),
+    ]);
+  }
+
+  // Keep the first list request ahead of non-critical status panels. This
+  // reduces connection contention when the page opens after a cold login.
+  function scheduleBackgroundLoads() {
+    if (backgroundLoadTimer || !statusPollingActive) return;
+    backgroundLoadTimer = window.setTimeout(() => {
+      backgroundLoadTimer = undefined;
+      if (!statusPollingActive) return;
+      loadStatusHistoryCoverage();
+      loadBackgroundStatuses();
+    }, 120);
+  }
+
+  function clearStatusPollingTimers() {
+    const timers = [
+      batchStatusTimer, qualityCheckStatusTimer, securitySyncStatusTimer,
+      zhituBatchStatusTimer, industryBackfillStatusTimer, securityEnrichmentStatusTimer,
+      financialBackfillStatusTimer, conceptSyncStatusTimer, statusHistoryBackfillStatusTimer, currentIndustrySyncStatusTimer,
+    ];
+    timers.filter(Boolean).forEach((timer) => clearInterval(timer));
+    batchStatusTimer = undefined;
+    qualityCheckStatusTimer = undefined;
+    securitySyncStatusTimer = undefined;
+    zhituBatchStatusTimer = undefined;
+    industryBackfillStatusTimer = undefined;
+    securityEnrichmentStatusTimer = undefined;
+    financialBackfillStatusTimer = undefined;
+    conceptSyncStatusTimer = undefined;
+    statusHistoryBackfillStatusTimer = undefined;
+    currentIndustrySyncStatusTimer = undefined;
+    if (listRefreshTimer) {
+      clearTimeout(listRefreshTimer);
+      listRefreshTimer = undefined;
+    }
+    if (backgroundLoadTimer) {
+      clearTimeout(backgroundLoadTimer);
+      backgroundLoadTimer = undefined;
+    }
+  }
+
+  onMounted(() => {
+    statusPollingActive = true;
+    loadData();
+    scheduleBackgroundLoads();
+  });
   onActivated(() => {
+    if (!activatedOnce) {
+      activatedOnce = true;
+      return;
+    }
+    statusPollingActive = true;
     if (!tableData.value.length && !loading.value) loadData();
+    scheduleBackgroundLoads();
+  });
+  onDeactivated(() => {
+    statusPollingActive = false;
+    clearStatusPollingTimers();
   });
   onBeforeUnmount(() => {
-    if (batchStatusTimer) clearInterval(batchStatusTimer);
-    if (qualityCheckStatusTimer) clearInterval(qualityCheckStatusTimer);
-    if (securitySyncStatusTimer) clearInterval(securitySyncStatusTimer);
-    if (zhituBatchStatusTimer) clearInterval(zhituBatchStatusTimer);
-    if (industryBackfillStatusTimer) clearInterval(industryBackfillStatusTimer);
-    if (securityEnrichmentStatusTimer) clearInterval(securityEnrichmentStatusTimer);
-    if (financialBackfillStatusTimer) clearInterval(financialBackfillStatusTimer);
-    if (statusHistoryBackfillStatusTimer) clearInterval(statusHistoryBackfillStatusTimer);
-    if (currentIndustrySyncStatusTimer) clearInterval(currentIndustrySyncStatusTimer);
+    statusPollingActive = false;
+    clearStatusPollingTimers();
   });
   onBeforeRouteLeave(() => {
+    statusPollingActive = false;
+    clearStatusPollingTimers();
     masterDataMenuOpen.value = false;
     klineMenuOpen.value = false;
     addVisible.value = false;
@@ -1601,7 +1846,8 @@
   .security-query-panel :deep(.ant-form-item) { margin-bottom: 14px; }
   .inactive-filter-item :deep(.ant-form-item-control-input-content) { display: flex; align-items: center; gap: 7px; color: #667085; font-size: 12px; white-space: nowrap; }
   .security-center-card :deep(.ant-card-body) { padding: 16px; }
-  .coverage-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .security-load-alert { margin: 0 0 12px; }
+  .coverage-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; min-width: 0; }
   .coverage-kpis article { position: relative; min-height: 78px; padding: 13px 14px 12px 16px; border: 1px solid #e6edf5; border-radius: 10px; background: #fff; overflow: hidden; }
   .coverage-kpis article::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 4px; background: #98a2b3; }
   .coverage-kpis span, .coverage-kpis strong, .coverage-kpis small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

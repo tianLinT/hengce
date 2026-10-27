@@ -266,7 +266,7 @@ public class QuantDecisionService {
         applyDataFreshnessBuyGate(result, priceResult);
         applyBuyGate(employeeId, result, setting);
         populateFactorPercentiles(security, quotes.get(quotes.size() - 1).getTradeDate(), metrics, activeConfig, result);
-        persistFactorSnapshot(employeeId, security, quotes.get(quotes.size() - 1).getTradeDate(), metrics, activeConfig, result);
+        persistFactorSnapshot(employeeId, security, quotes.get(quotes.size() - 1).getTradeDate(), metrics, activeConfig, result, quotes);
         return ResponseDTO.ok(result);
     }
 
@@ -279,10 +279,10 @@ public class QuantDecisionService {
     }
     private void persistFactorSnapshot(Long employeeId, QuantSecurityEntity security, LocalDate quoteDate,
                                        QuantDecisionEngine.Metrics metrics, QuantFactorConfigEntity activeConfig,
-                                       StockDecisionVO result) {
+                                       StockDecisionVO result, List<QuantDailyQuoteEntity> quotes) {
         if (factorScoreSnapshotService == null) return;
         QuantFactorScoreSnapshotService.SnapshotSaveResult snapshot = factorScoreSnapshotService
-                .saveStockDecisionSnapshot(employeeId, security, quoteDate, metrics, activeConfig, result);
+                .saveStockDecisionSnapshot(employeeId, security, quoteDate, metrics, activeConfig, result, quotes);
         result.setScoreSnapshotId(snapshot.getSnapshotId());
         result.setFactorSnapshotNote(snapshot.getNote());
         result.setFactorDataCutoffDate(snapshot.getDataCutoffDate() == null ? quoteDate : snapshot.getDataCutoffDate());

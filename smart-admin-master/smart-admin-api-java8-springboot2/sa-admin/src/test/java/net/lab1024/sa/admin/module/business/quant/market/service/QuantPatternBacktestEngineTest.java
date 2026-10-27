@@ -92,6 +92,36 @@ class QuantPatternBacktestEngineTest {
         assertEquals("NO_SIGNAL", result.getConclusion());
     }
 
+    @Test
+    void shouldUseIntradayExtremesForTargetAndStopAndPreferStopWhenAmbiguous() {
+        List<QuantDailyQuoteEntity> source = bars(75, 100D);
+        QuantPatternStrategyConfig config = testConfig();
+        QuantPatternBacktestForm form = form(source, 20, 10, 10, 3);
+        form.setStartDate(source.get(69).getTradeDate());
+        form.setEndDate(source.get(74).getTradeDate());
+        QuantPatternBacktestEngine engine = new QuantPatternBacktestEngine(
+                (visible, period, ignored) -> visible.size() == 70
+                        ? confirmed(visible, "INTRADAY", "BULLISH", 105D, 95D)
+                        : regime(visible));
+
+        source.get(70).setHighPrice(BigDecimal.valueOf(106D));
+        source.get(70).setLowPrice(BigDecimal.valueOf(99D));
+        source.get(70).setClosePrice(BigDecimal.valueOf(100D));
+        QuantPatternBacktestResultVO targetResult = engine.run(source, source, form, config);
+        QuantPatternBacktestEventVO targetEvent = targetResult.getEvents().get(0);
+        assertEquals("TARGET_HIT", targetEvent.getOutcome());
+        assertEquals(BigDecimal.valueOf(105D).setScale(4), targetEvent.getExitPrice());
+
+        source.get(70).setHighPrice(BigDecimal.valueOf(106D));
+        source.get(70).setLowPrice(BigDecimal.valueOf(94D));
+        QuantPatternBacktestResultVO ambiguousResult = engine.run(source, source, form, config);
+        QuantPatternBacktestEventVO ambiguousEvent = ambiguousResult.getEvents().get(0);
+        assertEquals("INVALIDATED", ambiguousEvent.getOutcome());
+        assertEquals(BigDecimal.valueOf(95D).setScale(4), ambiguousEvent.getExitPrice());
+        assertEquals(ambiguousEvent.getExitDate(), ambiguousEvent.getTargetReachedDate());
+        assertEquals(ambiguousEvent.getExitDate(), ambiguousEvent.getInvalidationDate());
+    }
+
     private QuantPatternStrategyConfig testConfig() {
         QuantPatternStrategyConfig config = new QuantPatternStrategyConfig();
         config.setHigherPeriodFilterEnabled(false);

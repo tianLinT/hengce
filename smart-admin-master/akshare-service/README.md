@@ -4,9 +4,10 @@ This service provides one-security-at-a-time quotes, minute bars, the current in
 
 ## Start on Windows
 
-    cd /d D:\guupiao\smart-admin\smart-admin-master\akshare-service
+    cd smart-admin-master\akshare-service
+    py -3 -m venv .venv
     .venv\Scripts\activate.bat
-    pip install -r requirements.txt
+    python -m pip install -r requirements.txt
     start.bat
 
 安装新依赖或拉取更新后，需要先重新执行 `pip install -r requirements.txt`。日常重启可直接运行 `restart-akshare.bat`。
@@ -28,3 +29,22 @@ After startup:
 - News is filtered by trade date and topic keywords, deduplicated by headline, and cached for 60 seconds.
 - Public news and market data are research inputs only and are not trading instructions.
 - 当前行业依次使用 BaoStock、东方财富和新浪降级；历史行业快照只允许 BaoStock，避免当前行业倒灌历史。
+
+## Run tests
+
+测试使用 Python 标准库 `unittest`，但导入服务模块时仍需要先安装 `requirements.txt` 中的运行依赖：
+
+```powershell
+cd akshare-service
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
+```
+
+项目根目录的统一验证入口也会执行相同测试：
+
+```powershell
+.\tools\verify-project.ps1 -Mode Quick
+```
+
+统一验证脚本不会自动安装依赖。临时只检查后端和 PC 时可以使用 `-SkipAkshare`，正式发布前不得跳过。

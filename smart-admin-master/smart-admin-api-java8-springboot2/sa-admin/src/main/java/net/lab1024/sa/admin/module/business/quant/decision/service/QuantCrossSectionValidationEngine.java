@@ -39,6 +39,18 @@ class QuantCrossSectionValidationEngine {
                                                               int layerCount,
                                                               int minimumDailySample,
                                                               BigDecimal roundTripCostRate) {
+        return evaluate(factorCode, factorName, source, layerCount, minimumDailySample,
+                roundTripCostRate, 10, 2);
+    }
+
+    FactorLayerValidationResultVO.FactorLayerItemVO evaluate(String factorCode,
+                                                              String factorName,
+                                                              List<Point> source,
+                                                              int layerCount,
+                                                              int minimumDailySample,
+                                                              BigDecimal roundTripCostRate,
+                                                              int topKCount,
+                                                              int topKIndustryCap) {
         FactorLayerValidationResultVO.FactorLayerItemVO result = new FactorLayerValidationResultVO.FactorLayerItemVO();
         result.setFactorCode(factorCode);
         result.setFactorName(factorName);
@@ -52,6 +64,8 @@ class QuantCrossSectionValidationEngine {
 
         int safeLayerCount = Math.max(3, Math.min(10, layerCount));
         int safeMinimumSample = Math.max(safeLayerCount, minimumDailySample);
+        int safeTopKCount = Math.max(1, Math.min(100, topKCount));
+        int safeTopKIndustryCap = Math.max(1, Math.min(safeTopKCount, topKIndustryCap));
         Map<LocalDate, List<Point>> byDate = source.stream()
                 .filter(item -> item != null && item.scoreDate != null && item.relativeReturn != null)
                 .collect(Collectors.groupingBy(item -> item.scoreDate, TreeMap::new, Collectors.toList()));
@@ -77,7 +91,7 @@ class QuantCrossSectionValidationEngine {
             List<Point> sorted = new ArrayList<>(datePoints);
             sorted.sort(Comparator.comparingInt((Point item) -> item.score).reversed()
                     .thenComparing(item -> item.securityId == null ? Long.MAX_VALUE : item.securityId));
-            List<Point> topK = pickDiversifiedTopK(sorted, 10, 2);
+            List<Point> topK = pickDiversifiedTopK(sorted, safeTopKCount, safeTopKIndustryCap);
             addMetric(dailyTopKReturns, average(topK, item -> item.relativeReturn));
             Set<Long> currentTopK = topK.stream().map(item -> item.securityId)
                     .filter(item -> item != null).collect(Collectors.toCollection(HashSet::new));
@@ -167,7 +181,7 @@ class QuantCrossSectionValidationEngine {
                         .setScale(2, RoundingMode.HALF_UP));
             }
             BigDecimal topKGrossPct = percent(average(dailyTopKReturns));
-            result.setTopKCount(10);
+            result.setTopKCount(safeTopKCount);
             result.setTopKValidDateCount(dailyTopKReturns.size());
             result.setTopKGrossReturnPct(topKGrossPct);
             result.setTopKTransactionCostPct(costPct);

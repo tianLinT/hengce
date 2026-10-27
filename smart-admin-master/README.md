@@ -28,7 +28,7 @@
 ### AKShare 行情服务
 
 ```powershell
-cd D:\guupiao\smart-admin\smart-admin-master\akshare-service
+Set-Location .\akshare-service
 .\start.bat
 ```
 
@@ -47,16 +47,26 @@ mvn -pl sa-admin -am spring-boot:run
 ### PC 管理端
 
 ```powershell
-cd D:\guupiao\smart-admin\smart-admin-master\smart-admin-web-javascript
+Set-Location .\smart-admin-web-javascript
 npm run localhost
 ```
 
 ### 移动端
 
 ```powershell
-cd D:\guupiao\smart-admin\smart-admin-master\smart-admin-mobile
+Set-Location .\smart-admin-mobile
 npm run dev
 ```
+
+## 统一验证
+
+在项目根目录执行：
+
+```powershell
+.\tools\verify-project.ps1 -Mode Quick
+```
+
+快速模式运行推荐核心后端回归、PC 测试构建、AKShare 单元测试和发布输入完整性检查。发布前使用 `-Mode Full` 执行后端完整回归。AKShare 首次使用前需按其 README 创建 `.venv` 并安装依赖。
 
 ## 数据源说明
 

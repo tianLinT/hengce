@@ -35,6 +35,12 @@ class QuantTechnicalChallengerSignalEngine {
     static final String QUALITY_STRENGTH_70_20 = "QUALITY_STRENGTH_70_20";
     static final String MARKET_REGIME_ADAPTIVE_QUALITY_20 = "MARKET_REGIME_ADAPTIVE_QUALITY_20";
     static final String QUALITY_RESILIENCE_GATE_20 = "QUALITY_RESILIENCE_GATE_20";
+    static final String INDUSTRY_NEUTRAL_RISK_COMPONENT = "INDUSTRY_NEUTRAL_RISK_COMPONENT";
+    static final String INDUSTRY_NEUTRAL_FUNDAMENTAL_COMPONENT = "INDUSTRY_NEUTRAL_FUNDAMENTAL_COMPONENT";
+    static final String INDUSTRY_NEUTRAL_DEFENSIVE_QUALITY = "INDUSTRY_NEUTRAL_DEFENSIVE_QUALITY";
+    static final String INDUSTRY_NEUTRAL_DEFENSIVE_CONSENSUS = "INDUSTRY_NEUTRAL_DEFENSIVE_CONSENSUS";
+    static final String REVERSAL_CORE_BALANCED_20 = "REVERSAL_CORE_BALANCED_20";
+    static final String REVERSAL_CORE_CONSENSUS_20 = "REVERSAL_CORE_CONSENSUS_20";
     private static final BigDecimal CURRENT_SCORE_WEIGHT = new BigDecimal("0.35");
     private static final BigDecimal PREVIOUS_SCORE_WEIGHT = BigDecimal.ONE.subtract(CURRENT_SCORE_WEIGHT);
     private static final List<String> BASE_CODES = Collections.unmodifiableList(Arrays.asList(
@@ -72,7 +78,11 @@ class QuantTechnicalChallengerSignalEngine {
             INDUSTRY_NEUTRAL_BOUNDED_QUALITY_STRONG_20,
             QUALITY_STRENGTH_70_20,
             MARKET_REGIME_ADAPTIVE_QUALITY_20,
-            QUALITY_RESILIENCE_GATE_20));
+            QUALITY_RESILIENCE_GATE_20,
+            INDUSTRY_NEUTRAL_DEFENSIVE_QUALITY,
+            INDUSTRY_NEUTRAL_DEFENSIVE_CONSENSUS,
+            REVERSAL_CORE_BALANCED_20,
+            REVERSAL_CORE_CONSENSUS_20));
 
     static List<String> codes() {
         return CODES;
@@ -122,6 +132,12 @@ class QuantTechnicalChallengerSignalEngine {
         putSmoothedScore(scores, persistentState, SMOOTHED_LOW_VOL_REVERSAL_20, lowVolReversal);
 
         Integer meanReversion = scores.get(MEAN_REVERSION_20);
+        if (meanReversion != null && lowVolReversal != null) {
+            int balanced = BigDecimal.valueOf(meanReversion).add(BigDecimal.valueOf(lowVolReversal))
+                    .divide(new BigDecimal("2"), 0, RoundingMode.HALF_UP).intValue();
+            scores.put(REVERSAL_CORE_BALANCED_20, balanced);
+            scores.put(REVERSAL_CORE_CONSENSUS_20, Math.min(meanReversion, lowVolReversal));
+        }
         Integer lowVolatility = scores.get(LOW_VOLATILITY);
         Integer resilience = scores.get(DRAWDOWN_RESILIENCE);
         if (meanReversion != null && lowVolatility != null && resilience != null) {
@@ -169,6 +185,17 @@ class QuantTechnicalChallengerSignalEngine {
                         resilientConsensus >= 60 ? resilientConsensus : resilientConsensus - 60);
             }
         }
+
+        Integer riskQuality = scores.get(INDUSTRY_NEUTRAL_RISK_COMPONENT);
+        Integer fundamentalQuality = scores.get(INDUSTRY_NEUTRAL_FUNDAMENTAL_COMPONENT);
+        if (riskQuality != null && fundamentalQuality != null) {
+            int defensiveQuality = BigDecimal.valueOf(riskQuality).multiply(new BigDecimal("0.60"))
+                    .add(BigDecimal.valueOf(fundamentalQuality).multiply(new BigDecimal("0.40")))
+                    .setScale(0, RoundingMode.HALF_UP).intValue();
+            scores.put(INDUSTRY_NEUTRAL_DEFENSIVE_QUALITY, defensiveQuality);
+            scores.put(INDUSTRY_NEUTRAL_DEFENSIVE_CONSENSUS,
+                    Math.min(riskQuality, fundamentalQuality));
+        }
     }
 
     BigDecimal qualitySignal(Map<String, BigDecimal> signals) {
@@ -206,6 +233,10 @@ class QuantTechnicalChallengerSignalEngine {
         if (QUALITY_STRENGTH_70_20.equals(code)) return "质量共识70分强度门槛";
         if (MARKET_REGIME_ADAPTIVE_QUALITY_20.equals(code)) return "市场状态自适应质量回归";
         if (QUALITY_RESILIENCE_GATE_20.equals(code)) return "质量韧性60分门槛回归";
+        if (INDUSTRY_NEUTRAL_DEFENSIVE_QUALITY.equals(code)) return "行业中性防御质量组合";
+        if (INDUSTRY_NEUTRAL_DEFENSIVE_CONSENSUS.equals(code)) return "行业中性防御质量共识";
+        if (REVERSAL_CORE_BALANCED_20.equals(code)) return "20日回归稳健等权组合";
+        if (REVERSAL_CORE_CONSENSUS_20.equals(code)) return "20日回归保守共识";
         return code;
     }
 

@@ -35,8 +35,11 @@ public class QuantDataSourceHealthService {
     private static final String CIRCUIT_HALF_OPEN = "HALF_OPEN";
     private static final String CIRCUIT_OPEN = "OPEN";
     private static final String CIRCUIT_DISABLED = "DISABLED";
+    private static final long HEALTH_READ_CACHE_MILLIS = 30_000L;
 
     private final Map<String, HealthState> states = new ConcurrentHashMap<>();
+    private volatile CachedHealthList cachedHealthList;
+    private volatile CachedDiagnostics cachedDiagnostics;
 
     @Resource
     private QuantDataSourceHealthRecordDao healthRecordDao;
@@ -178,6 +181,24 @@ public class QuantDataSourceHealthService {
     }
 
     public List<QuantDataSourceHealthVO> list() {
+        CachedHealthList current = cachedHealthList;
+        long now = System.currentTimeMillis();
+        if (current != null && now - current.createdAtMillis < HEALTH_READ_CACHE_MILLIS) {
+            return new ArrayList<>(current.values);
+        }
+        synchronized (this) {
+            current = cachedHealthList;
+            now = System.currentTimeMillis();
+            if (current != null && now - current.createdAtMillis < HEALTH_READ_CACHE_MILLIS) {
+                return new ArrayList<>(current.values);
+            }
+            List<QuantDataSourceHealthVO> values = loadHealthList();
+            cachedHealthList = new CachedHealthList(now, values);
+            return new ArrayList<>(values);
+        }
+    }
+
+    private List<QuantDataSourceHealthVO> loadHealthList() {
         Map<String, QuantDataSourceHealthTrendVO> trendMap = trendMap(24);
         List<QuantDataSourceHealthVO> result = new ArrayList<>();
         for (HealthState state : states.values()) {
@@ -223,6 +244,24 @@ public class QuantDataSourceHealthService {
     }
 
     public QuantDataSourceDiagnosticVO diagnostics() {
+        CachedDiagnostics current = cachedDiagnostics;
+        long now = System.currentTimeMillis();
+        if (current != null && now - current.createdAtMillis < HEALTH_READ_CACHE_MILLIS) {
+            return current.value;
+        }
+        synchronized (this) {
+            current = cachedDiagnostics;
+            now = System.currentTimeMillis();
+            if (current != null && now - current.createdAtMillis < HEALTH_READ_CACHE_MILLIS) {
+                return current.value;
+            }
+            QuantDataSourceDiagnosticVO result = loadDiagnostics();
+            cachedDiagnostics = new CachedDiagnostics(now, result);
+            return result;
+        }
+    }
+
+    private QuantDataSourceDiagnosticVO loadDiagnostics() {
         QuantDataSourceDiagnosticVO result = new QuantDataSourceDiagnosticVO();
         result.setGeneratedTime(LocalDateTime.now());
         result.setTrend7Days(trends(24 * 7));
@@ -239,6 +278,26 @@ public class QuantDataSourceHealthService {
             // 兼容尚未执行健康趋势增量 SQL 的环境，监控总览仍可返回其他内容。
         }
         return result;
+    }
+
+    private static class CachedHealthList {
+        private final long createdAtMillis;
+        private final List<QuantDataSourceHealthVO> values;
+
+        private CachedHealthList(long createdAtMillis, List<QuantDataSourceHealthVO> values) {
+            this.createdAtMillis = createdAtMillis;
+            this.values = values;
+        }
+    }
+
+    private static class CachedDiagnostics {
+        private final long createdAtMillis;
+        private final QuantDataSourceDiagnosticVO value;
+
+        private CachedDiagnostics(long createdAtMillis, QuantDataSourceDiagnosticVO value) {
+            this.createdAtMillis = createdAtMillis;
+            this.value = value;
+        }
     }
 
     private List<QuantDataSourceDiagnosticVO.FailureReason> aggregateFailureReasons(
@@ -365,6 +424,13 @@ public class QuantDataSourceHealthService {
     }
 
     private void persistRequest(HealthState state, String operation, boolean success, long latencyMillis, String error, String note) {
+        // Daily K-line backfills can issue thousands of requests. Persisting
+        // one health upsert per request serializes on the same MySQL table and
+        // dominates sync time; circuit state and counters remain in memory,
+        // while periodic probes continue to persist health snapshots.
+        if ("DAILY_KLINE".equalsIgnoreCase(operation)) {
+            return;
+        }
         if (healthRecordDao == null) {
             return;
         }

@@ -66,6 +66,22 @@ public class CandidatePoolVO {
     private Boolean buyAllowed;
     /** 统一门禁关闭或账户风控阻断原因。 */
     private String buyBlockReason;
+    /** 可直接进入重点研究的候选数量。 */
+    private Integer researchReadyCount;
+    /** 需要继续观察但仍值得跟进的候选数量。 */
+    private Integer watchWaitCount;
+    /** 因前向证据或验证门槛不足而阻断的候选数量。 */
+    private Integer evidenceBlockedCount;
+    /** 因买入门禁或风险约束阻断的候选数量。 */
+    private Integer riskBlockedCount;
+    /** 因数据口径降级或横截面不可比而阻断的候选数量。 */
+    private Integer dataBlockedCount;
+    /** 可跟进候选数量，等于重点研究加观察等待。 */
+    private Integer actionableCount;
+    /** 本次候选池的推荐行动摘要。 */
+    private String recommendationActionNote;
+    /** 本批候选最常见的观察点，格式为“原因 · 数量”。 */
+    private List<String> topWatchPoints = new ArrayList<>();
     private List<String> diagnostics = new ArrayList<>();
     private List<QuantCandidateVO> candidates = new ArrayList<>();
 }

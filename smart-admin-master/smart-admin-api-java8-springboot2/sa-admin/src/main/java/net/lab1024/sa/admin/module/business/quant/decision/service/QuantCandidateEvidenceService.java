@@ -9,6 +9,8 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayer
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -26,6 +28,14 @@ public class QuantCandidateEvidenceService {
     }
 
     public LoadResult load(Long strategyVersionId, String securityType) {
+        return load(strategyVersionId, securityType, null);
+    }
+
+    /**
+     * 读取与候选行情截止日一致的验证证据。
+     * asOfDate 不为空时，验证区间结束日不得落在候选评分日之后，避免误用未来批次。
+     */
+    public LoadResult load(Long strategyVersionId, String securityType, LocalDate asOfDate) {
         try {
             LambdaQueryWrapper<QuantFactorLayerValidationRunEntity> query =
                     new LambdaQueryWrapper<QuantFactorLayerValidationRunEntity>()
@@ -41,8 +51,13 @@ public class QuantCandidateEvidenceService {
             if (runs == null || runs.isEmpty()) {
                 return LoadResult.missing("尚未找到与当前策略版本和标的类型一致的横截面验证批次");
             }
+            runs = new ArrayList<>(runs);
+            runs.sort(Comparator.comparing(QuantFactorLayerValidationRunEntity::getRunId,
+                    Comparator.nullsLast(Comparator.reverseOrder())));
             String latestMethodVersion = null;
             boolean invalidJson = false;
+            FactorLayerValidationResultVO temporalEvidence = null;
+            String temporalEvidenceIssue = null;
             for (QuantFactorLayerValidationRunEntity run : runs) {
                 if (run.getResultJson() == null || run.getResultJson().trim().isEmpty()) continue;
                 try {
@@ -58,8 +73,16 @@ public class QuantCandidateEvidenceService {
                         return LoadResult.invalid(QuantFactorLayerValidationService.METHOD_VERSION,
                                 "当前验证批次缺少可读取的多周期结果，候选排序保持横截面基础口径");
                     }
-                    String qualificationIssue = qualificationIssue(result, securityType);
+                    String qualificationIssue = qualificationIssue(result, securityType, asOfDate);
                     if (qualificationIssue != null) {
+                        String temporalIssue = temporalIssue(result, asOfDate);
+                        if (temporalIssue != null) {
+                            if (temporalEvidence == null) {
+                                temporalEvidence = result;
+                                temporalEvidenceIssue = temporalIssue;
+                            }
+                            continue;
+                        }
                         return LoadResult.unqualified(result, qualificationIssue);
                     }
                     return LoadResult.available(result);
@@ -67,6 +90,9 @@ public class QuantCandidateEvidenceService {
                     invalidJson = true;
                     log.warn("skip invalid candidate validation evidence, runId={}", run.getRunId(), parseException);
                 }
+            }
+            if (temporalEvidence != null) {
+                return LoadResult.unqualified(temporalEvidence, temporalEvidenceIssue);
             }
             if (latestMethodVersion == null && invalidJson) {
                 return LoadResult.invalid(null,
@@ -82,7 +108,26 @@ public class QuantCandidateEvidenceService {
         }
     }
 
-    private String qualificationIssue(FactorLayerValidationResultVO result, String securityType) {
+    private String temporalIssue(FactorLayerValidationResultVO result, LocalDate asOfDate) {
+        if (result == null) return null;
+        if (result.getStartDate() != null && result.getEndDate() != null
+                && result.getStartDate().isAfter(result.getEndDate())) {
+            return "当前验证证据区间非法：开始日" + result.getStartDate()
+                    + "晚于结束日" + result.getEndDate() + "，已阻断该批次";
+        }
+        if (asOfDate != null && result.getEndDate() == null) {
+            return "当前验证证据缺少结束日，无法确认未使用候选评分日之后的数据，已阻断以避免未来数据泄漏";
+        }
+        if (asOfDate != null && result.getEndDate().isAfter(asOfDate)) {
+            return "当前验证证据结束日" + result.getEndDate()
+                    + "晚于候选评分日" + asOfDate + "，已阻断以避免未来数据泄漏";
+        }
+        return null;
+    }
+
+    private String qualificationIssue(FactorLayerValidationResultVO result, String securityType, LocalDate asOfDate) {
+        String temporalIssue = temporalIssue(result, asOfDate);
+        if (temporalIssue != null) return temporalIssue;
         if (requiresContinuousStockCoverage(securityType) && !hasQualifiedContinuousCoverage(result)) {
             return "当前验证批次缺少至少四年且达到90%的全市场历史状态连续覆盖证据，不得参与正式候选多周期调分";
         }

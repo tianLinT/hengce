@@ -13,6 +13,7 @@
     <a-button type="primary" size="large" block :loading="loading" @click="scan">
       {{ form.mode === 'INTRADAY' ? '盘中复评' : '扫描候选' }}
     </a-button>
+    <a-segmented v-if="pool.generatedTime" class="action-filter" v-model:value="actionFilter" :options="actionFilterOptions" block />
 
     <PageSection v-if="pool.generatedTime" title="扫描结果" :description="(pool.quoteDate || '--') + ' · ' + (pool.scanScope || '')">
       <MetricGrid :items="summary" />
@@ -35,6 +36,13 @@
       </div>
       <div v-if="pool.diagnostics?.length" class="diagnostics">
         <span v-for="item in pool.diagnostics.slice(0,3)" :key="item">{{ item }}</span>
+      </div>
+      <div v-if="pool.recommendationActionNote || (pool.topWatchPoints || []).length" class="action-ribbon">
+        <strong>{{ pool.recommendationActionNote || '推荐行动分层已生成' }}</strong>
+        <small>当前显示 {{ candidates.length }} / {{ rawCandidates.length }} 只</small>
+        <div v-if="(pool.topWatchPoints || []).length">
+          <a-tag v-for="item in pool.topWatchPoints" :key="item" color="blue">{{ item }}</a-tag>
+        </div>
       </div>
       <div v-if="(pool.horizonEvidences || []).length" class="horizon-evidence">
         <div class="evidence-head">
@@ -81,9 +89,17 @@
         <div v-if="item.rankingNote" class="ranking-note">{{ item.rankingNote }}</div>
         <div class="stability-strip">
           <a-tag :color="confidenceColor(item.confidenceLevel)">{{ stabilityText(item.stabilityStatus) }}</a-tag>
+          <a-tag :color="actionStatusColor(item.recommendationActionStatus)">{{ item.recommendationActionLabel || actionStatusText(item.recommendationActionStatus) }}</a-tag>
           <span>置信度 <strong>{{ confidence(item.recommendationConfidence) }}</strong></span>
           <span>观察 <strong>{{ item.observationDays || 0 }}日</strong></span>
           <span>排名 <strong>{{ rankChangeText(item.rankChange) }}</strong></span>
+        </div>
+        <div v-if="item.primaryPositiveSignal || item.primaryWatchPoint || item.recommendationSummary" class="action-note">
+          <strong>{{ item.primaryPositiveSignal || '综合评分入池' }} · {{ item.manualReviewReadinessLabel || '待复核' }} {{ item.manualReviewReadinessScore ?? '--' }}</strong>
+          <span>{{ item.primaryWatchPoint || item.recommendationSummary || '等待更多前向表现确认' }}</span>
+          <ul v-if="(item.recommendationNextSteps || []).length">
+            <li v-for="step in (item.recommendationNextSteps || []).slice(0, 3)" :key="step">{{ step }}</li>
+          </ul>
         </div>
         <div v-if="(item.horizonScores || []).length" class="candidate-horizons">
           <span v-for="horizon in item.horizonScores" :key="horizon.holdingDays">{{ horizon.holdingDays }}日 <strong>{{ metricNumber(horizon.score) }}</strong></span>
@@ -122,15 +138,23 @@ import { price } from '@/utils/format';
 const router = useRouter();
 const loading = ref(false);
 const minAmountWan = ref(0);
+const actionFilter = ref('ALL');
 const pool = reactive({});
 const form = reactive({ mode: 'CLOSE', securityType: 'STOCK', minScore: 50, limit: 20 });
 const modeOptions = [{ label: '收盘筛选', value: 'CLOSE' }, { label: '盘中判断', value: 'INTRADAY' }];
 const typeOptions = [{ label: 'A股', value: 'STOCK' }, { label: 'ETF', value: 'ETF' }, { label: '全部', value: 'ALL' }];
-const candidates = computed(() => pool.candidates || []);
+const rawCandidates = computed(() => pool.candidates || []);
+const candidates = computed(() => {
+  const list = rawCandidates.value;
+  if (actionFilter.value === 'ALL') return list;
+  if (actionFilter.value === 'ACTIONABLE') return list.filter((item) => ['RESEARCH_READY', 'WATCH_WAIT'].includes(item.recommendationActionStatus));
+  if (actionFilter.value === 'BLOCKED') return list.filter((item) => ['RISK_BLOCKED', 'EVIDENCE_BLOCKED', 'DATA_BLOCKED'].includes(item.recommendationActionStatus));
+  return list.filter((item) => item.recommendationActionStatus === actionFilter.value);
+});
 const industryStats = computed(() => {
   if ((pool.industryStats || []).length) return pool.industryStats;
   const map = new Map();
-  candidates.value.forEach((item) => {
+  rawCandidates.value.forEach((item) => {
     const industry = item.industryName || '行业待补充';
     map.set(industry, (map.get(industry) || 0) + 1);
   });
@@ -144,19 +168,31 @@ const summary = computed(() => [
   { label: '实际扫描', value: String(pool.scannedCount || 0) },
   { label: '实时可用', value: pool.mode === 'INTRADAY' ? (pool.realtimeAvailableCount || 0) + '/' + (pool.realtimeRequestedCount || 0) : '未请求' },
   { label: '入选数量', value: String(pool.qualifiedCount || 0) },
+  { label: '可跟进', value: String(pool.actionableCount ?? (actionCount('RESEARCH_READY') + actionCount('WATCH_WAIT'))), note: `重点${pool.researchReadyCount ?? actionCount('RESEARCH_READY')} · 观察${pool.watchWaitCount ?? actionCount('WATCH_WAIT')}` },
+  { label: '阻断数量', value: String(blockedCount.value), note: `证据${pool.evidenceBlockedCount ?? actionCount('EVIDENCE_BLOCKED')} · 风险${pool.riskBlockedCount ?? actionCount('RISK_BLOCKED')} · 数据${pool.dataBlockedCount ?? actionCount('DATA_BLOCKED')}` },
   { label: '最高推荐分', value: metricNumber(candidates.value[0]?.recommendationScore) },
   { label: '稳定排序', value: pool.rankingHistoryAvailable ? '历史可用' : '降级', note: rankingMethodText(pool.rankingMethodVersion) },
   { label: '多周期证据', value: evidenceStatusText(pool.multiHorizonEvidenceStatus), note: pool.multiHorizonEvidenceMethodVersion || '暂无协议版本' },
   { label: '最高旧总分', value: String(pool.highestScore ?? '--') },
+]);
+const blockedCount = computed(() => (pool.evidenceBlockedCount ?? actionCount('EVIDENCE_BLOCKED'))
+  + (pool.riskBlockedCount ?? actionCount('RISK_BLOCKED')) + (pool.dataBlockedCount ?? actionCount('DATA_BLOCKED')));
+const actionFilterOptions = computed(() => [
+  { label: `全部 ${rawCandidates.value.length}`, value: 'ALL' },
+  { label: `可跟进 ${pool.actionableCount ?? (actionCount('RESEARCH_READY') + actionCount('WATCH_WAIT'))}`, value: 'ACTIONABLE' },
+  { label: `重点 ${pool.researchReadyCount ?? actionCount('RESEARCH_READY')}`, value: 'RESEARCH_READY' },
+  { label: `观察 ${pool.watchWaitCount ?? actionCount('WATCH_WAIT')}`, value: 'WATCH_WAIT' },
+  { label: `阻断 ${blockedCount.value}`, value: 'BLOCKED' },
 ]);
 
 function industryNameOf(item) { return item?.industryName || item?.[0] || '行业待补充'; }
 function industryCount(item) { return Number(item?.qualifiedCount ?? item?.count ?? item?.[1] ?? 0); }
 function industryShare(item) {
   if (item?.concentrationPct != null) return Math.max(8, Math.round(Number(item.concentrationPct || 0)));
-  const total = candidates.value.length;
+  const total = rawCandidates.value.length;
   return total ? Math.max(8, Math.round(industryCount(item) / total * 100)) : 0;
 }
+function actionCount(status) { return rawCandidates.value.filter((item) => item.recommendationActionStatus === status).length; }
 function metricNumber(value) { return value == null ? '--' : Number(value).toFixed(1); }
 function metricFour(value) { return value == null ? '--' : Number(value).toFixed(4); }
 function percent(value) { return value == null ? '--' : `${Number(value).toFixed(1)}%`; }
@@ -181,6 +217,8 @@ function rankingMethodText(value) { return ({ MULTI_HORIZON_STABILITY_V1: '多�
 function evidenceStatusText(value) { return ({ AVAILABLE: '已通过并参与排序', UNQUALIFIED: '验证未通过', MISSING: '尚未生成', INCOMPATIBLE: '协议不兼容', INVALID: '结果无效', ERROR: '读取失败', SIMULATION: '模拟不读取' })[value] || '状态未知'; }
 function stabilityText(value) { return ({ STABLE: '相对稳定', OBSERVING: '观察中', RANK_JUMP: '排名跳变', HORIZON_DIVERGED: '周期分歧', NEGATIVE_EVIDENCE: '证据偏弱', EVIDENCE_MISSING: '证据不足' })[value] || '待观察'; }
 function confidenceColor(value) { return ({ HIGH: 'green', MEDIUM: 'blue', LOW: 'orange' })[value] || 'default'; }
+function actionStatusText(status) { return ({ RESEARCH_READY: '可重点研究', WATCH_WAIT: '观察等待', EVIDENCE_BLOCKED: '证据不足', RISK_BLOCKED: '风险阻断', DATA_BLOCKED: '数据待确认' })[status] || '待判断'; }
+function actionStatusColor(status) { return ({ RESEARCH_READY: 'green', WATCH_WAIT: 'blue', EVIDENCE_BLOCKED: 'orange', RISK_BLOCKED: 'red', DATA_BLOCKED: 'default' })[status] || 'default'; }
 function groupColor(value) { return ({ POSITIVE: 'green', WEAK: 'orange', INSUFFICIENT: 'default' })[value] || 'default'; }
 function confidence(value) { return value == null ? '--' : `${Number(value).toFixed(1)}%`; }
 function rankChangeText(value) {
@@ -208,6 +246,7 @@ function analyze(item) {
 .candidate-form { padding: 14px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .mode-picker { grid-column: 1 / -1; }
 .candidate-form > * { width: 100%; }
+.action-filter { width: 100%; }
 .section-body { margin-top: 10px; }
 .industry-strip { margin-top: 12px; padding: 12px; border: 1px solid #edf0f5; border-radius: 14px; background: linear-gradient(135deg, #fff8f8, #ffffff); }
 .industry-title { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
@@ -221,6 +260,11 @@ function analyze(item) {
 .industry-row strong { color: #cf1322; text-align: right; }
 .diagnostics { padding: 10px 0 0; display: flex; flex-direction: column; gap: 5px; }
 .diagnostics span { color: #9a6510; font-size: 11px; line-height: 1.5; }
+.action-ribbon { margin-top: 10px; padding: 11px 12px; border: 1px solid #dbeafe; border-radius: 12px; background: linear-gradient(135deg, #f8fbff, #fff); display: flex; flex-direction: column; gap: 5px; }
+.action-ribbon strong { color: #1f2a44; font-size: 13px; line-height: 1.45; }
+.action-ribbon small { color: #7b8794; font-size: 11px; }
+.action-ribbon div { display: flex; flex-wrap: wrap; gap: 5px; }
+.action-ribbon .ant-tag { margin: 0; }
 .horizon-evidence { margin-top: 12px; padding-top: 12px; border-top: 1px solid #edf0f2; }
 .evidence-head { display: flex; align-items: baseline; justify-content: space-between; }
 .evidence-head strong { color: #202631; font-size: 14px; }
@@ -249,9 +293,14 @@ function analyze(item) {
 .ranking-strip .ant-tag { margin: 0; white-space: nowrap; }
 .ranking-note { margin: -2px 14px 10px; color: #8a6330; font-size: 10px; line-height: 1.45; }
 .stability-strip { margin: 0 14px 9px; display: flex; align-items: center; gap: 8px; color: #89919a; font-size: 10px; }
-.stability-strip .ant-tag { margin: 0 auto 0 0; }
+.stability-strip .ant-tag { margin: 0; }
 .stability-strip span { white-space: nowrap; }
 .stability-strip strong { color: #354052; font-weight: 600; }
+.action-note { margin: 0 14px 9px; padding: 9px 10px; border-radius: 12px; background: #f8fafc; display: flex; flex-direction: column; gap: 4px; }
+.action-note strong { overflow: hidden; color: #253044; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.action-note span { display: -webkit-box; overflow: hidden; color: #718096; font-size: 11px; line-height: 1.45; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.action-note ul { margin: 2px 0 0; padding-left: 16px; color: #475569; font-size: 10px; line-height: 1.45; }
+.action-note li { margin: 0; }
 .candidate-horizons { margin: 0 14px 9px; padding: 7px 9px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; border-radius: 10px; background: #fff7f7; color: #8b7375; font-size: 10px; }
 .candidate-horizons span { text-align: center; white-space: nowrap; }
 .candidate-horizons strong { color: #a61d24; }

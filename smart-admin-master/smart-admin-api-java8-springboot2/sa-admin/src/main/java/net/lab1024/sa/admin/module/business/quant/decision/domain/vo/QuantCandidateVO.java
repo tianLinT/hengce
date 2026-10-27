@@ -90,6 +90,22 @@ public class QuantCandidateVO {
     private Integer fundamentalScore;
     private Integer fundamentalMaxScore;
     private String candidateLevel;
+    /** RESEARCH_READY / WATCH_WAIT / EVIDENCE_BLOCKED / RISK_BLOCKED / DATA_BLOCKED。 */
+    private String recommendationActionStatus;
+    /** 面向页面展示的推荐行动分层。 */
+    private String recommendationActionLabel;
+    /** 一句话解释为什么当前标的进入这个推荐分层。 */
+    private String recommendationSummary;
+    /** 最主要的正向贡献。 */
+    private String primaryPositiveSignal;
+    /** 当前最需要核对或等待的弱项。 */
+    private String primaryWatchPoint;
+    /** 页面提示的下一步处理清单，避免把高分误读为直接买入。 */
+    private List<String> recommendationNextSteps = new ArrayList<>();
+    /** 人工复核就绪度，仅用于决定先看哪只，不参与正式排序和交易。 */
+    private Integer manualReviewReadinessScore;
+    /** 人工复核就绪度标签。 */
+    private String manualReviewReadinessLabel;
     private String riskLevel;
     /** 是否通过统一买入门禁；false 表示仅可观察，不可作为新增买入建议。 */
     private Boolean buyAllowed;

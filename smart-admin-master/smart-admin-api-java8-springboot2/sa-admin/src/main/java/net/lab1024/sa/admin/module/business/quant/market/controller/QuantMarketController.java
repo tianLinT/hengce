@@ -8,6 +8,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.form.QuantKlineD
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.QuantKlineDrawingSaveForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.QuantPatternAnalysisForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.QuantPatternBacktestForm;
+import net.lab1024.sa.admin.module.business.quant.market.domain.form.QuantPatternManualReviewSaveForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.SecurityQueryForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncDetailEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncTaskEntity;
@@ -18,6 +19,11 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantKlineDra
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternAnalysisVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternForwardValidationSummaryVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternManualReviewBackfillVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternManualReviewSummaryVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternManualReviewVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternSamplePreviewVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternSampleTaskStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeMarketSnapshotVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineBatchSyncStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityVO;
@@ -30,11 +36,14 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantSecurity
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantSecurityEnrichmentStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantFinancialCoverageBackfillStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantFinancialDisclosureSyncResultVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantConceptSyncStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantKlineDrawingService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantPatternAnalysisService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantPatternBacktestService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantPatternManualReviewService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantPatternStratifiedSampleService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantRealtimeMarketService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityMasterDataService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecuritySyncService;
@@ -45,6 +54,7 @@ import net.lab1024.sa.admin.module.business.quant.market.service.QuantFinancialC
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantFinancialDisclosureSyncService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityStatusHistoryService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityStatusHistoryBackfillService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityConceptSyncService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituBatchRefreshService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituDataService;
@@ -81,6 +91,10 @@ public class QuantMarketController {
     @Resource
     private QuantPatternBacktestService patternBacktestService;
     @Resource
+    private QuantPatternManualReviewService patternManualReviewService;
+    @Resource
+    private QuantPatternStratifiedSampleService patternStratifiedSampleService;
+    @Resource
     private QuantRealtimeMarketService quantRealtimeMarketService;
     @Resource
     private QuantDailyKlineSyncJob quantDailyKlineSyncJob;
@@ -106,6 +120,8 @@ public class QuantMarketController {
     private QuantSecurityStatusHistoryService securityStatusHistoryService;
     @Resource
     private QuantSecurityStatusHistoryBackfillService securityStatusHistoryBackfillService;
+    @Resource
+    private QuantSecurityConceptSyncService securityConceptSyncService;
 
     @PostMapping("/query")
     @Operation(summary = "分页查询标的", description = "按代码、名称、证券类型和市场查询本地A股、ETF、可转债及指数主数据。")
@@ -133,6 +149,47 @@ public class QuantMarketController {
     @SaCheckPermission("quant:security:query")
     public ResponseDTO<List<QuantSecuritySyncTaskEntity>> securitySyncTasks(@RequestParam(defaultValue = "20") int limit) {
         return ResponseDTO.ok(quantSecuritySyncService.listTasks(limit));
+    }
+
+    @PostMapping("/masterData/concept/sync/start")
+    @Operation(summary = "同步概念板块成分", description = "后台按概念板块拉取东方财富成分快照，单个概念失败不会阻断其他概念，并完成标的概念摘要聚合。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> startConceptSync() {
+        if (!securityConceptSyncService.startAsync()) {
+            return ResponseDTO.userErrorParam("概念板块成分同步任务正在执行，请勿重复启动");
+        }
+        return ResponseDTO.okMsg("概念板块成分同步已在后台启动");
+    }
+
+    @PostMapping("/masterData/concept/sync/pause")
+    @Operation(summary = "暂停概念板块成分同步")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> pauseConceptSync() {
+        return securityConceptSyncService.pause() ? ResponseDTO.okMsg("暂停请求已提交，将在当前概念完成后暂停")
+                : ResponseDTO.userErrorParam("当前没有正在执行的概念成分同步任务");
+    }
+
+    @PostMapping("/masterData/concept/sync/resume")
+    @Operation(summary = "继续概念板块成分同步")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> resumeConceptSync() {
+        return securityConceptSyncService.resumeAsync() ? ResponseDTO.okMsg("概念板块成分同步已继续")
+                : ResponseDTO.userErrorParam("当前没有可继续的概念成分同步任务");
+    }
+
+    @PostMapping("/masterData/concept/sync/retry")
+    @Operation(summary = "重试失败概念板块")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> retryConceptSync() {
+        return securityConceptSyncService.retryFailedAsync() ? ResponseDTO.okMsg("失败概念板块重试已启动")
+                : ResponseDTO.userErrorParam("当前没有可重试的失败概念板块");
+    }
+
+    @GetMapping("/masterData/concept/sync/status")
+    @Operation(summary = "查询概念板块成分同步状态")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantConceptSyncStatusVO> conceptSyncStatus() {
+        return ResponseDTO.ok(securityConceptSyncService.getStatus());
     }
 
     @GetMapping("/sync/tasks/{taskId}/details")
@@ -366,6 +423,16 @@ public class QuantMarketController {
         return ResponseDTO.okMsg("已启动失败/不完整标的重试");
     }
 
+    @PostMapping("/syncKlines/batch/stop")
+    @Operation(summary = "暂停全部标的日K同步", description = "当前批次完成后暂停，已写入数据保留，后续可继续同步或重试。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> stopBatchKlineSync() {
+        if (!quantDailyKlineSyncJob.stop()) {
+            return ResponseDTO.userErrorParam("当前没有正在执行的日K批量同步任务");
+        }
+        return ResponseDTO.okMsg("已提交日K同步暂停请求，当前批次完成后停止");
+    }
+
     @GetMapping("/syncKlines/batch/status")
     @Operation(summary = "查询全部标的日K同步进度")
     @SaCheckPermission("quant:security:query")
@@ -454,6 +521,97 @@ public class QuantMarketController {
             @RequestParam(required = false) String adjustType,
             @RequestParam(defaultValue = "30") Integer limit) {
         return patternBacktestService.forwardSummary(securityId, period, adjustType, limit);
+    }
+
+    @PostMapping("/pattern/manual-review/save")
+    @Operation(summary = "保存K线形态人工复核留痕", description = "保存当前智能形态研判快照，用于后续T+5/T+10/T+20真实表现回填。")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantPatternManualReviewVO> savePatternManualReview(
+            @RequestBody @Valid QuantPatternManualReviewSaveForm form) {
+        return patternManualReviewService.save(form);
+    }
+
+    @PostMapping("/pattern/manual-review/backfill")
+    @Operation(summary = "回填K线形态复核前向表现", description = "按当前用户已保存的形态复核留痕，计算T+5/T+10/T+20普通收益和方向收益。")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantPatternManualReviewBackfillVO> backfillPatternManualReview(
+            @RequestParam(defaultValue = "100") Integer limit) {
+        return patternManualReviewService.backfillForward(limit);
+    }
+
+    @GetMapping("/pattern/manual-review/summary")
+    @Operation(summary = "查询K线形态复核前向汇总", description = "支持按形态、方向、复核结论、可信等级和成熟样本门槛筛选，仅用于研究和人工复核。")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantPatternManualReviewSummaryVO> patternManualReviewSummary(
+            @RequestParam(defaultValue = "500") Integer limit,
+            @RequestParam(required = false) String patternType,
+            @RequestParam(required = false) String direction,
+            @RequestParam(required = false) String reviewConclusion,
+            @RequestParam(required = false) String reliabilityStatus,
+            @RequestParam(required = false) Integer minimumMatured20,
+            @RequestParam(required = false) Integer minimumSample,
+            @RequestParam(defaultValue = "false") Boolean onlyQualified,
+            @RequestParam(defaultValue = "false") Boolean onlyRisk) {
+        return patternManualReviewService.summary(limit, patternType, direction, reviewConclusion,
+                reliabilityStatus, minimumMatured20, minimumSample, onlyQualified, onlyRisk);
+    }
+
+    @GetMapping("/pattern/sample/preview")
+    @Operation(summary = "预览行业均衡形态样本", description = "按固定日期和规则版本预览行业分层候选数与抽样分布，不写入任务。")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantPatternSamplePreviewVO> patternSamplePreview(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate sampleDate,
+            @RequestParam(required = false) Integer targetCount,
+            @RequestParam(required = false) String ruleVersion) {
+        return patternStratifiedSampleService.preview(targetCount, sampleDate, ruleVersion);
+    }
+
+    @PostMapping("/pattern/sample/start")
+    @Operation(summary = "启动行业均衡形态样本任务")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<String> startPatternSample(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate sampleDate,
+            @RequestParam(required = false) Integer targetCount,
+            @RequestParam(required = false) String ruleVersion) {
+        return patternStratifiedSampleService.start(targetCount, sampleDate, ruleVersion);
+    }
+
+    @PostMapping("/pattern/sample/pause")
+    @Operation(summary = "暂停行业均衡形态样本任务")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<String> pausePatternSample() { return patternStratifiedSampleService.pause(); }
+
+    @PostMapping("/pattern/sample/resume")
+    @Operation(summary = "继续行业均衡形态样本任务")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<String> resumePatternSample() { return patternStratifiedSampleService.resume(); }
+
+    @PostMapping("/pattern/sample/retry")
+    @Operation(summary = "重试行业均衡形态样本失败成员")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<String> retryPatternSample() { return patternStratifiedSampleService.retryFailed(); }
+
+    @GetMapping("/pattern/sample/status")
+    @Operation(summary = "查询行业均衡形态样本任务状态")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantPatternSampleTaskStatusVO> patternSampleStatus() {
+        return ResponseDTO.ok(patternStratifiedSampleService.status());
+    }
+
+    @GetMapping("/pattern/sample/tasks")
+    @Operation(summary = "查询行业均衡形态样本任务历史")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<List<net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantPatternSampleTaskEntity>> patternSampleTasks(
+            @RequestParam(defaultValue = "20") Integer limit) {
+        return ResponseDTO.ok(patternStratifiedSampleService.tasks(limit));
+    }
+
+    @GetMapping("/pattern/sample/tasks/{taskId}/members")
+    @Operation(summary = "查询行业均衡形态样本成员")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<List<net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantPatternSampleMemberEntity>> patternSampleMembers(
+            @PathVariable Long taskId) {
+        return ResponseDTO.ok(patternStratifiedSampleService.members(taskId));
     }
     @GetMapping("/realtime/{securityId}")
     @Operation(summary = "查询AKShare单标的盘中行情", description = "按需返回现价、当天动态日K和指定周期分钟K；未收盘数据不写入正式日K表。")

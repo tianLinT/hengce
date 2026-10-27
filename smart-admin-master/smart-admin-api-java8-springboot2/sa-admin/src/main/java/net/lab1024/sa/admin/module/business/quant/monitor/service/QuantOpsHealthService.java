@@ -2,7 +2,11 @@ package net.lab1024.sa.admin.module.business.quant.monitor.service;
 
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantDataSourceHealthVO;
 import net.lab1024.sa.admin.module.business.quant.market.config.AkshareMarketDataConfig;
+import net.lab1024.sa.admin.module.business.quant.notification.config.PushPlusNotificationConfig;
+import net.lab1024.sa.admin.module.business.quant.notification.dao.QuantPushNotificationDao;
+import net.lab1024.sa.admin.module.business.quant.notification.domain.entity.QuantPushNotificationEntity;
 import net.lab1024.sa.admin.module.business.quant.monitor.domain.vo.QuantMonitorOverviewVO;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.connection.RedisConnection;
@@ -50,6 +54,12 @@ public class QuantOpsHealthService {
     @Resource
     private AkshareMarketDataConfig akshareMarketDataConfig;
 
+    @Resource
+    private PushPlusNotificationConfig pushPlusNotificationConfig;
+
+    @Resource
+    private QuantPushNotificationDao pushNotificationDao;
+
     public QuantMonitorOverviewVO.OpsHealth build(List<QuantDataSourceHealthVO> dataSources) {
         QuantMonitorOverviewVO.OpsHealth ops = new QuantMonitorOverviewVO.OpsHealth();
         ops.setCheckedTime(LocalDateTime.now());
@@ -58,10 +68,47 @@ public class QuantOpsHealthService {
         ops.getServices().add(mysql());
         ops.getServices().add(redis());
         ops.getServices().add(akshare(dataSources));
+        ops.getServices().add(pushPlus());
         ops.setLatestSync(latestSync());
         ops.setCandidateObservation(candidateObservation());
         applyOverallStatus(ops);
         return ops;
+    }
+
+    /**
+     * 读取 SQL 升级脚本的执行台账。该查询必须是只读的，且不能因为旧环境尚未执行建表 SQL
+     * 而阻断运行监控总览。
+     */
+    QuantMonitorOverviewVO.SqlUpgradeLedger sqlUpgradeLedger() {
+        QuantMonitorOverviewVO.SqlUpgradeLedger ledger = new QuantMonitorOverviewVO.SqlUpgradeLedger();
+        try {
+            List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                    "SELECT record_id, script_name, script_checksum, upgrade_version, execute_status, "
+                            + "operator_name, host_name, start_time, finish_time, duration_millis, message "
+                            + "FROM t_quant_sql_upgrade_record "
+                            + "ORDER BY COALESCE(finish_time, start_time) DESC, record_id DESC LIMIT 50");
+            for (Map<String, Object> row : rows) {
+                QuantMonitorOverviewVO.SqlUpgradeRecord record = new QuantMonitorOverviewVO.SqlUpgradeRecord();
+                record.setRecordId(longValue(row.get("record_id")));
+                record.setScriptName(text(row.get("script_name")));
+                record.setScriptChecksum(text(row.get("script_checksum")));
+                record.setUpgradeVersion(text(row.get("upgrade_version")));
+                record.setExecuteStatus(text(row.get("execute_status")));
+                record.setOperatorName(text(row.get("operator_name")));
+                record.setHostName(text(row.get("host_name")));
+                record.setStartTime(localDateTime(row.get("start_time")));
+                record.setFinishTime(localDateTime(row.get("finish_time")));
+                record.setDurationMillis(longValue(row.get("duration_millis")));
+                record.setMessage(text(row.get("message")));
+                ledger.getRecords().add(record);
+            }
+            ledger.setStorageAvailable(true);
+            ledger.setMessage(rows.isEmpty() ? "尚未记录 SQL 升级执行" : "最近 50 条 SQL 升级记录");
+        } catch (DataAccessException exception) {
+            ledger.setStorageAvailable(false);
+            ledger.setMessage("SQL 升级台账不可用：请先执行升级记录建表 SQL（" + exception.getClass().getSimpleName() + "）");
+        }
+        return ledger;
     }
 
     QuantMonitorOverviewVO.CandidateObservationHealth candidateObservation() {
@@ -210,6 +257,53 @@ public class QuantOpsHealthService {
             service.setStatus("UNKNOWN");
             service.setMessage("AKShare 健康快照已超过" + staleMinutes()
                     + "分钟未更新，禁止把旧状态当作可用行情");
+        }
+        return service;
+    }
+
+    /**
+     * PushPlus 探针只检查后端配置和最近通知审计，不主动发送测试消息。
+     * 这样刷新运行监控不会产生外部副作用，也能区分“未配置”和“最近发送失败”。
+     */
+    private QuantMonitorOverviewVO.ServiceHealth pushPlus() {
+        QuantMonitorOverviewVO.ServiceHealth service = new QuantMonitorOverviewVO.ServiceHealth();
+        service.setServiceCode("PUSHPLUS");
+        service.setServiceName("PushPlus通知");
+        service.setLastCheckTime(LocalDateTime.now());
+        if (pushPlusNotificationConfig == null || !pushPlusNotificationConfig.isEnabled()) {
+            service.setStatus("DISABLED");
+            service.setMessage("PushPlus提醒未启用");
+            return service;
+        }
+        String profile = pushPlusNotificationConfig.primaryProfile();
+        if (!pushPlusNotificationConfig.isProfileConfigured(profile)) {
+            service.setStatus("DOWN");
+            service.setMessage("PushPlus已启用但未配置" + profile + "发送Token");
+            return service;
+        }
+        long start = System.currentTimeMillis();
+        try {
+            QuantPushNotificationEntity latest = pushNotificationDao.selectOne(new LambdaQueryWrapper<QuantPushNotificationEntity>()
+                    .orderByDesc(QuantPushNotificationEntity::getCreateTime)
+                    .last("LIMIT 1"));
+            service.setLatencyMillis(System.currentTimeMillis() - start);
+            if (latest == null) {
+                service.setStatus("UNKNOWN");
+                service.setMessage("PushPlus配置完成，尚无通知审计记录");
+            } else if ("SENT".equalsIgnoreCase(latest.getStatus())) {
+                service.setStatus("UP");
+                service.setLastCheckTime(latest.getSentTime() == null ? latest.getCreateTime() : latest.getSentTime());
+                service.setMessage("最近通知已发送成功");
+            } else if ("PENDING".equalsIgnoreCase(latest.getStatus())) {
+                service.setStatus("DEGRADED");
+                service.setMessage("最近通知仍在等待发送或重试");
+            } else {
+                service.setStatus("DEGRADED");
+                service.setMessage("最近通知状态：" + latest.getStatus());
+            }
+        } catch (DataAccessException exception) {
+            service.setStatus("UNKNOWN");
+            service.setMessage("PushPlus通知审计表不可用：" + exception.getClass().getSimpleName());
         }
         return service;
     }
@@ -465,6 +559,10 @@ public class QuantOpsHealthService {
     private int number(Object value) {
         if (value instanceof Boolean) return Boolean.TRUE.equals(value) ? 1 : 0;
         return value instanceof Number ? ((Number) value).intValue() : 0;
+    }
+
+    private Long longValue(Object value) {
+        return value instanceof Number ? ((Number) value).longValue() : null;
     }
 
     private String text(Object value) {

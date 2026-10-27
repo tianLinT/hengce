@@ -1,14 +1,22 @@
 package net.lab1024.sa.admin.module.business.quant.market.service;
 
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import net.lab1024.sa.admin.module.business.quant.market.client.QuantSecurityDataClient;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDataQualityDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantTradeCalendarDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.KlineSyncResultDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantDailyQuoteSummaryDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDataResultDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDataQualityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.KlineQueryForm;
+import net.lab1024.sa.admin.module.business.quant.market.domain.form.SecurityQueryForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityCoverageVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.SecurityVO;
+import net.lab1024.sa.base.common.domain.PageResult;
 import net.lab1024.sa.base.module.support.redis.RedisService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -37,6 +45,12 @@ class QuantMarketServiceTest {
 
     @Mock
     private QuantSecurityDao securityDao;
+    @Mock
+    private QuantDailyQuoteDao dailyQuoteDao;
+    @Mock
+    private QuantDataQualityDao dataQualityDao;
+    @Mock
+    private QuantTradeCalendarDao tradeCalendarDao;
     @Mock
     private QuantSecurityDataClient securityDataClient;
     @Mock
@@ -166,6 +180,48 @@ class QuantMarketServiceTest {
         assertEquals(1, coverage.getAvailableCount());
         assertEquals(1, coverage.getPartialCount());
         assertEquals(1, coverage.getIndustryCoveredCount());
+    }
+
+    @Test
+    void queryShouldPreferActualDailyQuoteLatestDateWhenQualityRecordIsStale() {
+        QuantSecurityEntity security = security();
+        security.setListingDate(LocalDate.of(1999, 11, 10));
+        security.setIndustryName("银行");
+        Page<QuantSecurityEntity> entityPage = new Page<>(1, 10);
+        entityPage.setRecords(Collections.singletonList(security));
+        entityPage.setTotal(1);
+        when(securityDao.selectPage(any(), any())).thenReturn(entityPage);
+
+        QuantDataQualityEntity staleQuality = new QuantDataQualityEntity();
+        staleQuality.setSecurityId(1L);
+        staleQuality.setQualityStatus("MISSING_LATEST");
+        staleQuality.setActualCount(100);
+        staleQuality.setExpectedCount(101);
+        staleQuality.setEarliestDate(LocalDate.of(2026, 1, 2));
+        staleQuality.setLatestDate(LocalDate.of(2026, 9, 17));
+        staleQuality.setExpectedLatestDate(LocalDate.of(2026, 9, 18));
+        staleQuality.setProblemReason("缺少最新交易日2026-09-18的数据");
+        when(dataQualityDao.selectList(any())).thenReturn(Collections.singletonList(staleQuality));
+        when(dataQualityService.statusLabel("MISSING_LATEST")).thenReturn("缺最新");
+
+        QuantDailyQuoteSummaryDTO actualSummary = new QuantDailyQuoteSummaryDTO();
+        actualSummary.setSecurityId(1L);
+        actualSummary.setActualCount(103);
+        actualSummary.setEarliestDate(LocalDate.of(2026, 1, 2));
+        actualSummary.setLatestDate(LocalDate.of(2026, 9, 21));
+        when(dailyQuoteDao.selectQuoteSummariesBySecurityIds(any(), any())).thenReturn(Collections.singletonList(actualSummary));
+        when(tradeCalendarDao.selectLatestTradingDate()).thenReturn(LocalDate.of(2026, 9, 18));
+
+        SecurityQueryForm form = new SecurityQueryForm();
+        form.setPageNum(1L);
+        form.setPageSize(10L);
+        PageResult<SecurityVO> result = marketService.query(form).getData();
+        SecurityVO row = result.getList().get(0);
+
+        assertEquals(LocalDate.of(2026, 9, 21), row.getLatestKlineDate());
+        assertEquals(LocalDate.of(2026, 9, 21), row.getExpectedLatestKlineDate());
+        assertEquals(103, row.getActualKlineCount());
+        assertTrue(row.getQualityProblemReason().contains("质量巡检日期早于真实日K"));
     }
 
     @Test

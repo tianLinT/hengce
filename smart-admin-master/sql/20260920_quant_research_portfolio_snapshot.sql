@@ -1,0 +1,32 @@
+-- V33: frozen research champion daily portfolio snapshots.
+-- Research only: this table does not create orders or change production ranking.
+CREATE TABLE IF NOT EXISTS `t_quant_research_portfolio_snapshot` (
+  `snapshot_id` bigint NOT NULL AUTO_INCREMENT,
+  `employee_id` bigint NOT NULL,
+  `baseline_validation_run_id` bigint NOT NULL,
+  `protocol_version` varchar(64) NOT NULL,
+  `candidate_code` varchar(64) NOT NULL,
+  `score_date` date NOT NULL,
+  `security_id` bigint NOT NULL,
+  `symbol` varchar(32) DEFAULT NULL,
+  `security_name` varchar(100) DEFAULT NULL,
+  `industry_name` varchar(100) DEFAULT NULL,
+  `rank_no` int NOT NULL,
+  `candidate_score` int NOT NULL,
+  `reference_close` decimal(18,6) DEFAULT NULL,
+  `forward_5_trade_date` date DEFAULT NULL,
+  `forward_5_return_pct` decimal(18,8) DEFAULT NULL,
+  `forward_5_relative_pct` decimal(18,8) DEFAULT NULL,
+  `forward_10_trade_date` date DEFAULT NULL,
+  `forward_10_return_pct` decimal(18,8) DEFAULT NULL,
+  `forward_10_relative_pct` decimal(18,8) DEFAULT NULL,
+  `forward_20_trade_date` date DEFAULT NULL,
+  `forward_20_return_pct` decimal(18,8) DEFAULT NULL,
+  `forward_20_relative_pct` decimal(18,8) DEFAULT NULL,
+  `outcome_status` varchar(32) NOT NULL,
+  `create_time` datetime NOT NULL,
+  `update_time` datetime NOT NULL,
+  PRIMARY KEY (`snapshot_id`),
+  UNIQUE KEY `uk_qrps_selection` (`employee_id`,`baseline_validation_run_id`,`score_date`,`security_id`),
+  KEY `idx_qrps_latest` (`employee_id`,`baseline_validation_run_id`,`score_date`,`rank_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='冻结研究冠军每日组合快照';

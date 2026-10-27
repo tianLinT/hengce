@@ -11,6 +11,9 @@
       </div>
     </div>
 
+    <a-alert v-if="errorMessage" class="flow-error" type="error" show-icon :message="errorMessage">
+      <template #action><a-button size="small" @click="loadFlow">重新加载</a-button></template>
+    </a-alert>
     <div class="flow-summary">
       <div><span>行业主力净额</span><strong :class="flowClass(flow.industryMainNetInflow)">{{ formatAmount(flow.industryMainNetInflow) }}</strong></div>
       <div><span>净流入板块</span><strong class="flow-in">{{ flow.inflowSectorCount ?? '--' }}</strong></div>
@@ -51,7 +54,7 @@
 </template>
 
 <script setup>
-  import { onMounted, reactive, ref } from 'vue';
+  import { onActivated, onMounted, reactive, ref } from 'vue';
   import { ArrowDownOutlined, ArrowUpOutlined, ReloadOutlined, SwapOutlined } from '@ant-design/icons-vue';
   import { quantFundFlowApi } from '/@/api/business/quant/quant-fund-flow-api';
   import { smartSentry } from '/@/lib/smart-sentry';
@@ -59,6 +62,7 @@
   const emit = defineEmits(['select-sector']);
 
   const loading = ref(false);
+  const errorMessage = ref('');
   const sectorType = ref('ALL');
   const typeOptions = [{ label: '全部', value: 'ALL' }, { label: '行业', value: 'INDUSTRY' }, { label: '概念', value: 'CONCEPT' }];
   const flow = reactive({ dataTime: '', dataSource: '', dataNote: '', industryMainNetInflow: undefined, inflowSectorCount: 0, outflowSectorCount: 0, inflowSectors: [], outflowSectors: [] });
@@ -73,12 +77,27 @@
     { title: '中单', dataIndex: 'mediumNetInflow', width: 105, align: 'right' },
     { title: '小单', dataIndex: 'smallNetInflow', width: 105, align: 'right' },
   ];
+  let requestVersion = 0;
+  let lastLoadAt = 0;
 
   async function loadFlow() {
+    const currentRequestVersion = ++requestVersion;
     loading.value = true;
-    try { Object.assign(flow, (await quantFundFlowApi.getOverview(sectorType.value, 10)).data || {}); }
-    catch (error) { smartSentry.captureError(error); }
-    finally { loading.value = false; }
+    try {
+      const response = await quantFundFlowApi.getOverview(sectorType.value, 10);
+      if (currentRequestVersion !== requestVersion) return;
+      Object.assign(flow, response.data || {});
+      errorMessage.value = '';
+      lastLoadAt = Date.now();
+    }
+    catch (error) {
+      if (currentRequestVersion !== requestVersion) return;
+      errorMessage.value = '资金流向加载失败，当前仍保留上一次可用结果。';
+      smartSentry.captureError(error);
+    }
+    finally {
+      if (currentRequestVersion === requestVersion) loading.value = false;
+    }
   }
   function formatPercent(value) { return value == null || !Number.isFinite(Number(value)) ? '--' : `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%`; }
   function formatAmount(value) {
@@ -90,6 +109,11 @@
   function sectorTypeLabel(value) { return `${value || ''}`.toUpperCase().includes('CONCEPT') || value === '概念' ? '概念' : '行业'; }
   function selectSector(record) { emit('select-sector', record); }
   onMounted(loadFlow);
+  onActivated(() => {
+    if (loading.value) return;
+    if (lastLoadAt && Date.now() - lastLoadAt < 60 * 1000) return;
+    loadFlow();
+  });
 </script>
 
 <style scoped lang="less">
@@ -106,7 +130,7 @@
   .flow-summary span { color: #7a8089; font-size: 12px; }
   .flow-summary strong { margin-top: 4px; font-size: 18px; }
   .flow-summary .time-value { color: #414851; font-size: 13px; }
-  .flow-note { margin: 10px 0; }
+  .flow-note, .flow-error { margin: 10px 0; }
   .flow-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
   .flow-table-panel { min-width: 0; border: 1px solid #e4eaf1; border-radius: 8px; padding: 12px; background: #fbfcfe; }
   .table-title { display: flex; align-items: center; gap: 7px; min-height: 36px; border-bottom: 1px solid #eef2f6; margin-bottom: 8px; color: #cf1322; }

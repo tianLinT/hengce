@@ -8,6 +8,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.form.Candidate
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidatePoolVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayerValidationResultVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantCandidateVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeQuoteVO;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
@@ -43,6 +44,7 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.lenient;
 
 @ExtendWith(MockitoExtension.class)
 class QuantCandidateServiceTest {
@@ -68,7 +70,7 @@ class QuantCandidateServiceTest {
 
     @BeforeEach
     void setUpFactorConfig() {
-        when(quantFactorConfigService.getConfig()).thenReturn(defaultConfig());
+        lenient().when(quantFactorConfigService.getConfig()).thenReturn(defaultConfig());
         ReflectionTestUtils.setField(quantDecisionEngine, "factorConfigService", quantFactorConfigService);
     }
 
@@ -149,7 +151,7 @@ class QuantCandidateServiceTest {
         QuantCandidateRankSnapshotService snapshotService = mock(QuantCandidateRankSnapshotService.class);
         FactorLayerValidationResultVO validation = new FactorLayerValidationResultVO();
         validation.setMethodVersion(QuantFactorLayerValidationService.METHOD_VERSION);
-        when(evidenceService.load(any(), eq("STOCK"))).thenReturn(
+        when(evidenceService.load(any(), eq("STOCK"), any(LocalDate.class))).thenReturn(
                 QuantCandidateEvidenceService.LoadResult.unqualified(validation, "固定留出未通过"));
         when(snapshotService.load(any(), any(), eq("STOCK"), any(LocalDate.class), anyList()))
                 .thenReturn(new QuantCandidateRankSnapshotService.HistoryResult(Collections.emptyMap(), true));
@@ -162,10 +164,37 @@ class QuantCandidateServiceTest {
         assertFalse(result.getBuyAllowed());
         assertTrue(result.getBuyBlockReason().contains("固定留出未通过"));
         assertEquals("仅观察", result.getCandidates().get(0).getCandidateLevel());
+        assertEquals("EVIDENCE_BLOCKED", result.getCandidates().get(0).getRecommendationActionStatus());
+        assertEquals("证据不足", result.getCandidates().get(0).getRecommendationActionLabel());
+        assertTrue(result.getCandidates().get(0).getRecommendationSummary().contains("固定留出未通过"));
+        assertEquals(0, result.getResearchReadyCount());
+        assertEquals(0, result.getWatchWaitCount());
+        assertEquals(1, result.getEvidenceBlockedCount());
+        assertEquals(0, result.getActionableCount());
+        assertTrue(result.getRecommendationActionNote().contains("暂不应解释为新增买入候选"));
+        assertTrue(result.getTopWatchPoints().stream().anyMatch(item -> item.contains("固定留出未通过")));
+        assertTrue(result.getCandidates().get(0).getRecommendationNextSteps().stream()
+                .anyMatch(item -> item.contains("T+5") && item.contains("T+20")));
+        assertEquals("证据不足", result.getCandidates().get(0).getManualReviewReadinessLabel());
+        assertTrue(result.getCandidates().get(0).getManualReviewReadinessScore() <= 35);
         assertEquals(result.getCandidates().get(0).getRawRecommendationScore(),
                 result.getCandidates().get(0).getRecommendationScore());
         assertEquals(BigDecimal.ZERO.setScale(2), result.getCandidates().get(0).getTurnoverPenalty());
         verify(snapshotService, never()).save(any(), any(), any(), any(), any(), anyList(), anyList());
+    }
+
+    @Test
+    void onlyHighConfidenceStableCandidateCanBeResearchReady() {
+        QuantCandidateVO candidate = new QuantCandidateVO();
+        candidate.setConfidenceLevel("MEDIUM");
+        candidate.setStabilityStatus("STABLE");
+        assertFalse(QuantCandidateService.eligibleForResearchReady(candidate));
+
+        candidate.setConfidenceLevel("HIGH");
+        assertTrue(QuantCandidateService.eligibleForResearchReady(candidate));
+
+        candidate.setStabilityStatus("RANK_JUMP");
+        assertFalse(QuantCandidateService.eligibleForResearchReady(candidate));
     }
     @Test
     void shouldReScoreCloseCandidatesWithRealtimeQuoteDuringTradingSession() {

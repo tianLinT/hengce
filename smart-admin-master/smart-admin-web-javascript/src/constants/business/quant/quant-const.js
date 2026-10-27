@@ -2,6 +2,7 @@ export const SECURITY_TYPE_OPTIONS = [
   { label: '股票', value: 'STOCK' },
   { label: 'ETF', value: 'ETF' },
   { label: '指数', value: 'INDEX' },
+  { label: '概念板块', value: 'CONCEPT' },
   { label: '基金', value: 'FUND' },
 ];
 

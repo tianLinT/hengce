@@ -42,11 +42,14 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 public class QuantMonitorService {
 
     private static final List<String> STATES = Arrays.asList("TESTING", "PAPER", "ACTIVE", "PAUSED", "RETIRED");
+    private static final int LIFECYCLE_SYNC_COOLDOWN_SECONDS = 60;
+    private static final int ALERT_SYNC_COOLDOWN_SECONDS = 30;
 
     @Resource private QuantRiskGateService riskGateService;
     @Resource private QuantMonitorPolicyDao policyDao;
@@ -63,6 +66,13 @@ public class QuantMonitorService {
     @Resource private QuantSyncDashboardService syncDashboardService;
     @Resource private QuantDataHealthSnapshotService dataHealthSnapshotService;
     @Resource private QuantCandidateForwardValidationService candidateForwardValidationService;
+
+    /**
+     * 监控页会被前端定时刷新。生命周期同步和门禁告警同步都属于写操作，
+     * 无需每次只读刷新都重复执行；按用户短时限流，仍保留显式状态变更时的强制同步。
+     */
+    private final Map<Long, LocalDateTime> lifecycleSyncTimes = new ConcurrentHashMap<>();
+    private final Map<Long, LocalDateTime> alertSyncTimes = new ConcurrentHashMap<>();
 
     public ResponseDTO<QuantMonitorOverviewVO> overview() {
         Long employeeId = currentEmployeeId();
@@ -95,7 +105,7 @@ public class QuantMonitorService {
         String state = form.getStrategyState().toUpperCase();
         if (!Arrays.asList("FACTOR_VERSION", "CUSTOM").contains(scope)) return ResponseDTO.userErrorParam("策略范围不正确");
         if (!STATES.contains(state)) return ResponseDTO.userErrorParam("策略状态不正确");
-        syncStrategyLifecycles(employeeId);
+        syncStrategyLifecycles(employeeId, true);
         QuantStrategyLifecycleEntity lifecycle = lifecycleDao.selectOne(new LambdaQueryWrapper<QuantStrategyLifecycleEntity>()
                 .eq(QuantStrategyLifecycleEntity::getEmployeeId, employeeId)
                 .eq(QuantStrategyLifecycleEntity::getStrategyScope, scope)
@@ -160,7 +170,9 @@ public class QuantMonitorService {
 
     private QuantMonitorOverviewVO buildOverview(Long employeeId, boolean syncAlerts) {
         syncStrategyLifecycles(employeeId);
-        QuantRiskGateService.EvaluationSnapshot snapshot = riskGateService.evaluate(employeeId, null, null, syncAlerts);
+        boolean shouldSyncAlerts = syncAlerts && tryAcquireAlertSync(employeeId);
+        QuantRiskGateService.EvaluationSnapshot snapshot =
+                riskGateService.evaluate(employeeId, null, null, shouldSyncAlerts);
         QuantMonitorOverviewVO overview = new QuantMonitorOverviewVO();
         overview.setRiskGate(snapshot.getResult());
         overview.setPolicy(snapshot.getPolicy());
@@ -204,6 +216,7 @@ public class QuantMonitorService {
         overview.setDataSources(dataSourceHealthService.list());
         overview.setDataSourceDiagnostics(dataSourceHealthService.diagnostics());
         overview.setOpsHealth(opsHealthService.build(overview.getDataSources()));
+        overview.setSqlUpgradeLedger(opsHealthService.sqlUpgradeLedger());
         overview.setSyncDashboard(syncDashboardService.build());
         return overview;
     }
@@ -243,6 +256,22 @@ public class QuantMonitorService {
     }
 
     private void syncStrategyLifecycles(Long employeeId) {
+        syncStrategyLifecycles(employeeId, false);
+    }
+
+    private void syncStrategyLifecycles(Long employeeId, boolean force) {
+        if (employeeId == null) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        synchronized (lifecycleSyncTimes) {
+            LocalDateTime last = lifecycleSyncTimes.get(employeeId);
+            if (!force && last != null
+                    && last.plusSeconds(LIFECYCLE_SYNC_COOLDOWN_SECONDS).isAfter(now)) {
+                return;
+            }
+            lifecycleSyncTimes.put(employeeId, now);
+        }
         for (QuantStrategyVersionEntity version : strategyVersionDao.selectList(new LambdaQueryWrapper<QuantStrategyVersionEntity>()
                 .orderByDesc(QuantStrategyVersionEntity::getVersionId))) {
             ensureLifecycle(employeeId, "FACTOR_VERSION", version.getVersionId(), version.getVersionName(),
@@ -254,6 +283,21 @@ public class QuantMonitorService {
                 .orderByDesc(QuantStrategyEntity::getStrategyId))) {
             ensureLifecycle(employeeId, "CUSTOM", strategy.getStrategyId(), strategy.getStrategyName(),
                     Boolean.TRUE.equals(strategy.getEnabledFlag()) ? "PAPER" : "PAUSED");
+        }
+    }
+
+    private boolean tryAcquireAlertSync(Long employeeId) {
+        if (employeeId == null) {
+            return false;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        synchronized (alertSyncTimes) {
+            LocalDateTime last = alertSyncTimes.get(employeeId);
+            if (last != null && last.plusSeconds(ALERT_SYNC_COOLDOWN_SECONDS).isAfter(now)) {
+                return false;
+            }
+            alertSyncTimes.put(employeeId, now);
+            return true;
         }
     }
 

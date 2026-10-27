@@ -2,6 +2,7 @@ package net.lab1024.sa.admin.module.business.quant.market.service;
 
 import net.lab1024.sa.admin.module.business.quant.market.config.QuantPatternStrategyConfig;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantPatternAnalysisVO;
 import org.junit.jupiter.api.Test;
 
@@ -19,6 +20,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class QuantPatternAnalysisEngineTest {
 
     private final QuantPatternAnalysisEngine engine = new QuantPatternAnalysisEngine();
+
+    @Test
+    void shouldExposeMacdAndVolumeEvidenceWithoutChangingFormalScore() {
+        List<QuantDailyQuoteEntity> bars = new ArrayList<>();
+        for (int index = 0; index < 70; index++) {
+            QuantDailyQuoteEntity bar = bar(index, 50D + index * 0.6D);
+            bar.setVolume(100_000L);
+            bars.add(bar);
+        }
+        bars.get(bars.size() - 1).setVolume(180_000L);
+        QuantPatternAnalysisVO result = new QuantPatternAnalysisVO();
+        result.setDirection("BULLISH");
+
+        QuantPatternAnalysisService.applyMomentumEvidence(result, bars);
+
+        assertNotNull(result.getMacdDif());
+        assertNotNull(result.getMacdDea());
+        assertNotNull(result.getMacdHistogram());
+        assertEquals("ALIGNED", result.getMomentumStatus());
+        assertEquals("CONFIRMED", result.getVolumeConfirmationStatus());
+        assertTrue(result.getMomentumNote().contains("MACD DIF"));
+    }
 
     @Test
     void shouldDetectConfirmedHeadShouldersTop() {
@@ -69,6 +92,33 @@ class QuantPatternAnalysisEngineTest {
         assertEquals("CONFIRMED", result.getPhase());
         assertEquals("BEARISH", result.getDirection());
         assertEquals(5, result.getAnchors().size());
+    }
+
+    @Test
+    void shouldKeepForwardPathForConceptAfterHistoricalPatternCompletes() {
+        List<QuantDailyQuoteEntity> bars = new ArrayList<>();
+        for (int index = 0; index < 120; index++) {
+            double close = 100D + index * 0.12D + Math.sin(index / 5D) * 1.8D;
+            bars.add(bar(index, close));
+        }
+        QuantPatternAnalysisVO result = new QuantPatternAnalysisVO();
+        result.setStatus("DETECTED");
+        result.setPatternType("TRIPLE_TOP");
+        result.setPatternName("三重顶");
+        result.setSignalState("TARGET_REACHED");
+        QuantSecurityEntity security = new QuantSecurityEntity();
+        security.setSecurityType("CONCEPT");
+
+        QuantPatternAnalysisService.ensureConceptForwardScenarios(result, bars, security);
+
+        assertEquals(3, result.getScenarios().size());
+        assertTrue(result.getScenarios().stream().allMatch(item -> item.getPoints().stream()
+                .anyMatch(point -> point.getFutureBars() != null && point.getFutureBars() == 5)));
+        assertTrue(result.getScenarios().stream().allMatch(item -> item.getPoints().stream()
+                .anyMatch(point -> point.getFutureBars() != null && point.getFutureBars() == 10)));
+        assertTrue(result.getScenarios().stream().allMatch(item -> item.getPoints().stream()
+                .anyMatch(point -> point.getFutureBars() != null && point.getFutureBars() == 20)));
+        assertTrue(result.getEvidence().stream().anyMatch(item -> item.contains("当前区间条件路径")));
     }
 
     @Test
@@ -779,6 +829,58 @@ class QuantPatternAnalysisEngineTest {
         assertTrue(QuantPatternAnalysisService.isCompletedHigherPeriod(LocalDate.of(2026, 1, 30), "month"));
         assertFalse(QuantPatternAnalysisService.isCompletedHigherPeriod(LocalDate.of(2026, 1, 29), "month"));
     }
+
+    @Test
+    void shouldBuildReadyPatternReviewChecklistWhenAllChecksPass() {
+        QuantPatternAnalysisVO result = reviewCandidate();
+        result.setSignalState("CONFIRMED");
+        result.setRiskRewardRatio(new BigDecimal("1.80"));
+        result.setFactorAlignmentStatus("FACTOR_ALIGNED");
+        result.setFactorAlignmentNote("日线多因子方向与形态方向同向");
+        result.setHigherPeriodStatus("ALIGNED");
+        result.getPatternReliability().setReliabilityStatus("TRUSTED");
+        result.getPatternReliability().setReliabilityNote("同类历史样本表现达到观察标准");
+        result.setHighVolatilityFlag(false);
+        result.setLowLiquidityFlag(false);
+
+        QuantPatternAnalysisService.applyReviewChecklist(result);
+
+        assertEquals("READY", result.getReviewConclusion());
+        assertEquals(6, result.getReviewChecklist().size());
+        assertTrue(result.getReviewChecklist().stream().allMatch(item -> "PASS".equals(item.getStatus())));
+    }
+
+    @Test
+    void shouldDowngradePatternReviewChecklistWhenHardRiskExists() {
+        QuantPatternAnalysisVO result = reviewCandidate();
+        result.setSignalState("CONFIRMED");
+        result.setRiskRewardRatio(new BigDecimal("0.70"));
+        result.setFactorAlignmentStatus("FACTOR_CONFLICT");
+        result.setFactorAlignmentNote("日线多因子方向与形态方向冲突");
+        result.setHigherPeriodStatus("CONFLICT");
+        result.getPatternReliability().setReliabilityStatus("RISKY");
+        result.getPatternReliability().setReliabilityNote("同类形态历史硬失效率偏高");
+        result.setLowLiquidityFlag(true);
+
+        QuantPatternAnalysisService.applyReviewChecklist(result);
+
+        assertEquals("RISK", result.getReviewConclusion());
+        assertTrue(result.getReviewChecklist().stream()
+                .anyMatch(item -> "RISK_REWARD".equals(item.getCode()) && "RISK".equals(item.getStatus())));
+        assertTrue(result.getReviewChecklist().stream()
+                .anyMatch(item -> "HISTORY_SAMPLE".equals(item.getCode()) && "RISK".equals(item.getStatus())));
+    }
+
+    private QuantPatternAnalysisVO reviewCandidate() {
+        QuantPatternAnalysisVO result = new QuantPatternAnalysisVO();
+        result.setStatus("DETECTED");
+        result.setPatternType("DOUBLE_BOTTOM");
+        result.setPatternName("双底");
+        result.setDirection("BULLISH");
+        result.setPhase("CONFIRMED");
+        return result;
+    }
+
     private void setVolumeWindow(List<QuantDailyQuoteEntity> bars, int center, long volume) {
         for (int index = center - 2; index <= center + 2; index++) bars.get(index).setVolume(volume);
     }

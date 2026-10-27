@@ -183,6 +183,20 @@ class QuantCrossSectionValidationEngineTest {
         assertTrue(result.getTopKGrossReturnPct().compareTo(BigDecimal.ZERO) > 0);
     }
 
+    @Test
+    void portfolioWidthAndProportionalIndustryCapMustBeConfigurable() {
+        LocalDate date = LocalDate.of(2026, 8, 3);
+        List<QuantCrossSectionValidationEngine.Point> source = points(date, 1L, 30, false);
+
+        FactorLayerValidationResultVO.FactorLayerItemVO result = engine.evaluate(
+                "TOTAL", "综合评分", source, 5, 10, new BigDecimal("0.003"), 20, 4);
+
+        assertEquals(Integer.valueOf(20), result.getTopKCount());
+        assertEquals(Integer.valueOf(1), result.getTopKValidDateCount());
+        assertDecimalEquals(new BigDecimal("20.50"), result.getTopKGrossReturnPct());
+        assertDecimalEquals(new BigDecimal("20.20"), result.getTopKNetReturnPct());
+    }
+
     private List<QuantCrossSectionValidationEngine.Point> points(LocalDate date, long firstId,
                                                                  int count, boolean reverseReturn) {
         List<QuantCrossSectionValidationEngine.Point> result = new ArrayList<>();

@@ -31,6 +31,9 @@
     </a-tabs>
 
     <a-alert type="info" show-icon class="source-note" :message="`公开资料 · ${activeViewLabel}${result.persisted ? ' · 已入库' : ''}`" :description="researchDescription" />
+    <a-alert v-if="pageError" type="error" show-icon class="source-note" :message="pageError">
+      <template #action><a-button size="small" @click="loadData(true)">重新加载</a-button></template>
+    </a-alert>
     <a-alert v-for="warning in result.warnings || []" :key="warning" type="warning" show-icon class="source-note" :message="warning" />
 
     <a-spin :spinning="loading">
@@ -48,11 +51,12 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { FundProjectionScreenOutlined } from '@ant-design/icons-vue';
 import { quantApi } from '/@/api/business/quant/quant-api';
 import { cacheTime, hasRows, readCache, writeCache } from '/@/utils/stale-cache';
+import { smartSentry } from '/@/lib/smart-sentry';
 import InsightDataTable from '../../market/components/insight-data-table.vue';
 
 const router = useRouter();
@@ -63,11 +67,16 @@ const securityOptions = ref([]);
 const watchlistSecurities = ref([]);
 const searchLoading = ref(false);
 const loading = ref(false);
+const pageError = ref('');
 const cacheMeta = ref({ savedAt: 0, stale: false });
 const currentCacheKey = ref('');
 const result = ref({ sections: [], warnings: [] });
 const view = ref('profile');
 let searchTimer;
+let searchRequestVersion = 0;
+let dataRequestVersion = 0;
+let pageActive = true;
+let lastLoadedAt = 0;
 const views = [
   { label: '基本资料', value: 'profile' }, { label: '财务指标', value: 'financial' },
   { label: '盈利预测', value: 'forecast' }, { label: '机构研报', value: 'research' },
@@ -81,12 +90,18 @@ const researchDescription = computed(() => (result.value.symbol || selectedSymbo
 })));
 
 async function loadWatchlistSecurities() {
-  const response = await quantApi.listWatchlistSecurities();
-  watchlistSecurities.value = response.data || [];
-  if (watchlistSecurities.value.length) {
-    const first = watchlistSecurities.value[0];
-    selectedSymbol.value = first.symbol;
-    selectedName.value = first.securityName;
+  try {
+    const response = await quantApi.listWatchlistSecurities();
+    if (!pageActive) return;
+    watchlistSecurities.value = response.data || [];
+    if (watchlistSecurities.value.length) {
+      const first = watchlistSecurities.value[0];
+      selectedSymbol.value = first.symbol;
+      selectedName.value = first.securityName;
+    }
+  } catch (error) {
+    smartSentry.captureError(error);
+    if (pageActive) pageError.value = '自选标的加载失败，仍可直接搜索股票。';
   }
 }
 function selectWatchlistSymbol(symbol) {
@@ -99,15 +114,22 @@ function searchSecurity(value) {
   clearTimeout(searchTimer);
   if (!String(value || '').trim()) { securityOptions.value = []; return; }
   searchTimer = setTimeout(async () => {
+    const currentRequestVersion = ++searchRequestVersion;
     searchLoading.value = true;
     try {
       const response = await quantApi.querySecurities({ searchWord: value.trim(), securityType: 'STOCK', pageNum: 1, pageSize: 20 });
+      if (!pageActive || currentRequestVersion !== searchRequestVersion) return;
       securityOptions.value = (response.data?.list || []).map((item) => ({
         value: item.symbol,
         label: `${item.securityName} · ${item.symbol}`,
         security: item,
       }));
-    } finally { searchLoading.value = false; }
+    } catch (error) {
+      smartSentry.captureError(error);
+      if (pageActive && currentRequestVersion === searchRequestVersion) pageError.value = '标的搜索失败，请稍后重试。';
+    } finally {
+      if (currentRequestVersion === searchRequestVersion) searchLoading.value = false;
+    }
   }, 250);
 }
 function selectSecurity(symbol, option) {
@@ -129,6 +151,7 @@ function cacheKey() {
 }
 async function loadData(forceRefresh = false) {
   if (!selectedSymbol.value) return;
+  const currentRequestVersion = ++dataRequestVersion;
   const key = cacheKey();
   const cached = !forceRefresh ? readCache(key) : null;
   if (cached?.data) {
@@ -138,14 +161,22 @@ async function loadData(forceRefresh = false) {
   const keyChanged = currentCacheKey.value !== key;
   const showLoading = forceRefresh || (!cached && (keyChanged || !sections.value.length));
   if (showLoading) loading.value = true;
+  pageError.value = '';
   try {
     const response = await quantApi.getCompanyInsight(selectedSymbol.value, { view: view.value, limit: 100, forceRefresh });
+    if (!pageActive || currentRequestVersion !== dataRequestVersion) return;
     const data = response.data || { sections: [], warnings: [] };
     result.value = data;
     currentCacheKey.value = key;
     cacheMeta.value = { savedAt: 0, stale: false };
+    lastLoadedAt = Date.now();
     if (hasRows(data, ['sections'])) writeCache(key, data);
-  } finally { if (showLoading) loading.value = false; }
+  } catch (error) {
+    smartSentry.captureError(error);
+    if (pageActive && currentRequestVersion === dataRequestVersion) pageError.value = '公司资料加载失败，已保留当前可用内容。';
+  } finally {
+    if (currentRequestVersion === dataRequestVersion) loading.value = false;
+  }
 }
 function openDecision() { router.push({ path: '/quant/decision', query: { symbol: selectedSymbol.value } }); }
 function formatTime(value) { return value ? String(value).replace('T', ' ') : '--'; }
@@ -155,6 +186,24 @@ onMounted(async () => {
   } finally {
     await loadData();
   }
+});
+onActivated(() => {
+  pageActive = true;
+  if (lastLoadedAt && Date.now() - lastLoadedAt > 60_000) loadData();
+});
+onDeactivated(() => {
+  pageActive = false;
+  clearTimeout(searchTimer);
+  searchRequestVersion += 1;
+  dataRequestVersion += 1;
+  searchLoading.value = false;
+  loading.value = false;
+});
+onBeforeUnmount(() => {
+  pageActive = false;
+  clearTimeout(searchTimer);
+  searchRequestVersion += 1;
+  dataRequestVersion += 1;
 });
 </script>
 

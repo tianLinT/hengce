@@ -3,7 +3,9 @@ package net.lab1024.sa.admin.module.business.quant.decision.service;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import lombok.extern.slf4j.Slf4j;
+import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantCandidateManualReviewDao;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantCandidateRankSnapshotDao;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantCandidateManualReviewEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantCandidateRankSnapshotEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidateForwardValidationVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
@@ -33,9 +35,15 @@ public class QuantCandidateForwardValidationService {
     @Resource
     private QuantCandidateRankSnapshotDao snapshotDao;
     @Resource
+    private QuantCandidateManualReviewDao manualReviewDao;
+    @Resource
     private QuantMarketService quantMarketService;
 
     public CandidateForwardValidationVO summary(String securityType, Integer lookbackDays) {
+        return summary(null, securityType, lookbackDays);
+    }
+
+    public CandidateForwardValidationVO summary(Long employeeId, String securityType, Integer lookbackDays) {
         String type = normalizeType(securityType);
         int days = lookbackDays == null ? 180 : Math.max(30, Math.min(730, lookbackDays));
         CandidateForwardValidationVO result = new CandidateForwardValidationVO();
@@ -55,6 +63,11 @@ public class QuantCandidateForwardValidationService {
             return result;
         }
         if (rows == null) rows = Collections.emptyList();
+        LocalDate today = result.getEndDate();
+        rows = rows.stream()
+                .filter(row -> row != null && row.getQuoteDate() != null
+                        && !row.getQuoteDate().isAfter(today))
+                .collect(java.util.stream.Collectors.toList());
         if (rows.isEmpty()) {
             result.setConclusion("等待正式样本");
             result.setNote("当前区间没有系统正式候选快照。请确认18:00快照任务已启用，且收盘日K覆盖率不低于90%。");
@@ -88,6 +101,7 @@ public class QuantCandidateForwardValidationService {
         fillTwoWeekTrial(result, byDate);
         fillChallenger(result, rows);
         result.setDrift(buildDrift(rows, byDate));
+        fillManualReviewOutcome(result, employeeId, rows);
         fillConclusion(result);
         applyDriftConclusion(result);
         return result;
@@ -96,6 +110,215 @@ public class QuantCandidateForwardValidationService {
     private String normalizeType(String value) {
         String type = value == null ? "STOCK" : value.trim().toUpperCase(Locale.ROOT);
         return Arrays.asList("STOCK", "ETF", "ALL").contains(type) ? type : "STOCK";
+    }
+
+    private void fillManualReviewOutcome(CandidateForwardValidationVO result,
+                                         Long employeeId,
+                                         List<QuantCandidateRankSnapshotEntity> rows) {
+        CandidateForwardValidationVO.ManualReviewOutcomeVO outcome = result.getManualReviewOutcome();
+        if (employeeId == null) {
+            outcome.setStorageAvailable(false);
+            outcome.setNote("登录用户为空，暂不统计人工复核后的前向表现。");
+            return;
+        }
+        if (manualReviewDao == null) {
+            outcome.setStorageAvailable(false);
+            outcome.setNote("人工复核台账服务未初始化，暂不统计人工复核后的前向表现。");
+            return;
+        }
+        List<QuantCandidateManualReviewEntity> reviews;
+        try {
+            reviews = manualReviewDao.selectByDateRange(employeeId, result.getSecurityType(), result.getStartDate());
+        } catch (Exception exception) {
+            log.warn("load manual review outcome failed, check V40 SQL", exception);
+            outcome.setStorageAvailable(false);
+            outcome.setNote("候选复核台账不可用，请先执行V40数据库升级脚本；正式候选前向验证不受影响。");
+            return;
+        }
+        if (reviews == null || reviews.isEmpty()) {
+            outcome.setNote("当前区间尚无人工复核记录；先在今日复核队列标记候选，再等待T+5/T+10/T+20成熟。");
+            return;
+        }
+        Map<String, QuantCandidateManualReviewEntity> reviewMap = new HashMap<>();
+        for (QuantCandidateManualReviewEntity review : reviews) {
+            if (review.getQuoteDate() == null || review.getSecurityId() == null) continue;
+            reviewMap.put(reviewKey(review.getQuoteDate(), review.getSecurityId()), review);
+        }
+        Map<String, ManualReviewAccumulator> groups = new LinkedHashMap<>();
+        for (String status : Arrays.asList("REVIEWED", "WATCH", "SKIP")) {
+            groups.put(status, new ManualReviewAccumulator(status));
+        }
+        int matched = 0;
+        List<MatchedManualReview> matchedRows = new ArrayList<>();
+        for (QuantCandidateRankSnapshotEntity row : rows) {
+            if (row.getQuoteDate() == null || row.getSecurityId() == null) continue;
+            QuantCandidateManualReviewEntity review = reviewMap.get(reviewKey(row.getQuoteDate(), row.getSecurityId()));
+            if (review == null) continue;
+            String status = normalizeReviewStatus(review.getReviewStatus());
+            ManualReviewAccumulator group = groups.computeIfAbsent(status, ManualReviewAccumulator::new);
+            group.add(row);
+            matchedRows.add(new MatchedManualReview(status, row));
+            matched++;
+        }
+        outcome.setReviewedCount(matched);
+        for (ManualReviewAccumulator group : groups.values()) {
+            if (group.reviewedCount == 0) continue;
+            outcome.getStatuses().add(group.toVO());
+        }
+        evaluateManualReviewOutcome(outcome);
+        fillManualReviewExceptions(outcome, matchedRows);
+        outcome.setNote(matched == 0
+                ? "已有人工复核记录，但尚未匹配到当前正式策略版本的前向候选；继续等待正式快照和前向结果成熟。"
+                : manualReviewOutcomeNote(outcome));
+    }
+
+    private void fillManualReviewExceptions(CandidateForwardValidationVO.ManualReviewOutcomeVO outcome,
+                                            List<MatchedManualReview> matchedRows) {
+        Integer horizon = outcome.getEvaluationHorizonDays();
+        if (horizon == null || matchedRows == null || matchedRows.isEmpty()) return;
+        List<MatchedManualReview> exceptions = new ArrayList<>();
+        Set<Long> securityIds = new LinkedHashSet<>();
+        for (MatchedManualReview item : matchedRows) {
+            BigDecimal excess = value(item.row, horizon, 2);
+            if (excess == null) continue;
+            boolean reviewedWeak = "REVIEWED".equals(item.status) && excess.signum() < 0;
+            boolean skippedStrong = "SKIP".equals(item.status) && excess.signum() > 0;
+            if (!reviewedWeak && !skippedStrong) continue;
+            exceptions.add(item);
+            if (item.row.getSecurityId() != null) securityIds.add(item.row.getSecurityId());
+        }
+        exceptions.sort((left, right) -> {
+            BigDecimal leftAbs = value(left.row, horizon, 2).abs();
+            BigDecimal rightAbs = value(right.row, horizon, 2).abs();
+            return rightAbs.compareTo(leftAbs);
+        });
+        Map<Long, QuantSecurityEntity> securities = loadSecurities(securityIds);
+        for (MatchedManualReview item : exceptions.subList(0, Math.min(8, exceptions.size()))) {
+            QuantCandidateRankSnapshotEntity row = item.row;
+            QuantSecurityEntity security = securities.get(row.getSecurityId());
+            BigDecimal excess = value(row, horizon, 2);
+            CandidateForwardValidationVO.ManualReviewExceptionVO vo =
+                    new CandidateForwardValidationVO.ManualReviewExceptionVO();
+            vo.setQuoteDate(row.getQuoteDate());
+            vo.setSecurityId(row.getSecurityId());
+            vo.setSecurityType(row.getSecurityType());
+            vo.setSymbol(security == null ? null : security.getSymbol());
+            vo.setSecurityName(security == null ? "标的#" + row.getSecurityId() : security.getSecurityName());
+            vo.setIndustryName(normalizedIndustry(row.getIndustryName()));
+            vo.setRankNo(row.getRankNo());
+            vo.setRecommendationScore(row.getStableRecommendationScore() == null
+                    ? row.getRawRecommendationScore() : row.getStableRecommendationScore());
+            vo.setReviewStatus(item.status);
+            vo.setReviewStatusLabel(reviewStatusLabel(item.status));
+            vo.setHorizonDays(horizon);
+            vo.setExcessPct(excess);
+            vo.setExceptionType("REVIEWED".equals(item.status) ? "WEAK_REVIEWED" : "MISSED_STRONG");
+            vo.setNote("REVIEWED".equals(item.status)
+                    ? "已复核但T+" + horizon + "超额为负，复盘是否追高、忽略风险或证据不足"
+                    : "暂不考虑但T+" + horizon + "超额为正，复盘是否漏掉有效信号");
+            outcome.getExceptions().add(vo);
+        }
+    }
+
+    private void evaluateManualReviewOutcome(CandidateForwardValidationVO.ManualReviewOutcomeVO outcome) {
+        CandidateForwardValidationVO.ManualReviewStatusOutcomeVO reviewed = manualReviewStatus(outcome, "REVIEWED");
+        if (reviewed == null) {
+            outcome.setOutcomeStatus("INSUFFICIENT");
+            outcome.setOutcomeStatusLabel("样本不足");
+            return;
+        }
+        int horizon = chooseManualReviewHorizon(reviewed, manualReviewStatus(outcome, "SKIP"));
+        outcome.setEvaluationHorizonDays(horizon == 0 ? null : horizon);
+        if (horizon == 0 || sampleCount(reviewed, horizon) < 5) {
+            outcome.setOutcomeStatus("INSUFFICIENT");
+            outcome.setOutcomeStatusLabel("样本不足");
+            return;
+        }
+        BigDecimal reviewedExcess = averageExcess(reviewed, horizon);
+        CandidateForwardValidationVO.ManualReviewStatusOutcomeVO skipped = manualReviewStatus(outcome, "SKIP");
+        BigDecimal skippedExcess = skipped == null || sampleCount(skipped, horizon) < 5
+                ? null : averageExcess(skipped, horizon);
+        BigDecimal diff = skippedExcess == null ? null : subtract(reviewedExcess, skippedExcess);
+        outcome.setReviewedVsSkippedExcessDiffPct(diff);
+        if (reviewedExcess == null) {
+            outcome.setOutcomeStatus("INSUFFICIENT");
+            outcome.setOutcomeStatusLabel("样本不足");
+        } else if (reviewedExcess.compareTo(BigDecimal.ZERO) > 0
+                && (diff == null || diff.compareTo(BigDecimal.ZERO) > 0)) {
+            outcome.setOutcomeStatus("POSITIVE");
+            outcome.setOutcomeStatusLabel("复核有效");
+        } else if (reviewedExcess.compareTo(BigDecimal.ZERO) < 0
+                && diff != null && diff.compareTo(new BigDecimal("-0.5000")) <= 0) {
+            outcome.setOutcomeStatus("NEGATIVE");
+            outcome.setOutcomeStatusLabel("复核反向风险");
+        } else {
+            outcome.setOutcomeStatus("WATCH");
+            outcome.setOutcomeStatusLabel("继续观察");
+        }
+    }
+
+    private int chooseManualReviewHorizon(CandidateForwardValidationVO.ManualReviewStatusOutcomeVO reviewed,
+                                          CandidateForwardValidationVO.ManualReviewStatusOutcomeVO skipped) {
+        for (int horizon : new int[]{20, 10, 5}) {
+            if (sampleCount(reviewed, horizon) >= 5
+                    && (skipped == null || sampleCount(skipped, horizon) == 0 || sampleCount(skipped, horizon) >= 5)) {
+                return horizon;
+            }
+        }
+        return 0;
+    }
+
+    private CandidateForwardValidationVO.ManualReviewStatusOutcomeVO manualReviewStatus(
+            CandidateForwardValidationVO.ManualReviewOutcomeVO outcome, String status) {
+        for (CandidateForwardValidationVO.ManualReviewStatusOutcomeVO item : outcome.getStatuses()) {
+            if (status.equals(item.getReviewStatus())) return item;
+        }
+        return null;
+    }
+
+    private int sampleCount(CandidateForwardValidationVO.ManualReviewStatusOutcomeVO item, int horizon) {
+        if (item == null) return 0;
+        if (horizon == 5) return item.getForward5SampleCount() == null ? 0 : item.getForward5SampleCount();
+        if (horizon == 10) return item.getForward10SampleCount() == null ? 0 : item.getForward10SampleCount();
+        return item.getForward20SampleCount() == null ? 0 : item.getForward20SampleCount();
+    }
+
+    private BigDecimal averageExcess(CandidateForwardValidationVO.ManualReviewStatusOutcomeVO item, int horizon) {
+        if (item == null) return null;
+        if (horizon == 5) return item.getForward5AverageExcessPct();
+        if (horizon == 10) return item.getForward10AverageExcessPct();
+        return item.getForward20AverageExcessPct();
+    }
+
+    private String manualReviewOutcomeNote(CandidateForwardValidationVO.ManualReviewOutcomeVO outcome) {
+        String base = "按人工复核状态对成熟前向结果分组统计，仅用于评估人工筛选质量，不自动改变策略。";
+        if ("POSITIVE".equals(outcome.getOutcomeStatus())) {
+            return base + " 已复核组在T+" + outcome.getEvaluationHorizonDays() + "表现为正"
+                    + (outcome.getReviewedVsSkippedExcessDiffPct() == null ? "。" : "，且相对暂不考虑组更优。");
+        }
+        if ("NEGATIVE".equals(outcome.getOutcomeStatus())) {
+            return base + " 已复核组在T+" + outcome.getEvaluationHorizonDays()
+                    + "弱于暂不考虑组，需复盘人工筛选是否过度追高或忽略风险。";
+        }
+        if ("WATCH".equals(outcome.getOutcomeStatus())) {
+            return base + " 当前人工复核效果尚不稳定，继续积累成熟样本。";
+        }
+        return base + " 当前成熟样本不足，暂不评价人工复核效果。";
+    }
+
+    private String reviewKey(LocalDate quoteDate, Long securityId) {
+        return quoteDate + "#" + securityId;
+    }
+
+    private String normalizeReviewStatus(String status) {
+        String value = status == null ? "" : status.trim().toUpperCase(Locale.ROOT);
+        return Arrays.asList("REVIEWED", "WATCH", "SKIP").contains(value) ? value : "REVIEWED";
+    }
+
+    private String reviewStatusLabel(String status) {
+        if ("WATCH".equals(status)) return "继续观察";
+        if ("SKIP".equals(status)) return "暂不考虑";
+        return "已复核";
     }
 
     private Long latestStrategyVersionId(List<QuantCandidateRankSnapshotEntity> rows) {
@@ -752,6 +975,78 @@ public class QuantCandidateForwardValidationService {
         private FactorOutcome(BigDecimal score, BigDecimal outcome) {
             this.score = score;
             this.outcome = outcome;
+        }
+    }
+
+    private static class MatchedManualReview {
+        private final String status;
+        private final QuantCandidateRankSnapshotEntity row;
+
+        private MatchedManualReview(String status, QuantCandidateRankSnapshotEntity row) {
+            this.status = status;
+            this.row = row;
+        }
+    }
+
+    private class ManualReviewAccumulator {
+        private final String status;
+        private int reviewedCount;
+        private final Map<Integer, HorizonAccumulator> horizons = new LinkedHashMap<>();
+
+        private ManualReviewAccumulator(String status) {
+            this.status = status;
+            horizons.put(5, new HorizonAccumulator());
+            horizons.put(10, new HorizonAccumulator());
+            horizons.put(20, new HorizonAccumulator());
+        }
+
+        private void add(QuantCandidateRankSnapshotEntity row) {
+            reviewedCount++;
+            for (Integer horizon : horizons.keySet()) {
+                horizons.get(horizon).add(value(row, horizon, 2));
+            }
+        }
+
+        private CandidateForwardValidationVO.ManualReviewStatusOutcomeVO toVO() {
+            CandidateForwardValidationVO.ManualReviewStatusOutcomeVO vo =
+                    new CandidateForwardValidationVO.ManualReviewStatusOutcomeVO();
+            vo.setReviewStatus(status);
+            vo.setReviewStatusLabel(reviewStatusLabel(status));
+            vo.setReviewedCount(reviewedCount);
+            HorizonAccumulator h5 = horizons.get(5);
+            vo.setForward5SampleCount(h5.sampleCount);
+            vo.setForward5HitRatePct(h5.hitRatePct());
+            vo.setForward5AverageExcessPct(h5.averageExcessPct());
+            HorizonAccumulator h10 = horizons.get(10);
+            vo.setForward10SampleCount(h10.sampleCount);
+            vo.setForward10HitRatePct(h10.hitRatePct());
+            vo.setForward10AverageExcessPct(h10.averageExcessPct());
+            HorizonAccumulator h20 = horizons.get(20);
+            vo.setForward20SampleCount(h20.sampleCount);
+            vo.setForward20HitRatePct(h20.hitRatePct());
+            vo.setForward20AverageExcessPct(h20.averageExcessPct());
+            return vo;
+        }
+    }
+
+    private class HorizonAccumulator {
+        private int sampleCount;
+        private int hitCount;
+        private double excessTotal;
+
+        private void add(BigDecimal excess) {
+            if (excess == null) return;
+            sampleCount++;
+            excessTotal += excess.doubleValue();
+            if (excess.signum() > 0) hitCount++;
+        }
+
+        private BigDecimal hitRatePct() {
+            return sampleCount == 0 ? null : decimal(hitCount * 100D / sampleCount);
+        }
+
+        private BigDecimal averageExcessPct() {
+            return sampleCount == 0 ? null : decimal(excessTotal / sampleCount);
         }
     }
 }

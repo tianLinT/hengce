@@ -20,6 +20,9 @@
     </section>
 
     <a-alert class="research-alert" type="info" show-icon message="决策来自规则化量价模型，仅用于研究；系统不连接券商，也不会自动下单。" />
+    <a-alert v-if="pageError" class="page-error" type="error" show-icon :message="pageError">
+      <template #action><a-button size="small" @click="reloadDecisionPage">重新加载</a-button></template>
+    </a-alert>
 
     <a-tabs v-model:activeKey="activeTab" class="decision-tabs" @change="handleTabChange">
       <a-tab-pane key="positions" tab="现有持仓">
@@ -743,7 +746,7 @@
 </template>
 
 <script setup>
-  import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+  import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
   import { useRouter } from 'vue-router';
   import dayjs from 'dayjs';
   import * as echarts from 'echarts';
@@ -760,6 +763,7 @@
   const router = useRouter();
   const activeTab = ref('positions');
   const overviewLoading = ref(false);
+  const overviewError = ref('');
   const overview = reactive({ setting: {}, positions: [], totalPositionAmount: 0, totalMarketValue: 0, totalProfitAmount: 0, totalProfitPct: 0, totalPositionPct: 0 });
   const positionVisible = ref(false);
   const positionSaving = ref(false);
@@ -772,6 +776,7 @@
   const pendingSecurityOpen = ref(false);
   const reopenPositionAfterSearch = ref(false);
   const securityLoading = ref(false);
+  const securitySearchError = ref('');
   const securityKeyword = ref('');
   const securityResults = ref([]);
   const securityPurpose = ref('analysis');
@@ -782,6 +787,7 @@
   const selectedWatchlistGroupId = ref();
   const decision = ref(null);
   const analysisLoading = ref(false);
+  const analysisError = ref('');
   const backtestLoading = ref(false);
   const backtestCostVisible = ref(false);
   const backtestMode = ref('single');
@@ -863,6 +869,10 @@
   let equityChart;
   let portfolioChart;
   let paperChart;
+  let overviewRequestVersion = 0;
+  let securitySearchRequestVersion = 0;
+  let analysisRequestVersion = 0;
+  let lastOverviewLoadAt = 0;
 
   const riskOptions = [{ label: '稳健 60%', value: 'CONSERVATIVE' }, { label: '均衡 80%', value: 'BALANCED' }, { label: '进取 100%', value: 'AGGRESSIVE' }];
   const positionColumns = [
@@ -987,13 +997,25 @@
     { title: '持仓数', dataIndex: 'positionCount', width: 90, align: 'right' },
   ];
   const strategyConfigKeys = ['trendWeight', 'momentumWeight', 'volumeWeight', 'riskWeight', 'stabilityWeight', 'fundamentalWeight', 'buyScore', 'holdScore', 'sellScore', 'reducePositionPct', 'atrStopMultiplier', 'atrTakeProfitMultiplier', 'maxHoldingDays', 'cooldownDays'];
+  const pageError = computed(() => overviewError.value || securitySearchError.value || analysisError.value);
 
   function emptyPosition() { return { positionId: undefined, securityId: undefined, quantity: undefined, availableQuantity: undefined, costPrice: undefined, positionAmount: undefined, firstBuyDate: undefined, remark: '' }; }
 
   async function loadOverview(forceRefresh = false) {
+    const currentRequestVersion = ++overviewRequestVersion;
     overviewLoading.value = true;
-    try { Object.assign(overview, (await quantDecisionApi.getOverview(forceRefresh)).data); }
-    finally { overviewLoading.value = false; }
+    try {
+      const response = await quantDecisionApi.getOverview(forceRefresh);
+      if (currentRequestVersion !== overviewRequestVersion) return;
+      Object.assign(overview, response.data || {});
+      overviewError.value = '';
+      lastOverviewLoadAt = Date.now();
+    } catch (error) {
+      if (currentRequestVersion !== overviewRequestVersion) return;
+      overviewError.value = '持仓概览加载失败，当前仍保留上一次可用结果。';
+    } finally {
+      if (currentRequestVersion === overviewRequestVersion) overviewLoading.value = false;
+    }
   }
 
   function openPosition() { Object.assign(positionForm, emptyPosition()); Object.keys(positionSecurity).forEach((key) => delete positionSecurity[key]); positionVisible.value = true; }
@@ -1040,11 +1062,23 @@
   }
   async function searchSecurities() {
     if (!securityKeyword.value.trim()) return message.warning('请输入股票、ETF或基金代码/名称');
+    const currentRequestVersion = ++securitySearchRequestVersion;
     securityLoading.value = true;
-    try { securityResults.value = (await quantApi.querySecurities({ searchWord: securityKeyword.value, pageNum: 1, pageSize: 20 })).data.list; }
-    finally { securityLoading.value = false; }
+    try {
+      const response = await quantApi.querySecurities({ searchWord: securityKeyword.value, pageNum: 1, pageSize: 20 });
+      if (currentRequestVersion !== securitySearchRequestVersion) return;
+      securityResults.value = response.data?.list || [];
+      securitySearchError.value = '';
+    } catch (error) {
+      if (currentRequestVersion !== securitySearchRequestVersion) return;
+      securitySearchError.value = '标的搜索失败，请稍后重试。';
+    } finally {
+      if (currentRequestVersion === securitySearchRequestVersion) securityLoading.value = false;
+    }
   }
   function chooseSecurity(record) {
+    analysisRequestVersion += 1;
+    analysisError.value = '';
     if (securityPurpose.value === 'position') { positionForm.securityId = record.securityId; Object.assign(positionSecurity, record); }
     else { selectedSecurity.value = record; decision.value = null; backtestResult.value = null; }
     securityVisible.value = false;
@@ -1072,9 +1106,24 @@
   }
   async function runAnalysis(forceRefresh) {
     if (!selectedSecurity.value) return;
+    const securityId = selectedSecurity.value.securityId;
+    const currentRequestVersion = ++analysisRequestVersion;
     analysisLoading.value = true;
-    try { decision.value = (await quantDecisionApi.analyze({ securityId: selectedSecurity.value.securityId, forceRefresh })).data; }
-    finally { analysisLoading.value = false; }
+    try {
+      const response = await quantDecisionApi.analyze({ securityId, forceRefresh });
+      if (currentRequestVersion !== analysisRequestVersion || selectedSecurity.value?.securityId !== securityId) return;
+      decision.value = response.data || null;
+      analysisError.value = '';
+    } catch (error) {
+      if (currentRequestVersion !== analysisRequestVersion || selectedSecurity.value?.securityId !== securityId) return;
+      analysisError.value = '个股决策分析失败，当前仍保留上一次结果。';
+    } finally {
+      if (currentRequestVersion === analysisRequestVersion) analysisLoading.value = false;
+    }
+  }
+  async function reloadDecisionPage() {
+    await loadOverview(true);
+    if (selectedSecurity.value) await runAnalysis(true);
   }
   async function runBacktest() {
     if (backtestMode.value === 'single' && !selectedSecurity.value) return;
@@ -1476,6 +1525,12 @@
 
   function resizeChart() { equityChart?.resize(); portfolioChart?.resize(); paperChart?.resize(); }
   onMounted(() => { loadOverview(); loadStrategyVersions(); loadWatchlistGroups(); loadIndustryOptions(); window.addEventListener('resize', resizeChart); });
+  onActivated(() => {
+    if (overviewLoading.value) return;
+    if (lastOverviewLoadAt && Date.now() - lastOverviewLoadAt < 60 * 1000) return;
+    loadOverview();
+    if (activeTab.value === 'analysis' && selectedSecurity.value) runAnalysis(false);
+  });
   onBeforeUnmount(() => { window.removeEventListener('resize', resizeChart); equityChart?.dispose(); portfolioChart?.dispose(); paperChart?.dispose(); });
 </script>
 
@@ -1491,7 +1546,7 @@
   .summary-item span, .backtest-summary span { color: #7a8089; font-size: 13px; }
   .summary-item strong, .backtest-summary strong { margin-top: 5px; font-size: 22px; line-height: 1.25; letter-spacing: 0; }
   .summary-item small { color: #9aa0a8; }
-  .research-alert, .buy-gate-alert { margin-bottom: 12px; }
+  .research-alert, .buy-gate-alert, .page-error { margin-bottom: 12px; }
   .decision-tabs { padding: 0 16px 18px; border: 1px solid #e4eaf1; background: rgba(255,255,255,.94); border-radius: 14px; box-shadow: 0 10px 24px rgba(21, 35, 52, 0.06); }
   .decision-tabs :deep(.ant-tabs-nav) { margin-bottom: 16px; }
   .decision-tabs :deep(.ant-tabs-tab) { padding: 14px 4px; }

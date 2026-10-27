@@ -9,6 +9,10 @@
     </a-row>
   </a-form>
 
+  <a-alert v-if="loadError" class="load-error" type="warning" show-icon closable :message="loadError" @close="loadError = ''">
+    <template #action><a-button size="small" @click="loadData">重新加载</a-button></template>
+  </a-alert>
+
   <a-card size="small" :bordered="false">
     <div class="strategy-toolbar">
       <a-button type="primary" v-privilege="'quant:strategy:update'" @click="openModal()"><PlusOutlined />新建均线策略</a-button>
@@ -50,7 +54,7 @@
 </template>
 
 <script setup>
-  import { computed, onMounted, reactive, ref } from 'vue';
+  import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue';
   import { message, Modal } from 'ant-design-vue';
   import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue';
   import { quantApi } from '/@/api/business/quant/quant-api';
@@ -61,10 +65,13 @@
   const tableData = ref([]);
   const total = ref(0);
   const loading = ref(false);
+  const loadError = ref('');
   const groups = ref([]);
   const modalVisible = ref(false);
   const saving = ref(false);
   const executingId = ref();
+  let pageActive = false;
+  let loadRequestVersion = 0;
   const defaultForm = { strategyId: undefined, strategyName: 'MA26/MA60趋势策略', groupId: undefined, shortPeriod: 26, longPeriod: 60, belowShortAction: 'REDUCE', belowLongAction: 'RISK', aboveBothAction: 'TREND_UP', enabledFlag: true, remark: '' };
   const form = reactive({ ...defaultForm });
   const groupOptions = computed(() => groups.value.map((item) => ({ label: `${item.groupName} (${item.itemCount})`, value: item.groupId })));
@@ -80,10 +87,21 @@
   ];
 
   async function loadData() {
+    const requestVersion = ++loadRequestVersion;
     loading.value = true;
-    try { const result = await quantApi.queryStrategies(queryForm); tableData.value = result.data.list; total.value = result.data.total; }
-    catch (error) { smartSentry.captureError(error); }
-    finally { loading.value = false; }
+    loadError.value = '';
+    try {
+      const result = await quantApi.queryStrategies(queryForm);
+      if (requestVersion !== loadRequestVersion) return;
+      tableData.value = result.data.list;
+      total.value = result.data.total;
+    } catch (error) {
+      if (requestVersion !== loadRequestVersion) return;
+      loadError.value = '策略列表加载失败，已保留当前数据。';
+      smartSentry.captureError(error);
+    } finally {
+      if (requestVersion === loadRequestVersion) loading.value = false;
+    }
   }
   function search() { queryForm.pageNum = 1; loadData(); }
   function actionLabel(value) { return quantActionLabel(value); }
@@ -111,11 +129,16 @@
   function remove(record) {
     Modal.confirm({ title: '删除策略', content: `确认删除“${record.strategyName}”吗？历史信号将保留。`, okType: 'danger', onOk: async () => { await quantApi.deleteStrategy(record.strategyId); message.success('策略已删除'); await loadData(); } });
   }
-  onMounted(loadData);
+  function deactivatePage() { pageActive = false; loadRequestVersion += 1; loading.value = false; }
+  onMounted(() => { pageActive = true; loadData(); });
+  onActivated(() => { if (!pageActive) { pageActive = true; loadData(); } });
+  onDeactivated(deactivatePage);
+  onBeforeUnmount(deactivatePage);
 </script>
 
 <style scoped lang="less">
   .strategy-toolbar { margin-bottom: 12px; }
+  .load-error { margin-bottom: 12px; }
   .action-summary { display: flex; flex-wrap: wrap; gap: 4px 14px; color: #4f5660; }
   .mb16 { margin-bottom: 16px; }
   .drawer-footer { position: absolute; right: 0; bottom: 0; width: 100%; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid #e9e9e9; background: #fff; }

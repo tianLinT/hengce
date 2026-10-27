@@ -24,7 +24,7 @@
         </div>
       </div>
 
-      <a-alert v-if="quoteError" type="warning" show-icon closable :message="quoteError" @close="quoteError = ''" />
+      <a-alert v-if="quoteError" class="quote-error" type="warning" show-icon closable :message="quoteError" @close="quoteError = ''" />
       <a-table size="small" bordered row-key="itemId" :loading="loading" :columns="columns" :data-source="quotes" :pagination="false" :scroll="{ x: 1340 }">
         <template #bodyCell="{ column, record }">
           <template v-if="column.dataIndex === 'security'">
@@ -89,7 +89,7 @@
 </template>
 
 <script setup>
-  import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+  import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue';
   import { message, Modal } from 'ant-design-vue';
   import { DeleteOutlined, EditOutlined, InfoCircleOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue';
   import { quantApi } from '/@/api/business/quant/quant-api';
@@ -109,6 +109,8 @@
   const securityResults = ref([]);
   const klineDrawer = ref();
   let refreshTimer;
+  let pageActive = false;
+  let quoteRequestVersion = 0;
 
   const activeGroupId = computed(() => selectedKeys.value[0]);
   const activeGroup = computed(() => groups.value.find((item) => item.groupId === activeGroupId.value));
@@ -153,22 +155,29 @@
 
   async function loadQuotes(forceRefresh = false) {
     if (!activeGroupId.value) return;
+    const groupId = activeGroupId.value;
+    const requestVersion = ++quoteRequestVersion;
     loading.value = true;
     quoteError.value = '';
     try {
-      const result = await quantApi.getWatchlistQuotes(activeGroupId.value, forceRefresh);
+      const result = await quantApi.getWatchlistQuotes(groupId, forceRefresh);
+      if (requestVersion !== quoteRequestVersion || groupId !== activeGroupId.value) return;
       const nextQuotes = result.data || [];
       if (nextQuotes.length || !quotes.value.length) quotes.value = nextQuotes;
       scheduleRefresh();
     } catch (error) {
+      if (requestVersion !== quoteRequestVersion) return;
       quoteError.value = '行情刷新失败，请检查 TickFlow API Key、套餐权限或调用额度';
       smartSentry.captureError(error);
       scheduleRefresh();
-    } finally { loading.value = false; }
+    } finally {
+      if (requestVersion === quoteRequestVersion) loading.value = false;
+    }
   }
 
   function scheduleRefresh() {
     clearTimeout(refreshTimer);
+    if (!pageActive) return;
     refreshTimer = setTimeout(() => loadQuotes(true), refreshSeconds.value * 1000);
   }
 
@@ -258,8 +267,36 @@
     };
   }
 
-  onMounted(async () => { await loadGroups(false); await loadQuotes(false); });
-  onBeforeUnmount(() => clearTimeout(refreshTimer));
+  function stopPageRefresh() {
+    pageActive = false;
+    quoteRequestVersion += 1;
+    loading.value = false;
+    clearTimeout(refreshTimer);
+    refreshTimer = undefined;
+  }
+
+  async function loadPage(keepSelection) {
+    try {
+      await loadGroups(keepSelection);
+      if (pageActive) await loadQuotes(false);
+    } catch (error) {
+      if (!pageActive) return;
+      quoteError.value = '自选分组加载失败，已保留当前数据，请稍后重试。';
+      smartSentry.captureError(error);
+    }
+  }
+
+  onMounted(() => {
+    pageActive = true;
+    loadPage(false);
+  });
+  onActivated(() => {
+    if (pageActive) return;
+    pageActive = true;
+    loadPage(true);
+  });
+  onDeactivated(stopPageRefresh);
+  onBeforeUnmount(stopPageRefresh);
 </script>
 
 <style scoped lang="less">
@@ -268,6 +305,7 @@
   .group-header { display: flex; align-items: center; justify-content: space-between; padding: 4px 12px 12px; font-weight: 600; }
   .group-actions { display: flex; justify-content: center; gap: 4px; padding-top: 10px; border-top: 1px solid #f0f0f0; }
   .quote-panel { min-width: 0; padding: 16px; }
+  .quote-error { margin-bottom: 12px; }
   .quote-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
   .quote-toolbar h2 { margin: 0 0 4px; font-size: 18px; line-height: 1.4; }
   .refresh-state { color: #7a8089; font-size: 12px; }

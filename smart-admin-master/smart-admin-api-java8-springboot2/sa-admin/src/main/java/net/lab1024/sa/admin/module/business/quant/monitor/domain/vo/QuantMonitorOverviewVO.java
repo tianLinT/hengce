@@ -33,6 +33,7 @@ public class QuantMonitorOverviewVO {
     private QuantDataSourceDiagnosticVO dataSourceDiagnostics = new QuantDataSourceDiagnosticVO();
     private OpsHealth opsHealth = new OpsHealth();
     private SyncDashboard syncDashboard = new SyncDashboard();
+    private SqlUpgradeLedger sqlUpgradeLedger = new SqlUpgradeLedger();
 
     @Data
     public static class DataHealth {
@@ -151,6 +152,28 @@ public class QuantMonitorOverviewVO {
         private String status = "UNKNOWN";
         private Long latencyMillis;
         private LocalDateTime lastCheckTime;
+        private String message;
+    }
+
+    @Data
+    public static class SqlUpgradeLedger {
+        private Boolean storageAvailable = true;
+        private String message;
+        private List<SqlUpgradeRecord> records = new ArrayList<>();
+    }
+
+    @Data
+    public static class SqlUpgradeRecord {
+        private Long recordId;
+        private String scriptName;
+        private String scriptChecksum;
+        private String upgradeVersion;
+        private String executeStatus;
+        private String operatorName;
+        private String hostName;
+        private LocalDateTime startTime;
+        private LocalDateTime finishTime;
+        private Long durationMillis;
         private String message;
     }
 

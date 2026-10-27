@@ -159,8 +159,8 @@
       </div>
       <section v-if="forwardObservationLoaded" class="forward-readiness-panel">
         <header>
-          <div><strong>正式候选前向观察</strong><span>{{ forwardObservation.startDate || '--' }} 至 {{ forwardObservation.endDate || '--' }} · 仅展示真实快照结果</span></div>
-          <a-space>
+          <div class="forward-panel-heading"><strong>正式候选前向观察</strong><span>{{ forwardObservation.startDate || '--' }} 至 {{ forwardObservation.endDate || '--' }} · 仅展示真实快照结果</span></div>
+          <a-space class="forward-panel-actions forward-panel-actions-single">
             <a-tag :color="forwardObservationColor(forwardObservation.conclusion)">{{ forwardObservation.conclusion || '等待样本' }}</a-tag>
             <a-button size="small" :loading="forwardObservationLoading" @click="loadForwardObservation"><ReloadOutlined />刷新</a-button>
           </a-space>
@@ -171,6 +171,107 @@
           <div v-for="item in forwardObservation.horizons || []" :key="item.holdingDays"><span>T+{{ item.holdingDays }}成熟</span><strong>{{ item.sampleCount || 0 }}</strong><small>成熟率 {{ pctText(item.maturityPct) }} · 待成熟 {{ item.pendingCount || 0 }}</small></div>
         </div>
         <a-alert type="info" show-icon :message="forwardObservation.note || '前向样本只用于观察，不作为自动调参依据。'" />
+      </section>
+      <section v-if="researchForwardLoaded" class="forward-readiness-panel research-forward-panel">
+        <header>
+          <div class="forward-panel-heading">
+            <strong>冻结研究冠军前向检查</strong>
+            <span>基线 #{{ researchForward.baselineValidationRunId || '--' }} · {{ researchForward.baselineEndDate || '--' }} 后新增成熟标签</span>
+          </div>
+          <a-space class="forward-panel-actions forward-panel-actions-single">
+            <a-tag :color="researchForwardColor(researchForward.checkpointStatus)">{{ researchForward.checkpointStatusLabel || '尚未运行' }}</a-tag>
+            <a-button size="small" :loading="researchForwardLoading" @click="startResearchForward"><PlayCircleOutlined />运行检查</a-button>
+          </a-space>
+        </header>
+        <div class="forward-readiness-metrics">
+          <div><span>冻结配置</span><strong>{{ researchForward.candidateName || '--' }}</strong><small>{{ researchForward.candidateCode || '--' }} · Top-{{ researchForward.topKCount || '--' }} · 行业{{ researchForward.topKIndustryCap || '--' }}只</small></div>
+          <div><span>新增成熟日期</span><strong>{{ researchForward.availableDateCount || 0 }}</strong><small>新增行情 {{ researchForward.observedTradingDayCount || 0 }}日 · T+{{ researchForward.labelMaturityTradingDays || 20 }}成熟 · 检查点 {{ researchForward.checkpointTradingDays || 0 }}/60</small></div>
+          <div><span>门禁保留日期</span><strong>{{ researchForward.retainedDateCount || 0 }}</strong><small>{{ researchForward.confidenceGateName || '全部日期' }} · {{ pctText(researchForward.retainedDatePct) }}</small></div>
+          <div v-for="item in researchForward.horizonResults || []" :key="item.holdingDays">
+            <span>T+{{ item.holdingDays }} 前向</span>
+            <strong :class="item.qualified ? 'positive' : 'negative'">{{ signedPct(item.netTopKReturnPct) }}</strong>
+            <small>净差 {{ signedPct(item.netSpreadPct) }} · {{ item.validDateCount || 0 }}日</small>
+          </div>
+        </div>
+        <a-alert :type="researchForward.checkpointStatus === 'FORWARD_WEAK' ? 'warning' : 'info'" show-icon :message="researchForward.note || '冻结配置尚未形成前向检查结果。'" />
+        <div class="research-forward-explain">
+          <div>
+            <strong>为什么基线不能前推</strong>
+            <span>基线日之前的数据已用于选出当前研究冠军，真实前向只统计 {{ researchForward.baselineEndDate || '基线日' }} 之后新增行情；前推会把已参与选型的数据重新当验证样本，结论会失真。</span>
+          </div>
+          <div>
+            <strong>最近观察组合怎么来</strong>
+            <span>每天按冻结公式重新打分，先按分数排序取 Top-{{ researchForward.topKCount || 20 }}，再套用每行业最多 {{ researchForward.topKIndustryCap || '--' }} 只的分散约束；不是随机抽样，也不进入正式推荐排序。</span>
+          </div>
+        </div>
+        <div v-if="researchForward.portfolioObservation" class="research-portfolio-observation">
+          <div class="research-portfolio-summary">
+            <div><span>研究组合日</span><strong>{{ researchForward.portfolioObservation.portfolioDateCount || 0 }}</strong><small>{{ researchForward.portfolioObservation.selectionCount || 0 }}条入选记录</small></div>
+            <div><span>平均换手</span><strong>{{ pctText(researchForward.portfolioObservation.averageTurnoverPct) }}</strong><small>相邻观察日 Top-20</small></div>
+            <div><span>行业集中上限</span><strong>{{ pctText(researchForward.portfolioObservation.maximumIndustryConcentrationPct) }}</strong><small>每日最高实际占比</small></div>
+            <div v-for="item in researchForward.portfolioObservation.horizons || []" :key="'portfolio-' + item.holdingDays">
+              <span>T+{{ item.holdingDays }}组合收益</span>
+              <strong :class="Number(item.averageRelativeReturnPct || 0) >= 0 ? 'positive' : 'negative'">{{ signedPct(item.averageGrossReturnPct) }}</strong>
+              <small>相对 {{ signedPct(item.averageRelativeReturnPct) }} · {{ item.matureDateCount || 0 }}日成熟</small>
+            </div>
+          </div>
+          <details v-if="(researchForward.portfolioObservation.latestSelections || []).length" class="research-portfolio-latest">
+            <summary>最近观察组合 · {{ researchForward.portfolioObservation.observationEndDate || '--' }}</summary>
+            <p class="research-portfolio-latest-note">
+              当天冻结规则组合：{{ researchForward.candidateName || '冻结公式' }} · Top-{{ researchForward.topKCount || 20 }} · 行业上限{{ researchForward.topKIndustryCap || '--' }}只。组合会随每日行情和分数变化而变化，仅用于研究前向观察。
+            </p>
+            <div class="research-portfolio-table-wrap">
+              <table>
+                <thead><tr><th>排名</th><th>标的</th><th>行业</th><th>分数</th><th>T+5</th><th>T+10</th><th>T+20</th><th>状态</th></tr></thead>
+                <tbody>
+                  <tr v-for="item in researchForward.portfolioObservation.latestSelections" :key="item.symbol">
+                    <td>{{ item.rankNo }}</td><td><strong>{{ item.securityName || item.symbol }}</strong><small>{{ item.symbol }}</small></td><td>{{ item.industryName || '--' }}</td><td>{{ item.candidateScore }}</td>
+                    <td>{{ signedPct(item.forward5ReturnPct) }}</td><td>{{ signedPct(item.forward10ReturnPct) }}</td><td>{{ signedPct(item.forward20ReturnPct) }}</td><td>{{ researchOutcomeLabel(item.outcomeStatus) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+      </section>
+      <section v-if="promotionReadinessLoaded" class="forward-readiness-panel promotion-readiness-panel">
+        <header>
+          <div class="forward-panel-heading">
+            <strong>冻结冠军受限试用审核</strong>
+            <span>前向批次 #{{ promotionReadiness.forwardRunId || '--' }} · 基线 #{{ promotionReadiness.baselineValidationRunId || '--' }}</span>
+          </div>
+          <a-space class="forward-panel-actions promotion-panel-actions">
+            <a-tag :color="promotionStatusColor(promotionReadiness.readinessStatus)">{{ promotionReadiness.readinessStatusLabel || '等待证据' }}</a-tag>
+            <a-button size="small" :loading="promotionReadinessLoading" @click="loadPromotionReadiness"><ReloadOutlined />刷新</a-button>
+            <a-button size="small" type="primary" :disabled="!promotionReadiness.forwardRunId || promotionReadiness.storageAvailable === false" @click="openPromotionReview"><AuditOutlined />人工审核</a-button>
+          </a-space>
+        </header>
+        <a-alert
+          class="promotion-readiness-alert"
+          :type="promotionReadiness.eligibleForReview ? 'success' : promotionReadiness.readinessStatus === 'BLOCKED' ? 'error' : 'warning'"
+          show-icon
+          :message="promotionReadiness.note || '尚未形成可审核的冻结前向证据。'"
+        />
+        <a-table
+          class="promotion-gate-table"
+          size="small"
+          row-key="gateCode"
+          :columns="promotionGateColumns"
+          :data-source="promotionReadiness.gates || []"
+          :pagination="false"
+          :scroll="{ x: 760 }"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.dataIndex === 'passed'">
+              <a-tag :color="record.passed ? 'green' : 'red'">{{ record.passed ? '通过' : '未通过' }}</a-tag>
+            </template>
+          </template>
+        </a-table>
+        <div v-if="promotionReadiness.latestReview" class="promotion-latest-review">
+          <a-tag :color="promotionDecisionColor(promotionReadiness.latestReview.decision)">{{ promotionReadiness.latestReview.decisionLabel }}</a-tag>
+          <strong>{{ promotionReadiness.latestReview.reviewComment }}</strong>
+          <span>{{ formatDateTime(promotionReadiness.latestReview.createTime) }} · 未改生产配置</span>
+        </div>
       </section>
       <a-skeleton v-if="recommendationLoading && !recommendations.length" active :paragraph="{ rows: 3 }" />
       <a-empty
@@ -193,6 +294,12 @@
             <div><span>证据分</span><strong>{{ metricNumber(item.evidenceScore) }}</strong></div>
             <div><span>平均高低差</span><strong :class="{ positive: Number(item.avgLayerSpreadPct || 0) > 0, negative: Number(item.avgLayerSpreadPct || 0) <= 0 }">{{ signedPct(item.avgLayerSpreadPct) }}</strong></div>
             <div><span>正向次数</span><strong>{{ item.positiveEvidenceCount || 0 }}/{{ item.evidenceCount || 0 }}</strong></div>
+          </div>
+
+          <div class="recommendation-fit-note">
+            <div><span>适用市场</span><strong>{{ item.suitableMarket || '需结合当前市场环境和验证证据确认' }}</strong></div>
+            <div v-if="(item.riskTags || []).length"><span>不可直接启用原因</span><strong>{{ item.riskTags.slice(0, 3).join('；') }}</strong></div>
+            <div v-else><span>启用边界</span><strong>仅可保存为观察版本，完成验证和人工确认后再考虑启用</strong></div>
           </div>
 
           <div class="recommendation-section">
@@ -296,6 +403,19 @@
             <div class="recommendation-history-tags">
               <a-tag v-for="risk in run.riskTags || []" :key="`${run.runId}-${risk}`" :color="riskTagColor(risk)">{{ risk }}</a-tag>
               <a-tag v-if="!(run.riskTags || []).length" color="green">暂无明显风险</a-tag>
+            </div>
+          </div>
+        </div>
+        <div v-if="recommendationHistoryComparison" class="recommendation-history-compare">
+          <div class="recommendation-history-compare-title">
+            <strong>本次与上次运行对比</strong>
+            <span>只比较推荐记录摘要，不会自动修改或启用任何策略</span>
+          </div>
+          <div class="recommendation-history-compare-grid">
+            <div v-for="item in recommendationHistoryComparison" :key="item.label" class="recommendation-history-compare-item">
+              <span>{{ item.label }}</span>
+              <strong :class="item.tone">{{ item.value }}</strong>
+              <small>{{ item.note }}</small>
             </div>
           </div>
         </div>
@@ -648,12 +768,13 @@
         </header>
         <div class="walk-forward-protocol">
           <span>可评估候选 <strong>{{ layerResult.technicalChallengerValidation.evaluatedCandidateCount ?? layerResult.technicalChallengerValidation.candidateCount ?? 0 }}/{{ layerResult.technicalChallengerValidation.candidateCount || 0 }}组</strong></span>
+          <span>组合配置 <strong>{{ layerResult.technicalChallengerValidation.evaluatedPortfolioConfigurationCount || 0 }}/{{ layerResult.technicalChallengerValidation.portfolioConfigurationCount || 0 }}组</strong></span>
           <span>最低评分覆盖 <strong>{{ pctText(layerResult.technicalChallengerValidation.minimumCandidateCoveragePct) }}</strong></span>
           <span>训练 <strong>{{ layerResult.technicalChallengerValidation.trainingTradingDays || 0 }}日</strong></span>
           <span>标签隔离 <strong>{{ layerResult.technicalChallengerValidation.labelEmbargoTradingDays || 0 }}日</strong></span>
           <span>样本外 <strong>{{ layerResult.technicalChallengerValidation.validationTradingDays || 0 }}日</strong></span>
           <span>逐窗通过 <strong>{{ layerResult.technicalChallengerValidation.qualifiedWindowCount || 0 }}/{{ layerResult.technicalChallengerValidation.completedWindowCount || 0 }}</strong></span>
-          <span>冻结挑战者 <strong>{{ layerResult.technicalChallengerValidation.selectedCandidateName || '--' }}</strong></span>
+          <span>冻结挑战者 <strong>{{ layerResult.technicalChallengerValidation.selectedCandidateName || '--' }} · Top-{{ layerResult.technicalChallengerValidation.selectedTopKCount || 10 }} · {{ layerResult.technicalChallengerValidation.selectedConfidenceGateName || '全部日期' }}</strong></span>
         </div>
         <a-alert
           v-if="layerResult.technicalChallengerValidation.unavailableCandidateNames?.length"
@@ -666,7 +787,7 @@
           <div class="challenger-holdout-title">
             <strong>126日固定留出</strong>
             <span>{{ layerResult.technicalChallengerValidation.fixedHoldout.holdoutStartDate || '--' }} 至 {{ layerResult.technicalChallengerValidation.fixedHoldout.holdoutEndDate || '--' }}</span>
-            <span>开发区合格候选 {{ layerResult.technicalChallengerValidation.fixedHoldout.developmentQualifiedCandidateCount || 0 }}组 · 冻结 {{ layerResult.technicalChallengerValidation.fixedHoldout.selectedCandidateName || '--' }}</span>
+            <span>开发区合格配置 {{ layerResult.technicalChallengerValidation.fixedHoldout.developmentQualifiedCandidateCount || 0 }}组 · 冻结 {{ layerResult.technicalChallengerValidation.fixedHoldout.selectedCandidateName || '--' }} Top-{{ layerResult.technicalChallengerValidation.fixedHoldout.selectedTopKCount || 10 }} / 行业上限{{ layerResult.technicalChallengerValidation.fixedHoldout.selectedTopKIndustryCap || 2 }}只 / {{ layerResult.technicalChallengerValidation.fixedHoldout.selectedConfidenceGateName || '全部日期' }}</span>
             <a-tag :color="layerResult.technicalChallengerValidation.fixedHoldout.qualified ? 'green' : 'red'">
               {{ layerResult.technicalChallengerValidation.fixedHoldout.qualified ? '全部周期通过' : '未通过' }}
             </a-tag>
@@ -675,7 +796,7 @@
             <div v-for="item in layerResult.technicalChallengerValidation.fixedHoldout.horizonResults || []" :key="item.dimensionCode">
               <strong>{{ item.dimensionName }}</strong>
               <span>净差 {{ signedPct(item.netSpreadPct) }}</span>
-              <span>Top-10 {{ signedPct(item.netTopKReturnPct) }}</span>
+              <span>Top-{{ item.topKCount || 10 }} {{ signedPct(item.netTopKReturnPct) }}</span>
               <span>IC {{ metricNumber(item.rankIc) }}</span>
               <a-tag :color="item.qualified ? 'green' : 'red'">{{ item.qualified ? '通过' : '失败' }}</a-tag>
             </div>
@@ -687,33 +808,68 @@
             </span>
           </div>
           <details
+            v-if="layerResult.technicalChallengerValidation.fixedHoldout.confidenceGateAudits?.length"
+            class="challenger-candidate-audit"
+          >
+            <summary>查看推荐日期置信门禁审计（{{ layerResult.technicalChallengerValidation.fixedHoldout.confidenceGateAudits.length }}档）</summary>
+            <div>
+              <article
+                v-for="gate in layerResult.technicalChallengerValidation.fixedHoldout.confidenceGateAudits"
+                :key="gate.gateCode"
+                :class="{ selected: gate.gateCode === layerResult.technicalChallengerValidation.fixedHoldout.selectedConfidenceGateCode }"
+              >
+                <b>{{ gate.gateName }}</b>
+                <em>实际保留 {{ gate.retainedDateCount || 0 }}/{{ gate.availableDateCount || 0 }}日 · {{ pctText(gate.retainedDatePct) }}</em>
+                <small>冻结阈值 {{ gate.confidenceThreshold ?? '不限制' }} · 全区间 {{ gate.qualifiedHorizonCount || 0 }}/3周期</small>
+                <small>稳定性 {{ gate.qualifiedStabilitySliceCount || 0 }}/3段 · {{ gate.stabilityQualifiedHorizonCount || 0 }}/{{ gate.stabilityTotalHorizonCount || 9 }}周期</small>
+                <small v-for="horizon in gate.horizonResults || []" :key="horizon.dimensionCode">
+                  {{ horizon.dimensionName }} 有效{{ horizon.validDateCount || 0 }}日 · 净差 {{ signedPct(horizon.netSpreadPct) }} · Top-{{ horizon.topKCount || 10 }} {{ signedPct(horizon.netTopKReturnPct) }} · IC {{ metricNumber(horizon.rankIc) }}
+                </small>
+              </article>
+            </div>
+          </details>
+          <details
             v-if="layerResult.technicalChallengerValidation.fixedHoldout.developmentCandidateAudits?.length"
             class="challenger-candidate-audit"
           >
-            <summary>查看开发区全部候选训练审计（{{ layerResult.technicalChallengerValidation.fixedHoldout.developmentCandidateAudits.length }}组）</summary>
+            <summary>查看开发区全部公式与组合宽度审计（{{ layerResult.technicalChallengerValidation.fixedHoldout.developmentCandidateAudits.length }}组）</summary>
             <div>
-              <span
+              <article
                 v-for="audit in layerResult.technicalChallengerValidation.fixedHoldout.developmentCandidateAudits"
-                :key="audit.candidateCode"
-                :class="{ selected: audit.candidateCode === layerResult.technicalChallengerValidation.fixedHoldout.selectedCandidateCode }"
+                :key="`${audit.candidateCode}-${audit.topKCount}`"
+                :class="{ selected: audit.candidateCode === layerResult.technicalChallengerValidation.fixedHoldout.selectedCandidateCode && audit.topKCount === layerResult.technicalChallengerValidation.fixedHoldout.selectedTopKCount }"
               >
-                <b>{{ audit.candidateName }}</b>
-                <em>{{ audit.fullyQualified ? '3/3周期通过' : `${audit.qualifiedHorizonCount || 0}/3周期通过` }}</em>
+                <b>{{ audit.candidateName }} · Top-{{ audit.topKCount || 10 }} / 行业上限{{ audit.topKIndustryCap || 2 }}只</b>
+                <em>{{ audit.fullRangeQualified ? '全区间3/3' : `全区间${audit.qualifiedHorizonCount || 0}/3` }} · 稳定性 {{ audit.qualifiedStabilitySliceCount || 0 }}/{{ audit.stabilitySliceCount || 3 }}段</em>
                 <small>最弱目标 {{ metricNumber(audit.robustObjective) }}</small>
-              </span>
+                <small>子区间 {{ audit.stabilityQualifiedHorizonCount || 0 }}/{{ audit.stabilityTotalHorizonCount || 9 }}周期 · 最弱目标 {{ metricNumber(audit.stabilityRobustObjective) }}</small>
+                <small v-for="horizon in audit.horizonResults || []" :key="horizon.dimensionCode">
+                  {{ horizon.dimensionName }} 净差 {{ signedPct(horizon.netSpreadPct) }} · Top-{{ horizon.topKCount || audit.topKCount || 10 }} {{ signedPct(horizon.netTopKReturnPct) }} · IC {{ metricNumber(horizon.rankIc) }} · 换手 {{ pctText(horizon.turnoverPct) }}
+                </small>
+                <details v-if="audit.stabilitySlices?.length" class="candidate-stability-detail">
+                  <summary>查看3段训练明细</summary>
+                  <div v-for="slice in audit.stabilitySlices" :key="slice.sequenceNo">
+                    <b>第{{ slice.sequenceNo }}段 · {{ slice.startDate }} 至 {{ slice.endDate }}</b>
+                    <em>{{ slice.qualifiedHorizonCount || 0 }}/{{ slice.totalHorizonCount || 3 }}周期 · 最弱目标 {{ metricNumber(slice.robustObjective) }}</em>
+                    <small v-for="horizon in slice.horizonResults || []" :key="horizon.dimensionCode">
+                      T+{{ horizon.holdingDays }} 净差 {{ signedPct(horizon.netSpreadPct) }} · Top-{{ horizon.topKCount || audit.topKCount || 10 }} {{ signedPct(horizon.netTopKReturnPct) }} · IC {{ metricNumber(horizon.rankIc) }} · {{ horizon.qualified ? '通过' : (horizon.failureReasons || []).join('；') }}
+                    </small>
+                  </div>
+                </details>
+              </article>
             </div>
           </details>
         </div>
         <div v-if="layerResult.technicalChallengerValidation.windows?.length" class="challenger-windows">
           <div v-for="item in layerResult.technicalChallengerValidation.windows" :key="item.sequenceNo">
             <span>#{{ item.sequenceNo }} {{ item.validationStartDate }} 至 {{ item.validationEndDate }}</span>
-            <strong>{{ item.selectedCandidateName }}</strong>
+            <strong>{{ item.selectedCandidateName }} · Top-{{ item.selectedTopKCount || 10 }} / 行业上限{{ item.selectedTopKIndustryCap || 2 }}只 · {{ item.selectedConfidenceGateName || '全部日期' }}</strong>
             <div class="challenger-window-horizons">
-              <span>训练合格候选 {{ item.trainingQualifiedCandidateCount || 0 }}组 · 入选候选训练门槛 {{ item.selectedTrainingQualified ? '通过' : `仅${item.selectedTrainingQualifiedHorizonCount || 0}/3周期通过` }}</span>
+              <span>基础训练合格配置 {{ item.trainingQualifiedCandidateCount || 0 }}组 · 门禁实际保留 {{ pctText(item.selectedConfidenceRetainedDatePct) }} · 阈值 {{ item.selectedConfidenceThreshold ?? '不限制' }} · 全区间 {{ item.selectedTrainingQualifiedHorizonCount || 0 }}/3 · 稳定性 {{ item.selectedTrainingQualifiedStabilitySliceCount || 0 }}/{{ item.selectedTrainingStabilitySliceCount || 3 }}段</span>
               <span v-for="horizon in item.horizonResults || []" :key="horizon.dimensionCode">
-                {{ horizon.dimensionName }} · 净差 {{ signedPct(horizon.netSpreadPct) }} · Top-10 {{ signedPct(horizon.netTopKReturnPct) }} · IC {{ metricNumber(horizon.rankIc) }}
+                {{ horizon.dimensionName }} · 净差 {{ signedPct(horizon.netSpreadPct) }} · Top-{{ horizon.topKCount || item.selectedTopKCount || 10 }} {{ signedPct(horizon.netTopKReturnPct) }} · IC {{ metricNumber(horizon.rankIc) }}
               </span>
-              <span v-if="!item.horizonResults?.length">T+5 · 净差 {{ signedPct(item.validationNetSpreadPct) }} · Top-10 {{ signedPct(item.validationNetTopKReturnPct) }} · IC {{ metricNumber(item.validationRankIc) }}</span>
+              <span v-if="!item.horizonResults?.length">T+5 · 净差 {{ signedPct(item.validationNetSpreadPct) }} · Top-{{ item.selectedTopKCount || 10 }} {{ signedPct(item.validationNetTopKReturnPct) }} · IC {{ metricNumber(item.validationRankIc) }}</span>
             </div>
             <a-tag :color="item.qualified ? 'green' : 'red'">{{ item.qualified ? '通过' : '失败' }}</a-tag>
           </div>
@@ -861,8 +1017,9 @@
           :columns="layerHistoryColumns"
           :data-source="layerHistory"
           :loading="layerHistoryLoading"
-          :pagination="false"
+          :pagination="layerHistoryPagination"
           :scroll="{ x: 980 }"
+          @change="handleLayerHistoryTableChange"
         >
           <template #headerCell="{ column }">
             <QuantTermLabel :label="column.title" :term="column.dataIndex || column.key" :help="column.help" />
@@ -1108,12 +1265,27 @@
         <a-form-item label="变更原因" required><a-textarea v-model:value="versionForm.remark" :rows="3" maxlength="255" placeholder="必填：说明本次调参目标、适用范围和后续验证方式，例如：降低追涨权重，准备做组合滚动验证" /></a-form-item>
       </a-form>
     </a-modal>
+    <a-modal v-model:open="promotionReviewVisible" title="冻结冠军人工审核" :confirm-loading="promotionReviewSaving" ok-text="保存审核记录" cancel-text="取消" @ok="submitPromotionReview">
+      <a-alert type="info" show-icon message="审核只保存证据与决定，不会启用策略、修改生产评分或创建订单。" />
+      <a-form class="promotion-review-form" :label-col="{ span: 6 }">
+        <a-form-item label="审核决定" required>
+          <a-select v-model:value="promotionReviewForm.decision">
+            <a-select-option value="APPROVE_LIMITED_TRIAL" :disabled="!promotionReadiness.eligibleForReview">批准受限试用</a-select-option>
+            <a-select-option value="DEFER">延后观察</a-select-option>
+            <a-select-option value="REJECT">拒绝</a-select-option>
+          </a-select>
+        </a-form-item>
+        <a-form-item label="审核意见" required>
+          <a-textarea v-model:value="promotionReviewForm.reviewComment" :rows="4" :maxlength="500" show-count placeholder="说明批准范围、继续观察原因或拒绝依据，至少10个字符" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
   </div>
 </template>
 
 <script setup>
-  import { computed, onActivated, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-  import { Modal, message } from 'ant-design-vue';
+  import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
+  import { message } from 'ant-design-vue';
   import dayjs from 'dayjs';
   import { LineChartOutlined, ThunderboltOutlined, BarChartOutlined, SafetyOutlined, FundOutlined, AuditOutlined, ReloadOutlined, SaveOutlined, QuestionCircleOutlined, SearchOutlined, ExperimentOutlined, UploadOutlined, DownloadOutlined, PlayCircleOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons-vue';
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
@@ -1131,6 +1303,8 @@
   const mlModelVersions = ref([]);
   let mlPollingTimer = null;
   let layerPollingTimer = null;
+  let researchForwardPollingTimer = null;
+  let pageActive = false;
   const evidenceVisible = ref(false);
   const evidenceRecord = ref(null);
   const versionSaving = ref(false);
@@ -1142,6 +1316,8 @@
   const layerHistoryLoading = ref(false);
   const layerResult = ref(null);
   const layerHistory = ref([]);
+  const layerHistoryPage = ref(1);
+  const layerHistoryPageSize = ref(10);
   const selectedHorizon = ref(5);
   const layerCostPct = ref(0.3);
   const recommendationLoading = ref(false);
@@ -1150,6 +1326,15 @@
   const forwardObservationLoading = ref(false);
   const forwardObservationLoaded = ref(false);
   const forwardObservation = ref({ horizons: [] });
+  const researchForwardLoading = ref(false);
+  const researchForwardLoaded = ref(false);
+  const researchForward = ref({ horizonResults: [] });
+  const promotionReadinessLoading = ref(false);
+  const promotionReadinessLoaded = ref(false);
+  const promotionReadiness = ref({ gates: [], storageAvailable: true, eligibleForReview: false });
+  const promotionReviewVisible = ref(false);
+  const promotionReviewSaving = ref(false);
+  const promotionReviewForm = reactive({ decision: 'DEFER', reviewComment: '' });
   const defaultLayerEndDate = dayjs().subtract(21, 'day');
   const layerDateRange = ref([
     defaultLayerEndDate.subtract(4, 'year').format('YYYY-MM-DD'),
@@ -1222,6 +1407,25 @@
       { label: '最近运行', value: latestRun ? formatDateTime(latestRun.createTime) : '--', tip: latestRun ? `批次 #${latestRun.runId || '--'}` : '刷新推荐后生成记录', level: latestRun ? 'ok' : 'warn' },
     ];
   });
+  const recommendationHistoryComparison = computed(() => {
+    const latest = recommendationRuns.value?.[0];
+    const previous = recommendationRuns.value?.[1];
+    if (!latest || !previous) return null;
+    const delta = (key) => Number(latest[key] || 0) - Number(previous[key] || 0);
+    const signed = (value, suffix = '', digits = 2) => `${value > 0 ? '+' : ''}${Number(value).toFixed(digits)}${suffix}`;
+    const evidenceDelta = delta('evidenceScore');
+    const spreadDelta = delta('avgLayerSpreadPct');
+    const positiveDelta = delta('positiveEvidenceCount', 0);
+    const riskLatest = (latest.riskTags || []).length;
+    const riskPrevious = (previous.riskTags || []).length;
+    const riskDelta = riskLatest - riskPrevious;
+    return [
+      { label: '证据分', value: signed(evidenceDelta), note: `本次 ${metricNumber(latest.evidenceScore)} · 上次 ${metricNumber(previous.evidenceScore)}`, tone: evidenceDelta >= 0 ? 'positive' : 'negative' },
+      { label: '平均高低差', value: signed(spreadDelta, '%'), note: `本次 ${signedPct(latest.avgLayerSpreadPct)} · 上次 ${signedPct(previous.avgLayerSpreadPct)}`, tone: spreadDelta >= 0 ? 'positive' : 'negative' },
+      { label: '正向证据', value: signed(positiveDelta, ' 次', 0), note: `本次 ${latest.positiveEvidenceCount || 0}/${latest.evidenceCount || 0} · 上次 ${previous.positiveEvidenceCount || 0}/${previous.evidenceCount || 0}`, tone: positiveDelta >= 0 ? 'positive' : 'negative' },
+      { label: '风险标签', value: `${riskDelta > 0 ? '+' : ''}${riskDelta} 类`, note: `本次 ${riskLatest} 类 · 上次 ${riskPrevious} 类`, tone: riskDelta <= 0 ? 'positive' : 'negative' },
+    ];
+  });
   const filteredVersions = computed(() => {
     const keyword = versionKeyword.value.trim().toLowerCase();
     if (!keyword) return versions.value;
@@ -1257,6 +1461,15 @@
     pageSizeOptions: ['5', '10', '20', '50'],
     showTotal: (totalCount) => `共 ${totalCount} 个版本`,
   }));
+  const layerHistoryPagination = computed(() => ({
+    current: layerHistoryPage.value,
+    pageSize: layerHistoryPageSize.value,
+    total: layerHistory.value.length,
+    showSizeChanger: true,
+    showQuickJumper: layerHistory.value.length > layerHistoryPageSize.value,
+    pageSizeOptions: ['10', '20', '30', '60'],
+    showTotal: (totalCount) => `共 ${totalCount} 个验证批次`,
+  }));
   const versionColumns = withQuantColumnHelp([
     { title: '版本', dataIndex: 'versionName', width: 320 }, { title: '验证状态', dataIndex: 'validationStatus', width: 220 },
 
@@ -1290,7 +1503,14 @@
     { title: '样本外证据', dataIndex: 'validationEvidence', width: 330, help: '冻结训练窗参数后，独立统计净超额、RankIC、换手、信号序列回撤和行业集中度。' },
     { title: '窗口结论', dataIndex: 'status', width: 310, help: '失败与数据不足窗口均如实保留，不从汇总中隐藏。' },
   ];
-  function validationLabel(value) { return ({ UNVALIDATED: '未验证', FAILED: '滚动验证失败（可风险启用）', READY_FOR_PAPER: '可进入模拟盘', PAPER_VALIDATED: '模拟验证通过', LEGACY_ACTIVE: '历史启用版本' })[value] || '未验证'; }
+  const promotionGateColumns = [
+    { title: '门禁', dataIndex: 'gateLabel', width: 170 },
+    { title: '结果', dataIndex: 'passed', width: 90 },
+    { title: '当前证据', dataIndex: 'actualValue', width: 210 },
+    { title: '最低要求', dataIndex: 'requiredValue', width: 210 },
+    { title: '说明', dataIndex: 'note', width: 300 },
+  ];
+  function validationLabel(value) { return ({ UNVALIDATED: '未验证', FAILED: '滚动验证失败（禁止启用）', READY_FOR_PAPER: '可进入模拟盘', PAPER_VALIDATED: '模拟验证通过', LEGACY_ACTIVE: '历史启用版本' })[value] || '未验证'; }
   function validationColor(value) { return ({ UNVALIDATED: 'default', FAILED: 'error', READY_FOR_PAPER: 'processing', PAPER_VALIDATED: 'success', LEGACY_ACTIVE: 'warning' })[value] || 'default'; }
   function fixedHoldoutColor(value) { return value?.status === 'INSUFFICIENT_DATA' ? 'orange' : value?.qualified ? 'green' : 'red'; }
   function fixedHorizonLabel(value) { return value?.status === 'INSUFFICIENT_DATA' ? '数据不足' : value?.qualified ? '通过' : '未通过'; }
@@ -1312,7 +1532,7 @@
     message.info('已恢复默认值；需要保存为新版本并启用后才会生效');
   }
 
-  async function load() { Object.assign(form, (await quantDecisionApi.getFactorConfig()).data); await Promise.all([loadVersions(), loadRecommendations(), loadForwardObservation()]); }
+  async function load() { Object.assign(form, (await quantDecisionApi.getFactorConfig()).data); await Promise.all([loadVersions(), loadRecommendations(), loadForwardObservation(), loadResearchForward(), loadPromotionReadiness()]); }
   async function loadForwardObservation() {
     forwardObservationLoading.value = true;
     try {
@@ -1322,6 +1542,92 @@
       forwardObservationLoaded.value = false;
     } finally {
       forwardObservationLoading.value = false;
+    }
+  }
+  async function loadResearchForward() {
+    try {
+      researchForward.value = (await quantDecisionApi.getLatestResearchForwardValidation()).data || { horizonResults: [] };
+      researchForwardLoaded.value = true;
+    } catch (error) {
+      researchForwardLoaded.value = false;
+    }
+  }
+  async function loadPromotionReadiness() {
+    promotionReadinessLoading.value = true;
+    try {
+      promotionReadiness.value = (await quantDecisionApi.getResearchPromotionReadiness()).data
+        || { gates: [], storageAvailable: true, eligibleForReview: false };
+      promotionReadinessLoaded.value = true;
+    } catch (error) {
+      promotionReadinessLoaded.value = false;
+    } finally {
+      promotionReadinessLoading.value = false;
+    }
+  }
+  function openPromotionReview() {
+    promotionReviewForm.decision = promotionReadiness.value.eligibleForReview ? 'APPROVE_LIMITED_TRIAL' : 'DEFER';
+    promotionReviewForm.reviewComment = '';
+    promotionReviewVisible.value = true;
+  }
+  async function submitPromotionReview() {
+    const comment = promotionReviewForm.reviewComment.trim();
+    if (comment.length < 10) return message.warning('审核意见至少填写10个字符');
+    promotionReviewSaving.value = true;
+    try {
+      promotionReadiness.value = (await quantDecisionApi.submitResearchPromotionReview({
+        decision: promotionReviewForm.decision,
+        reviewComment: comment,
+      })).data || promotionReadiness.value;
+      promotionReadinessLoaded.value = true;
+      promotionReviewVisible.value = false;
+      message.success('审核记录已保存，生产配置未改变');
+    } finally {
+      promotionReviewSaving.value = false;
+    }
+  }
+  function promotionStatusColor(value) {
+    return ({ READY_FOR_MANUAL_REVIEW: 'green', APPROVED_LIMITED_TRIAL: 'green', BLOCKED: 'red', REJECTED: 'red', DEFERRED: 'orange', WAITING_DATA: 'gold', STORAGE_UNAVAILABLE: 'red', NO_EVIDENCE: 'default' })[value] || 'default';
+  }
+  function promotionDecisionColor(value) {
+    return ({ APPROVE_LIMITED_TRIAL: 'green', DEFER: 'orange', REJECT: 'red' })[value] || 'default';
+  }
+  function stopResearchForwardPolling() {
+    if (researchForwardPollingTimer) window.clearTimeout(researchForwardPollingTimer);
+    researchForwardPollingTimer = null;
+  }
+  function scheduleResearchForwardPolling() {
+    stopResearchForwardPolling();
+    if (!pageActive) return;
+    researchForwardPollingTimer = window.setTimeout(() => loadResearchForwardTaskStatus(true), 3000);
+  }
+  async function loadResearchForwardTaskStatus(notify = false) {
+    try {
+      const task = (await quantDecisionApi.getResearchForwardValidationStatus()).data || {};
+      researchForwardLoading.value = Boolean(task.running);
+      if (task.running) return scheduleResearchForwardPolling();
+      stopResearchForwardPolling();
+      if (task.status === 'SUCCESS' && task.result) {
+        researchForward.value = task.result;
+        researchForwardLoaded.value = true;
+        await loadPromotionReadiness();
+        if (notify) message.success(task.message || '冻结研究前向检查完成');
+      } else if (task.status === 'FAILED' && notify) {
+        message.error(task.message || '冻结研究前向检查失败');
+      }
+    } catch (error) {
+      if (researchForwardLoading.value) scheduleResearchForwardPolling();
+    }
+  }
+  async function startResearchForward() {
+    researchForwardLoading.value = true;
+    try {
+      const response = await quantDecisionApi.startResearchForwardValidation();
+      if (!response?.data?.running) researchForwardLoading.value = false;
+      message.success('冻结研究前向检查已提交');
+      scheduleResearchForwardPolling();
+    } catch (error) {
+      researchForwardLoading.value = false;
+      throw error;
     }
   }
   async function loadRecommendations() {
@@ -1347,9 +1653,11 @@
   }
   function scheduleMlPolling() {
     stopMlPolling();
+    if (!pageActive) return;
     mlPollingTimer = window.setTimeout(async () => {
+      if (!pageActive) return;
       await loadMlTrainingStatus();
-      if (mlTrainingStatus.value.running && mlConsoleVisible.value) scheduleMlPolling();
+      if (pageActive && mlTrainingStatus.value.running && mlConsoleVisible.value) scheduleMlPolling();
     }, 2500);
   }
   function stopMlPolling() {
@@ -1449,6 +1757,12 @@
   }
   function forwardObservationColor(value) {
     return ({ '阶段表现为正': 'green', '阶段表现偏弱': 'orange', '漂移预警': 'red', '样本积累中': 'blue', '等待正式样本': 'default' })[value] || 'default';
+  }
+  function researchForwardColor(value) {
+    return ({ CHECKPOINT_60_REVIEW: 'green', CHECKPOINT_40_POSITIVE: 'green', CHECKPOINT_20_POSITIVE: 'blue', FORWARD_WEAK: 'orange', WAITING_20_DAYS: 'processing', INVALID_BASELINE: 'red' })[value] || 'default';
+  }
+  function researchOutcomeLabel(value) {
+    return ({ MATURE: '已成熟', PARTIAL: '部分成熟', PENDING: '待成熟' })[value] || '待确认';
   }
   function recommendationTrainingRange(result = {}) {
     if (!result.trainingStartDate || !result.trainingEndDate) return '暂无有效验证';
@@ -1664,6 +1978,7 @@
   }
   function scheduleLayerPolling() {
     stopLayerPolling();
+    if (!pageActive) return;
     layerPollingTimer = window.setTimeout(() => loadLayerValidationTaskStatus(true), 3000);
   }
   async function loadLayerValidationTaskStatus(notify = false) {
@@ -1711,24 +2026,22 @@
   function groupDimensionColor(value) { return ({ MARKET_ENV: 'gold', INDUSTRY: 'blue', STYLE: 'purple', LIQUIDITY_PROXY: 'cyan' })[value] || 'default'; }
   async function loadLayerHistory() {
     layerHistoryLoading.value = true;
-    try { layerHistory.value = ((await quantDecisionApi.getFactorLayerHistory(60)).data || []).map(decorateLayerRunEvidence); }
+    try {
+      layerHistory.value = ((await quantDecisionApi.getFactorLayerHistory(60)).data || []).map(decorateLayerRunEvidence);
+      const maxPage = Math.max(1, Math.ceil(layerHistory.value.length / layerHistoryPageSize.value));
+      layerHistoryPage.value = Math.min(layerHistoryPage.value, maxPage);
+    }
     finally { layerHistoryLoading.value = false; }
+  }
+  function handleLayerHistoryTableChange(pagination) {
+    layerHistoryPage.value = pagination.current || 1;
+    layerHistoryPageSize.value = pagination.pageSize || 10;
   }
   function securityTypeLabel(value) { return ({ STOCK: '股票', ETF: 'ETF', CONVERTIBLE_BOND: '可转债', ALL: '全部' })[value] || value || '--'; }
   function signedPct(value) { return value === undefined || value === null ? '--' : `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%`; }
   function formatDateTime(value) { return value ? dayjs(value).format('YYYY-MM-DD HH:mm') : '--'; }
   async function activateVersion(record) {
     if (!record.activationAllowed) return message.warning(record.activationBlockReason || '该版本尚未通过滚动验证');
-    if (record.validationStatus === 'FAILED') {
-      return Modal.confirm({
-        title: '启用滚动验证失败版本？',
-        content: `“${record.versionName}”最近一次滚动验证未通过。启用后会立即影响候选池、个股决策和后续计划，仅建议用于研究或模拟观察。`,
-        okText: '确认风险并启用',
-        okType: 'danger',
-        cancelText: '取消',
-        onOk: () => doActivateVersion(record),
-      });
-    }
     await doActivateVersion(record);
   }
   async function doActivateVersion(record) {
@@ -1740,18 +2053,30 @@
   async function deleteVersion(record) { await quantDecisionApi.deleteStrategyVersion(record.versionId); message.success('策略版本已删除'); await loadVersions(); }
   watch(versionKeyword, () => { versionPage.value = 1; });
   onMounted(async () => {
+    pageActive = true;
     await load();
     await loadLayerHistory();
     await loadLayerValidationTaskStatus(false);
     pageMounted.value = true;
   });
   onActivated(() => {
-    if (pageMounted.value) loadVersions();
+    if (pageActive) return;
+    pageActive = true;
+    if (pageMounted.value) {
+      loadVersions();
+      loadLayerValidationTaskStatus(false);
+      loadResearchForwardTaskStatus(false);
+      if (mlConsoleVisible.value) loadMlTrainingStatus();
+    }
   });
-  onBeforeUnmount(() => {
+  function stopPagePolling() {
+    pageActive = false;
     stopMlPolling();
     stopLayerPolling();
-  });
+    stopResearchForwardPolling();
+  }
+  onDeactivated(stopPagePolling);
+  onBeforeUnmount(stopPagePolling);
 </script>
 
 <style scoped lang="less">
@@ -1825,14 +2150,44 @@
   .recommendation-readiness-metrics small { min-width: 0; color: #7c858f; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .forward-readiness-panel { margin: 0 0 16px; padding: 14px; border: 1px solid #dbe5ef; border-left: 4px solid #1677ff; border-radius: 10px; background: #f8fbff; }
   .forward-readiness-panel > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-  .forward-readiness-panel > header > div { display: flex; flex-direction: column; gap: 3px; }
-  .forward-readiness-panel > header strong { color: #172033; font-size: 16px; }
-  .forward-readiness-panel > header span { color: #7a8089; font-size: 12px; }
+  .forward-panel-heading { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+  .forward-panel-heading > strong { color: #172033; font-size: 16px; }
+  .forward-panel-heading > span { color: #7a8089; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+  .forward-panel-actions { flex: none; }
+  .forward-panel-actions :deep(.ant-space-item) { display: flex; align-items: center; }
+  .forward-panel-actions :deep(.ant-tag) { margin-inline-end: 0; }
+  .promotion-readiness-panel { border-left-color: #389e0d; background: #fbfdf9; }
+  .promotion-readiness-alert { margin: 12px 0; }
+  .promotion-gate-table { margin-top: 12px; }
+  .promotion-latest-review { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; margin-top: 12px; padding: 10px 12px; border: 1px solid #dfe7d9; border-radius: 6px; background: #fff; }
+  .promotion-latest-review strong { min-width: 0; overflow-wrap: anywhere; }
+  .promotion-latest-review span { color: #7a8089; font-size: 12px; white-space: nowrap; }
+  .promotion-review-form { margin-top: 16px; }
   .forward-readiness-metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
   .forward-readiness-metrics > div { min-width: 0; padding: 9px 10px; border: 1px solid #e3edf7; border-radius: 8px; background: #fff; }
   .forward-readiness-metrics span, .forward-readiness-metrics small { display: block; color: #7a8089; font-size: 12px; }
   .forward-readiness-metrics strong { display: block; margin: 4px 0 2px; color: #172033; font-size: 18px; }
-  .forward-readiness-metrics small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .forward-readiness-metrics small { line-height: 1.5; overflow-wrap: anywhere; }
+  .research-forward-explain { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0 0; }
+  .research-forward-explain > div { min-width: 0; padding: 9px 10px; border: 1px dashed #c8dcf3; border-radius: 8px; background: #fff; }
+  .research-forward-explain strong { display: block; margin-bottom: 4px; color: #27476b; font-size: 12px; }
+  .research-forward-explain span { display: block; color: #66717e; font-size: 12px; line-height: 1.55; }
+  .research-portfolio-observation { margin-top: 12px; padding-top: 12px; border-top: 1px solid #dbe5ef; }
+  .research-portfolio-summary { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+  .research-portfolio-summary > div { min-width: 0; padding: 8px 10px; border-left: 2px solid #91caff; background: #fff; }
+  .research-portfolio-summary span, .research-portfolio-summary small { display: block; color: #7a8089; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+  .research-portfolio-summary strong { display: block; margin: 3px 0; color: #172033; font-size: 16px; }
+  .research-portfolio-summary strong.positive { color: #168f63; }
+  .research-portfolio-summary strong.negative { color: #cf1322; }
+  .research-portfolio-latest { margin-top: 10px; }
+  .research-portfolio-latest summary { color: #2f5f91; cursor: pointer; font-size: 13px; font-weight: 600; }
+  .research-portfolio-latest-note { margin: 7px 0 0; padding: 8px 10px; border-left: 3px solid #91caff; background: #fff; color: #66717e; font-size: 12px; line-height: 1.55; }
+  .research-portfolio-table-wrap { margin-top: 8px; overflow-x: auto; }
+  .research-portfolio-table-wrap table { width: 100%; min-width: 720px; border-collapse: collapse; background: #fff; font-size: 12px; }
+  .research-portfolio-table-wrap th, .research-portfolio-table-wrap td { padding: 7px 8px; border-bottom: 1px solid #edf1f5; text-align: left; white-space: nowrap; }
+  .research-portfolio-table-wrap th { color: #68717d; font-weight: 500; background: #f4f7fa; }
+  .research-portfolio-table-wrap td strong, .research-portfolio-table-wrap td small { display: block; }
+  .research-portfolio-table-wrap td small { color: #8a929c; }
   .financial-audit-weak { margin-top: 8px; padding: 8px 10px; border: 1px dashed rgba(212, 136, 6, .28); border-radius: 6px; background: rgba(255, 251, 230, .66); display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
   .financial-audit-weak strong { margin-right: 2px; color: #8c5a00; font-size: 12px; }
   .financial-audit-weak span { padding: 2px 7px; border-radius: 4px; background: #fff; color: #6f5220; font-size: 12px; line-height: 20px; }
@@ -1862,6 +2217,10 @@
   .recommendation-metrics strong { font-size: 18px; color: #20242a; }
   .recommendation-metrics strong.positive { color: #168f63; }
   .recommendation-metrics strong.negative { color: #cf1322; }
+  .recommendation-fit-note { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 10px; padding: 9px 10px; border: 1px dashed #cfe0f2; border-radius: 9px; background: #f7fbff; }
+  .recommendation-fit-note > div { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .recommendation-fit-note span { color: #68717d; font-size: 11px; }
+  .recommendation-fit-note strong { color: #27476b; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
   .recommendation-weight-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
   .recommendation-weight-item { padding: 8px; border-radius: 9px; background: #f3f6fa; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .recommendation-weight-item span { color: #68717d; font-size: 12px; }
@@ -1921,6 +2280,16 @@
   .recommendation-history-metrics b.positive { color: #168f63; }
   .recommendation-history-metrics b.negative { color: #cf1322; }
   .recommendation-history-tags { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 5px; }
+  .recommendation-history-compare { margin-top: 12px; padding: 11px 12px; border: 1px solid #dbe8f5; border-radius: 10px; background: #f7fbff; }
+  .recommendation-history-compare-title { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+  .recommendation-history-compare-title strong { color: #27476b; font-size: 13px; }
+  .recommendation-history-compare-title span { color: #7a8796; font-size: 11px; }
+  .recommendation-history-compare-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+  .recommendation-history-compare-item { min-width: 0; padding: 7px 8px; border-radius: 8px; background: #fff; }
+  .recommendation-history-compare-item span, .recommendation-history-compare-item small { display: block; color: #7a8089; font-size: 11px; line-height: 1.45; }
+  .recommendation-history-compare-item strong { display: block; margin: 2px 0; color: #263142; font-size: 15px; }
+  .recommendation-history-compare-item strong.positive { color: #168f63; }
+  .recommendation-history-compare-item strong.negative { color: #cf1322; }
   .config-workspace { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 18px; width: 100%; margin: 0 auto; }
   .config-column { min-width: 0; display: flex; flex-direction: column; }
   .section-heading { width: 100%; margin: 22px auto 9px; display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
@@ -2065,10 +2434,13 @@
   .challenger-candidate-audit { margin-top: 10px; color: #596675; font-size: 11px; }
   .challenger-candidate-audit summary { cursor: pointer; user-select: none; }
   .challenger-candidate-audit > div { margin-top: 8px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-  .challenger-candidate-audit span { min-width: 0; padding: 7px 8px; border: 1px solid #e7ebef; border-radius: 5px; display: grid; gap: 2px; }
-  .challenger-candidate-audit span.selected { border-color: #91caff; background: #f5faff; }
+  .challenger-candidate-audit article { min-width: 0; padding: 7px 8px; border: 1px solid #e7ebef; border-radius: 5px; display: grid; gap: 2px; }
+  .challenger-candidate-audit article.selected { border-color: #91caff; background: #f5faff; }
   .challenger-candidate-audit b { color: #273442; overflow-wrap: anywhere; }
   .challenger-candidate-audit em, .challenger-candidate-audit small { color: #77818d; font-style: normal; }
+  .candidate-stability-detail { margin-top: 5px; border-top: 1px solid #edf0f3; padding-top: 5px; }
+  .candidate-stability-detail summary { color: #1677ff; cursor: pointer; }
+  .candidate-stability-detail > div { margin-top: 6px; padding-left: 7px; border-left: 2px solid #d9e7f7; display: grid; gap: 2px; }
   .challenger-windows { margin-top: 10px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid #edf0f3; }
   .challenger-windows > div { min-width: 0; padding: 9px 10px 9px 0; border-bottom: 1px solid #edf0f3; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; }
   .challenger-windows span { min-width: 0; color: #77818d; font-size: 11px; overflow-wrap: anywhere; }
@@ -2186,13 +2558,28 @@
   @media (max-width: 900px) {
     .recommendation-history-item { grid-template-columns: 1fr; }
     .recommendation-history-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .recommendation-history-compare-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .factor-item { grid-template-columns: 44px minmax(180px, 1fr) 128px; }
     .factor-meter { display: none; }
     .config-workspace .strategy-grid { grid-template-columns: 1fr; }
   }
   @media (max-width: 640px) {
-    .forward-readiness-panel > header { align-items: stretch; flex-direction: column; }
-    .forward-readiness-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .recommendation-fit-note { grid-template-columns: 1fr; }
+    .recommendation-history-compare-title { align-items: flex-start; flex-direction: column; gap: 3px; }
+    .forward-readiness-panel { padding: 12px; }
+    .forward-readiness-panel > header { align-items: stretch; flex-direction: column; gap: 10px; }
+    .forward-panel-heading { gap: 4px; }
+    .forward-panel-actions { width: 100%; display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px !important; }
+    .forward-panel-actions :deep(.ant-space-item) { min-width: 0; }
+    .forward-panel-actions :deep(.ant-space-item:first-child) { grid-column: 1 / -1; }
+    .forward-panel-actions-single :deep(.ant-space-item:not(:first-child)) { grid-column: 1 / -1; }
+    .forward-panel-actions :deep(.ant-tag) { width: fit-content; min-height: 24px; display: inline-flex; align-items: center; }
+    .forward-panel-actions :deep(.ant-btn) { width: 100%; min-height: 36px; }
+    .promotion-latest-review { grid-template-columns: 1fr; }
+    .promotion-latest-review span { white-space: normal; }
+    .forward-readiness-metrics { grid-template-columns: 1fr; gap: 7px; }
+    .forward-readiness-metrics > div { padding: 10px 12px; }
+    .research-portfolio-summary { grid-template-columns: 1fr; gap: 7px; }
     .factor-config-page { padding: 12px; }
     .recommendation-readiness-metrics { grid-template-columns: 1fr; }
     .page-header { align-items: stretch; gap: 12px; flex-direction: column; }
@@ -2227,5 +2614,9 @@
     .fixed-holdout-horizon > div { align-items: flex-start; flex-direction: column; }
     .rule-step:nth-child(2) { border-right: 0; }
     .rule-step:nth-child(-n+2) { border-bottom: 1px solid #edf0f3; }
+  }
+  @media (max-width: 420px) {
+    .promotion-panel-actions { grid-template-columns: 1fr; }
+    .promotion-panel-actions :deep(.ant-space-item) { grid-column: 1; }
   }
 </style>

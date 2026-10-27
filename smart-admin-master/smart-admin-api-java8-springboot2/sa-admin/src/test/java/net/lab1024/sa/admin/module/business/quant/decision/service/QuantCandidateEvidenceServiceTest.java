@@ -151,6 +151,104 @@ class QuantCandidateEvidenceServiceTest {
     }
 
     @Test
+    void shouldRejectEvidenceEndingAfterCandidateCutoff() {
+        FactorLayerValidationResultVO future = currentResult(true);
+        future.setEndDate(LocalDate.of(2026, 9, 20));
+        when(validationRunDao.selectList(any())).thenReturn(Collections.singletonList(
+                run(9L, JSON.toJSONString(future))));
+
+        QuantCandidateEvidenceService.LoadResult result = service.load(
+                17L, "ETF", LocalDate.of(2026, 9, 19));
+
+        assertEquals("UNQUALIFIED", result.getStatus());
+        assertNull(result.getValidation());
+        assertTrue(result.getNote().contains("未来数据泄漏"));
+    }
+
+    @Test
+    void shouldFallbackToOlderEvidenceWhenNewestBatchIsFutureDated() {
+        FactorLayerValidationResultVO future = currentResult(true);
+        future.setEndDate(LocalDate.of(2026, 9, 20));
+        FactorLayerValidationResultVO current = currentResult(true);
+        current.setEndDate(LocalDate.of(2026, 9, 19));
+        when(validationRunDao.selectList(any())).thenReturn(Arrays.asList(
+                run(10L, JSON.toJSONString(future)),
+                run(9L, JSON.toJSONString(current))));
+
+        QuantCandidateEvidenceService.LoadResult result = service.load(
+                17L, "ETF", LocalDate.of(2026, 9, 19));
+
+        assertEquals("AVAILABLE", result.getStatus());
+        assertNotNull(result.getValidation());
+        assertEquals(LocalDate.of(2026, 9, 19), result.getValidation().getEndDate());
+    }
+
+    @Test
+    void shouldUseNewestRunWhenStorageReturnsValidationBatchesOutOfOrder() {
+        FactorLayerValidationResultVO older = currentResult(true);
+        older.setEndDate(LocalDate.of(2026, 9, 18));
+        FactorLayerValidationResultVO newer = currentResult(true);
+        newer.setEndDate(LocalDate.of(2026, 9, 19));
+        when(validationRunDao.selectList(any())).thenReturn(Arrays.asList(
+                run(8L, JSON.toJSONString(older)), run(10L, JSON.toJSONString(newer))));
+
+        QuantCandidateEvidenceService.LoadResult result = service.load(
+                17L, "ETF", LocalDate.of(2026, 9, 19));
+
+        assertEquals("AVAILABLE", result.getStatus());
+        assertNotNull(result.getValidation());
+        assertEquals(LocalDate.of(2026, 9, 19), result.getValidation().getEndDate());
+    }
+
+    @Test
+    void shouldRejectEvidenceWithoutEndDateWhenCandidateCutoffIsProvided() {
+        when(validationRunDao.selectList(any())).thenReturn(Collections.singletonList(
+                run(9L, currentResultJson(true))));
+
+        QuantCandidateEvidenceService.LoadResult result = service.load(
+                17L, "ETF", LocalDate.of(2026, 9, 19));
+
+        assertEquals("UNQUALIFIED", result.getStatus());
+        assertNull(result.getValidation());
+        assertTrue(result.getNote().contains("缺少结束日"));
+    }
+
+    @Test
+    void shouldRejectEvidenceWithReversedDateRange() {
+        FactorLayerValidationResultVO malformed = currentResult(true);
+        malformed.setStartDate(LocalDate.of(2026, 9, 20));
+        malformed.setEndDate(LocalDate.of(2026, 9, 19));
+        when(validationRunDao.selectList(any())).thenReturn(Collections.singletonList(
+                run(9L, JSON.toJSONString(malformed))));
+
+        QuantCandidateEvidenceService.LoadResult result = service.load(17L, "ETF");
+
+        assertEquals("UNQUALIFIED", result.getStatus());
+        assertNull(result.getValidation());
+        assertTrue(result.getNote().contains("区间非法"));
+    }
+
+    @Test
+    void shouldFallbackToOlderEvidenceWhenNewestBatchHasReversedDateRange() {
+        FactorLayerValidationResultVO malformed = currentResult(true);
+        malformed.setStartDate(LocalDate.of(2026, 9, 20));
+        malformed.setEndDate(LocalDate.of(2026, 9, 19));
+        FactorLayerValidationResultVO current = currentResult(true);
+        current.setStartDate(LocalDate.of(2026, 8, 1));
+        current.setEndDate(LocalDate.of(2026, 9, 19));
+        when(validationRunDao.selectList(any())).thenReturn(Arrays.asList(
+                run(10L, JSON.toJSONString(malformed)),
+                run(9L, JSON.toJSONString(current))));
+
+        QuantCandidateEvidenceService.LoadResult result = service.load(
+                17L, "ETF", LocalDate.of(2026, 9, 19));
+
+        assertEquals("AVAILABLE", result.getStatus());
+        assertNotNull(result.getValidation());
+        assertEquals(LocalDate.of(2026, 9, 19), result.getValidation().getEndDate());
+    }
+
+    @Test
     void shouldReturnMissingWhenNoMatchingRunExists() {
         when(validationRunDao.selectList(any())).thenReturn(Collections.emptyList());
 

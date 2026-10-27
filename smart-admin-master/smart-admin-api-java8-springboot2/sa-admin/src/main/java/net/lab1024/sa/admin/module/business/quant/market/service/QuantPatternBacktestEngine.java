@@ -166,29 +166,49 @@ class QuantPatternBacktestEngine {
                 ? null : event.getHardInvalidationPrice().doubleValue();
         int lastIndex = Math.min(endIndex, entryIndex + Math.max(1, forwardBars) - 1);
         int exitIndex = lastIndex;
+        double exitPrice = bars.get(lastIndex).getClosePrice().doubleValue();
         String outcome = "HORIZON";
-        for (int index = entryIndex; index <= lastIndex; index++) {
-            double close = bars.get(index).getClosePrice().doubleValue();
-            if (target != null && (bullish ? close >= target : close <= target)) {
-                exitIndex = index;
-                outcome = "TARGET_HIT";
-                break;
-            }
-            if (invalidation != null && (bullish ? close <= invalidation : close >= invalidation)) {
-                exitIndex = index;
-                outcome = "INVALIDATED";
-                break;
+        boolean sameBarConflict = false;
+        boolean targetAlreadyReached = target != null && (bullish ? entry >= target : entry <= target);
+        if (targetAlreadyReached) {
+            // A gap can cross the target before the first executable bar price.
+            // Count the signal as completed without inventing a negative return.
+            exitIndex = entryIndex;
+            exitPrice = entry;
+            outcome = "TARGET_HIT";
+        } else {
+            for (int index = entryIndex; index <= lastIndex; index++) {
+                QuantDailyQuoteEntity bar = bars.get(index);
+                double high = price(bar.getHighPrice(), bar.getClosePrice());
+                double low = price(bar.getLowPrice(), bar.getClosePrice());
+                boolean targetTouched = target != null && (bullish ? high >= target : low <= target);
+                boolean invalidationTouched = invalidation != null && (bullish ? low <= invalidation : high >= invalidation);
+                // When both levels are touched inside one daily bar, use the stop first
+                // because OHLC data cannot establish the intraday order.
+                if (invalidationTouched) {
+                    sameBarConflict = targetTouched;
+                    exitIndex = index;
+                    exitPrice = invalidation;
+                    outcome = "INVALIDATED";
+                    break;
+                }
+                if (targetTouched) {
+                    exitIndex = index;
+                    exitPrice = target;
+                    outcome = "TARGET_HIT";
+                    break;
+                }
             }
         }
-        double exit = bars.get(exitIndex).getClosePrice().doubleValue();
         event.setExitDate(bars.get(exitIndex).getTradeDate());
-        event.setExitPrice(decimal(exit));
+        event.setExitPrice(decimal(exitPrice));
         event.setOutcome(outcome);
         if ("TARGET_HIT".equals(outcome)) event.setTargetReachedDate(event.getExitDate());
         if ("INVALIDATED".equals(outcome)) event.setInvalidationDate(event.getExitDate());
+        if (sameBarConflict) event.setTargetReachedDate(event.getExitDate());
         event.setHoldingBars(exitIndex - entryIndex + 1);
-        double directionReturn = bullish ? (exit - entry) / entry * 100D
-                : (entry - exit) / entry * 100D;
+        double directionReturn = bullish ? (exitPrice - entry) / entry * 100D
+                : (entry - exitPrice) / entry * 100D;
         event.setDirectionReturnPct(decimal(directionReturn));
         return event;
     }

@@ -307,6 +307,9 @@ public class FactorLayerValidationResultVO {
         private Boolean productionScoreChanged = false;
         private Integer candidateCount;
         private Integer evaluatedCandidateCount;
+        /** Pre-registered score formula and Top-N construction combinations. */
+        private Integer portfolioConfigurationCount;
+        private Integer evaluatedPortfolioConfigurationCount;
         private BigDecimal minimumCandidateCoveragePct;
         private List<String> unavailableCandidateNames = new ArrayList<>();
         private Integer trainingTradingDays;
@@ -317,6 +320,12 @@ public class FactorLayerValidationResultVO {
         private Integer qualifiedWindowCount;
         private String selectedCandidateCode;
         private String selectedCandidateName;
+        private Integer selectedTopKCount;
+        private Integer selectedTopKIndustryCap;
+        private String selectedConfidenceGateCode;
+        private String selectedConfidenceGateName;
+        private BigDecimal selectedConfidenceThreshold;
+        private BigDecimal selectedConfidenceRetainedDatePct;
         /** READY_FOR_FORWARD / UNSTABLE / NEED_MORE_DATA / INVALID_CANDIDATE_DATA / FROZEN / DISABLED。 */
         private String conclusion;
         private String conclusionLabel;
@@ -336,10 +345,24 @@ public class FactorLayerValidationResultVO {
         private LocalDate validationEndDate;
         private String selectedCandidateCode;
         private String selectedCandidateName;
+        private Integer selectedTopKCount;
+        private Integer selectedTopKIndustryCap;
+        private String selectedConfidenceGateCode;
+        private String selectedConfidenceGateName;
+        private BigDecimal selectedConfidenceThreshold;
+        private BigDecimal selectedConfidenceRetainedDatePct;
         private Integer trainingQualifiedCandidateCount;
         private Integer selectedTrainingQualifiedHorizonCount;
         private Boolean selectedTrainingQualified;
+        private Integer selectedTrainingStabilitySliceCount;
+        private Integer selectedTrainingQualifiedStabilitySliceCount;
+        private Integer selectedTrainingStabilityQualifiedHorizonCount;
+        private Integer selectedTrainingStabilityTotalHorizonCount;
+        private Boolean selectedTrainingStabilityQualified;
+        /** Selected candidate evidence for each causal training-time slice. */
+        private List<TechnicalChallengerStabilitySliceVO> selectedTrainingStabilitySlices = new ArrayList<>();
         private List<TechnicalChallengerCandidateAuditVO> trainingCandidateAudits = new ArrayList<>();
+        private List<TechnicalChallengerConfidenceGateAuditVO> confidenceGateAudits = new ArrayList<>();
         private Integer validationValidDateCount;
         private BigDecimal validationNetSpreadPct;
         private BigDecimal validationNetTopKReturnPct;
@@ -359,10 +382,22 @@ public class FactorLayerValidationResultVO {
         private LocalDate holdoutEndDate;
         private String selectedCandidateCode;
         private String selectedCandidateName;
+        private Integer selectedTopKCount;
+        private Integer selectedTopKIndustryCap;
+        private String selectedConfidenceGateCode;
+        private String selectedConfidenceGateName;
+        private BigDecimal selectedConfidenceThreshold;
+        private BigDecimal selectedConfidenceRetainedDatePct;
         private Integer developmentQualifiedCandidateCount;
         private Integer selectedDevelopmentQualifiedHorizonCount;
         private Boolean selectedDevelopmentQualified;
+        private Integer selectedDevelopmentStabilitySliceCount;
+        private Integer selectedDevelopmentQualifiedStabilitySliceCount;
+        private Integer selectedDevelopmentStabilityQualifiedHorizonCount;
+        private Integer selectedDevelopmentStabilityTotalHorizonCount;
+        private Boolean selectedDevelopmentStabilityQualified;
         private List<TechnicalChallengerCandidateAuditVO> developmentCandidateAudits = new ArrayList<>();
+        private List<TechnicalChallengerConfidenceGateAuditVO> confidenceGateAudits = new ArrayList<>();
         private Boolean qualified;
         private String status;
         private List<String> failureReasons = new ArrayList<>();
@@ -374,10 +409,57 @@ public class FactorLayerValidationResultVO {
     public static class TechnicalChallengerCandidateAuditVO {
         private String candidateCode;
         private String candidateName;
+        private Integer topKCount;
+        private Integer topKIndustryCap;
         private Integer qualifiedHorizonCount;
+        private Boolean fullRangeQualified;
+        private Integer stabilitySliceCount;
+        private Integer qualifiedStabilitySliceCount;
+        private Integer stabilityQualifiedHorizonCount;
+        private Integer stabilityTotalHorizonCount;
+        private Boolean stabilityQualified;
+        private BigDecimal stabilityRobustObjective;
         private Boolean fullyQualified;
         /** Minimum objective across T+5/T+10/T+20 in this training/development range. */
         private BigDecimal robustObjective;
+        /** Per-horizon training/development evidence; never contains fixed-holdout labels. */
+        private List<TechnicalChallengerSegmentVO> horizonResults = new ArrayList<>();
+        /** Detailed training/development slices; never contains fixed-holdout labels. */
+        private List<TechnicalChallengerStabilitySliceVO> stabilitySlices = new ArrayList<>();
+    }
+
+    @Data
+    public static class TechnicalChallengerConfidenceGateAuditVO {
+        private String gateCode;
+        private String gateName;
+        private BigDecimal targetRetainedDatePct;
+        private BigDecimal confidenceThreshold;
+        private Integer availableDateCount;
+        private Integer retainedDateCount;
+        private BigDecimal retainedDatePct;
+        private Integer qualifiedHorizonCount;
+        private Boolean fullRangeQualified;
+        private Integer qualifiedStabilitySliceCount;
+        private Integer stabilityQualifiedHorizonCount;
+        private Integer stabilityTotalHorizonCount;
+        private Boolean stabilityQualified;
+        private BigDecimal stabilityRobustObjective;
+        private BigDecimal robustObjective;
+        private Boolean fullyQualified;
+        private List<TechnicalChallengerSegmentVO> horizonResults = new ArrayList<>();
+        private List<TechnicalChallengerStabilitySliceVO> stabilitySlices = new ArrayList<>();
+    }
+
+    @Data
+    public static class TechnicalChallengerStabilitySliceVO {
+        private Integer sequenceNo;
+        private LocalDate startDate;
+        private LocalDate endDate;
+        private Integer qualifiedHorizonCount;
+        private Integer totalHorizonCount;
+        private Boolean qualified;
+        private BigDecimal robustObjective;
+        private List<TechnicalChallengerSegmentVO> horizonResults = new ArrayList<>();
     }
 
     @Data
@@ -387,6 +469,8 @@ public class FactorLayerValidationResultVO {
         private String dimensionCode;
         private String dimensionName;
         private Integer holdingDays;
+        private Integer topKCount;
+        private Integer topKIndustryCap;
         private Integer validDateCount;
         private BigDecimal netSpreadPct;
         private BigDecimal netTopKReturnPct;

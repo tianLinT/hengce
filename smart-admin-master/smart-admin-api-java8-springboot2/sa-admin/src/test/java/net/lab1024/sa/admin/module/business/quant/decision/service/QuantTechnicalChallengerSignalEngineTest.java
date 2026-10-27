@@ -92,6 +92,10 @@ class QuantTechnicalChallengerSignalEngineTest {
         assertEquals(70, first.get(QuantTechnicalChallengerSignalEngine.QUALITY_STRENGTH_70_20));
         assertEquals(70, first.get(QuantTechnicalChallengerSignalEngine.MARKET_REGIME_ADAPTIVE_QUALITY_20));
         assertEquals(-10, first.get(QuantTechnicalChallengerSignalEngine.QUALITY_RESILIENCE_GATE_20));
+        assertEquals(56, first.get(QuantTechnicalChallengerSignalEngine.INDUSTRY_NEUTRAL_DEFENSIVE_QUALITY));
+        assertEquals(50, first.get(QuantTechnicalChallengerSignalEngine.INDUSTRY_NEUTRAL_DEFENSIVE_CONSENSUS));
+        assertEquals(75, first.get(QuantTechnicalChallengerSignalEngine.REVERSAL_CORE_BALANCED_20));
+        assertEquals(70, first.get(QuantTechnicalChallengerSignalEngine.REVERSAL_CORE_CONSENSUS_20));
 
         Map<String, Integer> second = baseScores(20, 30, 40, 50);
         engine.decorateDerivedScores(second, state);
@@ -104,6 +108,10 @@ class QuantTechnicalChallengerSignalEngineTest {
         assertEquals(-50, second.get(QuantTechnicalChallengerSignalEngine.QUALITY_STRENGTH_70_20));
         assertEquals(20, second.get(QuantTechnicalChallengerSignalEngine.MARKET_REGIME_ADAPTIVE_QUALITY_20));
         assertEquals(-40, second.get(QuantTechnicalChallengerSignalEngine.QUALITY_RESILIENCE_GATE_20));
+        assertEquals(44, second.get(QuantTechnicalChallengerSignalEngine.INDUSTRY_NEUTRAL_DEFENSIVE_QUALITY));
+        assertEquals(40, second.get(QuantTechnicalChallengerSignalEngine.INDUSTRY_NEUTRAL_DEFENSIVE_CONSENSUS));
+        assertEquals(25, second.get(QuantTechnicalChallengerSignalEngine.REVERSAL_CORE_BALANCED_20));
+        assertEquals(20, second.get(QuantTechnicalChallengerSignalEngine.REVERSAL_CORE_CONSENSUS_20));
     }
 
     private Map<String, Integer> baseScores(int lowVolReversal, int meanReversion,
@@ -116,6 +124,8 @@ class QuantTechnicalChallengerSignalEngineTest {
         scores.put(QuantTechnicalChallengerSignalEngine.INDUSTRY_NEUTRAL_LOW_VOL_REVERSAL_20, lowVolReversal);
         scores.put(QuantTechnicalChallengerSignalEngine.INDUSTRY_NEUTRAL_QUALITY_REVERSAL_20, meanReversion);
         scores.put(QuantTechnicalChallengerSignalEngine.INDUSTRY_NEUTRAL_BOUNDED_QUALITY_20, lowVolReversal);
+        scores.put(QuantTechnicalChallengerSignalEngine.INDUSTRY_NEUTRAL_RISK_COMPONENT, lowVolatility);
+        scores.put(QuantTechnicalChallengerSignalEngine.INDUSTRY_NEUTRAL_FUNDAMENTAL_COMPONENT, resilience);
         return scores;
     }
 }

@@ -12,6 +12,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.form.Portfolio
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PortfolioBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.RollingBacktestForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PositionSaveForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.form.ResearchPromotionReviewForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BatchBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.BacktestIndustryOptionVO;
@@ -21,8 +22,12 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioSe
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.StockDecisionVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.PortfolioBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactorScoreSnapshotVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RecommendationAuditVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayerValidationResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayerValidationTaskStatusVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.ResearchChampionForwardResultVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.ResearchChampionForwardTaskStatusVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.ResearchPromotionReadinessVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RollingBacktestResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioBacktestRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRollingBacktestRunEntity;
@@ -31,6 +36,8 @@ import net.lab1024.sa.admin.module.business.quant.decision.service.QuantDecision
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorScoreSnapshotService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorLayerValidationService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorLayerValidationTaskService;
+import net.lab1024.sa.admin.module.business.quant.decision.service.QuantResearchForwardTaskService;
+import net.lab1024.sa.admin.module.business.quant.decision.service.QuantResearchPromotionReviewService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantBacktestUniverseService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantPortfolioBacktestService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantRollingBacktestService;
@@ -67,6 +74,10 @@ public class QuantDecisionController {
     private QuantFactorLayerValidationService factorLayerValidationService;
     @Resource
     private QuantFactorLayerValidationTaskService factorLayerValidationTaskService;
+    @Resource
+    private QuantResearchForwardTaskService researchForwardTaskService;
+    @Resource
+    private QuantResearchPromotionReviewService researchPromotionReviewService;
 
     @GetMapping("/overview")
     @Operation(summary = "查询当前用户持仓总览", description = "按最新可用行情计算持仓市值、累计浮盈亏和账户仓位；forceRefresh=true时优先刷新行情。")
@@ -117,6 +128,16 @@ public class QuantDecisionController {
         return ResponseDTO.ok(factorScoreSnapshotService.listRecent(AdminRequestUtil.getRequestUserId(), securityId, limit));
     }
 
+    @GetMapping("/factor-snapshot/audit/{snapshotId}")
+    @Operation(summary = "查询推荐计算审计证据", description = "按快照返回评分日期、数据截止日、策略版本、因子、参数、分位和风险门禁，并标记未来数据或证据缺失风险。")
+    @SaCheckPermission("quant:decision:query")
+    public ResponseDTO<RecommendationAuditVO> recommendationAudit(@PathVariable Long snapshotId) {
+        RecommendationAuditVO audit = factorScoreSnapshotService.getRecommendationAudit(
+                AdminRequestUtil.getRequestUserId(), snapshotId);
+        if (audit == null) return ResponseDTO.userErrorParam("推荐审计快照不存在或无权访问");
+        return ResponseDTO.ok(audit);
+    }
+
     @GetMapping("/factor-layer/history")
     @Operation(summary = "查询因子分层收益验证批次", description = "返回当前用户最近的因子验证批次摘要，用于长期追踪策略参数稳定性。")
     @SaCheckPermission("quant:decision:query")
@@ -148,6 +169,49 @@ public class QuantDecisionController {
     @SaCheckPermission("quant:decision:query")
     public ResponseDTO<FactorLayerValidationTaskStatusVO> factorLayerValidationTaskStatus() {
         return ResponseDTO.ok(factorLayerValidationTaskService.getStatus(AdminRequestUtil.getRequestUserId()));
+    }
+
+    @PostMapping("/factor-layer/research-forward/start")
+    @Operation(summary = "启动冻结研究冠军前向检查", description = "冻结最近V31基线配置，只评价基线结束日之后的新增成熟标签，不进入正式候选排序。")
+    @SaCheckPermission("quant:decision:analyze")
+    public ResponseDTO<ResearchChampionForwardTaskStatusVO> startResearchForwardTask() {
+        Long employeeId = AdminRequestUtil.getRequestUserId();
+        if (employeeId == null) return ResponseDTO.userErrorParam("无法获取当前登录用户");
+        if (!researchForwardTaskService.startAsync(employeeId)) {
+            return ResponseDTO.userErrorParam("已有冻结研究前向检查正在运行，请等待当前任务完成");
+        }
+        return ResponseDTO.ok(researchForwardTaskService.getStatus(employeeId));
+    }
+
+    @GetMapping("/factor-layer/research-forward/status")
+    @Operation(summary = "查询冻结研究冠军前向检查任务")
+    @SaCheckPermission("quant:decision:query")
+    public ResponseDTO<ResearchChampionForwardTaskStatusVO> researchForwardTaskStatus() {
+        return ResponseDTO.ok(researchForwardTaskService.getStatus(AdminRequestUtil.getRequestUserId()));
+    }
+
+    @GetMapping("/factor-layer/research-forward/latest")
+    @Operation(summary = "查询最近冻结研究冠军前向结果")
+    @SaCheckPermission("quant:decision:query")
+    public ResponseDTO<ResearchChampionForwardResultVO> latestResearchForward() {
+        return ResponseDTO.ok(factorLayerValidationService.latestResearchForward(
+                AdminRequestUtil.getRequestUserId()));
+    }
+
+    @GetMapping("/factor-layer/research-forward/promotion-readiness")
+    @Operation(summary = "查询冻结研究冠军受限试用就绪度", description = "只读评估60日前向门禁和人工审核记录，不修改生产配置。")
+    @SaCheckPermission("quant:decision:query")
+    public ResponseDTO<ResearchPromotionReadinessVO> researchPromotionReadiness() {
+        return ResponseDTO.ok(researchPromotionReviewService.readiness(
+                AdminRequestUtil.getRequestUserId()));
+    }
+
+    @PostMapping("/factor-layer/research-forward/promotion-review")
+    @Operation(summary = "提交冻结研究冠军人工审核", description = "仅保存批准受限试用、延后或拒绝的证据快照，不自动启用策略或创建订单。")
+    @SaCheckPermission("quant:factor:update")
+    public ResponseDTO<ResearchPromotionReadinessVO> submitResearchPromotionReview(
+            @RequestBody @Valid ResearchPromotionReviewForm form) {
+        return researchPromotionReviewService.submit(AdminRequestUtil.getRequestUserId(), form);
     }
     @PostMapping("/backtest")
     @Operation(summary = "执行个股历史回测", description = "使用指定标的的历史日K验证当前决策规则，返回收益、回撤和交易明细。")

@@ -33,6 +33,7 @@ public class CandidateForwardValidationVO {
     private TwoWeekTrialVO latestCompletedTwoWeekTrial = new TwoWeekTrialVO();
     private ChallengerSummaryVO challenger = new ChallengerSummaryVO();
     private DriftSummaryVO drift = new DriftSummaryVO();
+    private ManualReviewOutcomeVO manualReviewOutcome = new ManualReviewOutcomeVO();
 
     @Data
     public static class HorizonSummaryVO {
@@ -69,6 +70,54 @@ public class CandidateForwardValidationVO {
         private String name;
         private Integer count;
         private BigDecimal ratioPct;
+    }
+
+    @Data
+    public static class ManualReviewOutcomeVO {
+        private Boolean storageAvailable = true;
+        private Integer reviewedCount = 0;
+        /** INSUFFICIENT / POSITIVE / WATCH / NEGATIVE。 */
+        private String outcomeStatus = "INSUFFICIENT";
+        private String outcomeStatusLabel = "样本不足";
+        private Integer evaluationHorizonDays;
+        private BigDecimal reviewedVsSkippedExcessDiffPct;
+        private String note;
+        private List<ManualReviewStatusOutcomeVO> statuses = new ArrayList<>();
+        private List<ManualReviewExceptionVO> exceptions = new ArrayList<>();
+    }
+
+    @Data
+    public static class ManualReviewStatusOutcomeVO {
+        private String reviewStatus;
+        private String reviewStatusLabel;
+        private Integer reviewedCount = 0;
+        private Integer forward5SampleCount = 0;
+        private BigDecimal forward5HitRatePct;
+        private BigDecimal forward5AverageExcessPct;
+        private Integer forward10SampleCount = 0;
+        private BigDecimal forward10HitRatePct;
+        private BigDecimal forward10AverageExcessPct;
+        private Integer forward20SampleCount = 0;
+        private BigDecimal forward20HitRatePct;
+        private BigDecimal forward20AverageExcessPct;
+    }
+
+    @Data
+    public static class ManualReviewExceptionVO {
+        private LocalDate quoteDate;
+        private Long securityId;
+        private String securityType;
+        private String symbol;
+        private String securityName;
+        private String industryName;
+        private Integer rankNo;
+        private BigDecimal recommendationScore;
+        private String reviewStatus;
+        private String reviewStatusLabel;
+        private Integer horizonDays;
+        private BigDecimal excessPct;
+        private String exceptionType;
+        private String note;
     }
 
     @Data

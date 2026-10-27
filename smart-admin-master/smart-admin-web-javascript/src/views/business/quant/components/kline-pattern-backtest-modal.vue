@@ -57,7 +57,7 @@
                 <a-tag :color="record.direction === 'BULLISH' ? 'red' : 'green'">{{ record.direction === 'BULLISH' ? '偏多' : '偏空' }}</a-tag>
               </template>
               <template v-else-if="column.dataIndex === 'outcome'">
-                <a-tag :color="outcomeMeta(record.outcome).color">{{ outcomeMeta(record.outcome).label }}</a-tag>
+                <a-tag :color="outcomeMeta(record).color">{{ outcomeMeta(record).label }}</a-tag>
               </template>
               <template v-else-if="column.dataIndex === 'directionReturnPct'">
                 <span :class="numberClass(record.directionReturnPct)">{{ signedPct(record.directionReturnPct) }}</span>
@@ -110,12 +110,45 @@
               />
               <section class="backtest-summary forward-summary">
                 <div><span>最近运行</span><strong>{{ forwardSummary.runCount || 0 }}</strong></div>
-                <div><span>累计样本</span><strong>{{ forwardSummary.sampleCount || 0 }}</strong></div>
+                <div><span>去重有效样本</span><strong>{{ forwardSummary.sampleCount || 0 }}</strong></div>
                 <div><span>目标命中率</span><strong>{{ pct(forwardSummary.hitRatePct) }}</strong></div>
                 <div><span>平均方向收益</span><strong :class="numberClass(forwardSummary.averageDirectionReturnPct)">{{ signedPct(forwardSummary.averageDirectionReturnPct) }}</strong></div>
                 <div><span>硬失效率</span><strong>{{ pct(forwardSummary.falseBreakoutRatePct) }}</strong></div>
+                <div><span>排除重复事件</span><strong>{{ forwardSummary.duplicateExcludedCount || 0 }}</strong></div>
+                <div><span>未成熟事件</span><strong>{{ forwardSummary.unresolvedCount || 0 }}</strong></div>
                 <div><span>最近验证时间</span><strong class="small-strong">{{ forwardSummary.lastRunTime || '--' }}</strong></div>
               </section>
+              <a-divider orientation="left">失败原因归因</a-divider>
+              <a-table
+                size="small"
+                row-key="reasonCode"
+                :columns="failureReasonColumns"
+                :data-source="forwardSummary.failureReasonStats || []"
+                :pagination="false"
+              >
+                <template #bodyCell="{ column, record }">
+                  <template v-if="column.dataIndex === 'sharePct'">{{ pct(record.sharePct) }}</template>
+                  <template v-else-if="column.dataIndex === 'averageDirectionReturnPct'">
+                    <span :class="numberClass(record.averageDirectionReturnPct)">{{ signedPct(record.averageDirectionReturnPct) }}</span>
+                  </template>
+                </template>
+              </a-table>
+              <a-divider orientation="left">时间稳定性（三段等日期切分）</a-divider>
+              <a-table
+                size="small"
+                row-key="segmentNo"
+                :columns="timeSegmentColumns"
+                :data-source="forwardSummary.timeSegmentStats || []"
+                :pagination="false"
+                :scroll="{ x: 900 }"
+              >
+                <template #bodyCell="{ column, record }">
+                  <template v-if="column.dataIndex === 'averageDirectionReturnPct'">
+                    <span :class="numberClass(record.averageDirectionReturnPct)">{{ signedPct(record.averageDirectionReturnPct) }}</span>
+                  </template>
+                  <template v-else-if="['hitRatePct', 'falseBreakoutRatePct'].includes(column.dataIndex)">{{ pct(record[column.dataIndex]) }}</template>
+                </template>
+              </a-table>
               <a-divider orientation="left">市场环境统计</a-divider>
               <a-table
                 size="small"
@@ -131,10 +164,29 @@
                   <template v-else-if="['hitRatePct', 'falseBreakoutRatePct'].includes(column.dataIndex)">{{ pct(record[column.dataIndex]) }}</template>
                 </template>
               </a-table>
+              <a-divider orientation="left">高风险形态 × 市场环境</a-divider>
+              <a-table
+                size="small"
+                :row-key="record => `risk-${record.patternType}-${record.direction}-${record.marketRegime}`"
+                :columns="forwardPatternColumns"
+                :data-source="forwardSummary.riskPatternRegimeStats || []"
+                :pagination="false"
+                :scroll="{ x: 980 }"
+              >
+                <template #bodyCell="{ column, record }">
+                  <template v-if="column.dataIndex === 'direction'">
+                    <a-tag :color="record.direction === 'BULLISH' ? 'red' : 'green'">{{ record.direction === 'BULLISH' ? '偏多' : '偏空' }}</a-tag>
+                  </template>
+                  <template v-else-if="column.dataIndex === 'averageDirectionReturnPct'">
+                    <span :class="numberClass(record.averageDirectionReturnPct)">{{ signedPct(record.averageDirectionReturnPct) }}</span>
+                  </template>
+                  <template v-else-if="['hitRatePct', 'falseBreakoutRatePct'].includes(column.dataIndex)">{{ pct(record[column.dataIndex]) }}</template>
+                </template>
+              </a-table>
               <a-divider orientation="left">形态 × 市场环境</a-divider>
               <a-table
                 size="small"
-                :row-key="record => `${record.patternType}-${record.marketRegime}`"
+                :row-key="record => `${record.patternType}-${record.direction}-${record.marketRegime}`"
                 :columns="forwardPatternColumns"
                 :data-source="forwardSummary.patternRegimeStats || []"
                 :pagination="{ pageSize: 8 }"
@@ -248,6 +300,22 @@
     { title: '最近确认', dataIndex: 'lastConfirmationDate', width: 110 },
     { title: '结论', dataIndex: 'conclusion', width: 100 },
   ];
+  const failureReasonColumns = [
+    { title: '失败原因', dataIndex: 'reasonLabel', width: 260 },
+    { title: '次数', dataIndex: 'count', width: 80 },
+    { title: '失败样本占比', dataIndex: 'sharePct', width: 120 },
+    { title: '平均方向收益', dataIndex: 'averageDirectionReturnPct', width: 130 },
+    { title: '最近确认', dataIndex: 'lastConfirmationDate', width: 120 },
+  ];
+  const timeSegmentColumns = [
+    { title: '时间段', dataIndex: 'segmentLabel', width: 85 },
+    { title: '日期范围', key: 'dateRange', customRender: ({ record }) => `${record.startDate} - ${record.endDate}`, width: 215 },
+    { title: '样本', dataIndex: 'sampleCount', width: 75 },
+    { title: '目标命中率', dataIndex: 'hitRatePct', width: 105 },
+    { title: '平均方向收益', dataIndex: 'averageDirectionReturnPct', width: 120 },
+    { title: '硬失效率', dataIndex: 'falseBreakoutRatePct', width: 95 },
+    { title: '结论', dataIndex: 'conclusion', width: 100 },
+  ];
   const tableHeaderHelp = {
     patternName: '在该段历史K线中识别并最终确认的经典技术形态，例如双底、双顶、楔形或三重底。',
     direction: '形态确认后的理论方向。偏多表示预期向上，偏空表示预期向下；偏空仅用于验证走势，不代表A股可直接做空。',
@@ -345,7 +413,12 @@
       forwardLoading.value = false;
     }
   }
-  function outcomeMeta(value) {
+  function outcomeMeta(record) {
+    if (record?.outcome === 'INVALIDATED' && record.targetReachedDate
+      && record.targetReachedDate === record.invalidationDate) {
+      return { label: '同K冲突·按止损', color: 'volcano' };
+    }
+    const value = record?.outcome;
     return {
       TARGET_HIT: { label: '目标命中', color: 'green' },
       INVALIDATED: { label: '硬失效', color: 'red' },

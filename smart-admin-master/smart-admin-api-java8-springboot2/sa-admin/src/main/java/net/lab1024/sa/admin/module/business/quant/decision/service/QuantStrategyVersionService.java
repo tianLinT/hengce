@@ -196,15 +196,13 @@ public class QuantStrategyVersionService {
             return;
         }
         String status = version.getValidationStatus() == null ? VALIDATION_UNVALIDATED : version.getValidationStatus();
-        boolean failedButManuallyAllowed = VALIDATION_FAILED.equals(status);
-        boolean allowed = failedButManuallyAllowed
-                || VALIDATION_READY_FOR_PAPER.equals(status)
+        boolean allowed = VALIDATION_READY_FOR_PAPER.equals(status)
                 || VALIDATION_PAPER_VALIDATED.equals(status);
         version.setActivationAllowed(allowed);
-        if (failedButManuallyAllowed) {
-            version.setActivationBlockReason("最近一次滚动验证未通过，仅允许人工确认风险后启用；不建议直接作为实盘依据");
-        } else if (allowed) {
+        if (allowed) {
             version.setActivationBlockReason(null);
+        } else if (VALIDATION_FAILED.equals(status)) {
+            version.setActivationBlockReason("最近一次滚动验证未通过，后端禁止启用；人工确认不能绕过失败证据");
         } else if (VALIDATION_LEGACY_ACTIVE.equals(status)) {
             version.setActivationBlockReason("历史版本缺少可追溯验证证据，请重新执行组合滚动验证后再启用");
         } else {

@@ -133,7 +133,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue';
 import { Modal, message } from 'ant-design-vue';
 import { KeyOutlined, QrcodeOutlined, ReloadOutlined, SendOutlined } from '@ant-design/icons-vue';
 import QuantState from '/@/views/business/quant/components/QuantState.vue';
@@ -148,6 +148,7 @@ const historyPageSize = 6;
 const pagedHistory = computed(() => history.value.slice((historyPage.value - 1) * historyPageSize, historyPage.value * historyPageSize));
 const opsOverview = reactive({ bindings: [], failureReasons: [], windowHours: 24 });
 let pollTimer;
+let pageActive = false;
 const bindingStatusText = computed(() => status.owner ? '管理员通道' : status.enabledFlag ? '已绑定并启用' : status.verifiedFlag ? '已验证，当前暂停' : status.bindingId ? '已绑定，待测试' : status.inviteStatus === 'PENDING' ? '等待扫码' : '未开通');
 const bindingColumns = [
   { title: '用户', dataIndex: 'actualName', width: 110 },
@@ -165,8 +166,14 @@ const failureColumns = [
   { title: '返回信息', key: 'providerMessage' },
 ];
 
-function schedulePoll() { clearInterval(pollTimer); if (status.inviteStatus === 'PENDING') pollTimer = setInterval(() => loadStatus(true), 3000); }
-async function loadStatus(silent = false) { if (!silent) loading.value = true; try { Object.assign(status, (await quantNotificationApi.selfStatus()).data || {}); schedulePoll(); } finally { if (!silent) loading.value = false; } }
+function stopPoll() { clearTimeout(pollTimer); pollTimer = undefined; }
+function schedulePoll() {
+  stopPoll();
+  if (pageActive && status.inviteStatus === 'PENDING') {
+    pollTimer = setTimeout(() => { loadStatus(true).catch(() => {}); }, 3000);
+  }
+}
+async function loadStatus(silent = false) { if (!silent) loading.value = true; try { Object.assign(status, (await quantNotificationApi.selfStatus()).data || {}); } finally { schedulePoll(); if (!silent) loading.value = false; } }
 async function loadDashboard() { dashboardLoading.value = true; try { const [historyResult, silenceResult, preferenceResult] = await Promise.all([quantNotificationApi.selfHistory(30), quantNotificationApi.todaySilences(), quantNotificationApi.selfPreferences()]); history.value = historyResult.data || []; historyPage.value = 1; silences.value = silenceResult.data || []; preferences.value = preferenceResult.data || []; } finally { dashboardLoading.value = false; } }
 async function load() { await Promise.all([loadStatus(), loadDashboard()]); if (status.owner) await loadOpsOverview(); }
 async function loadOpsOverview() { if (!status.owner) return; opsLoading.value = true; try { Object.assign(opsOverview, (await quantNotificationApi.opsOverview(24)).data || {}); } finally { opsLoading.value = false; } }
@@ -187,7 +194,14 @@ function auditLabel(value) { return String(value || '').replace(/买入/g, '关�
 function recipientTypeLabel(value) { return value === 'OWNER' ? '管理员本人' : value === 'FRIEND' ? 'PushPlus好友' : value || '--'; }
 function statusLabel(value) { return ({ SENT: '已发送', FAILED: '失败', PENDING: '待发送', EXPIRED: '已失效' })[value] || value || '--'; }
 function statusColor(value) { return value === 'SENT' ? 'green' : value === 'FAILED' ? 'red' : value === 'PENDING' ? 'orange' : 'default'; }
-onMounted(load); onBeforeUnmount(() => clearInterval(pollTimer));
+onMounted(() => { pageActive = true; load(); });
+onActivated(() => {
+  if (pageActive) return;
+  pageActive = true;
+  load();
+});
+onDeactivated(() => { pageActive = false; stopPoll(); });
+onBeforeUnmount(() => { pageActive = false; stopPoll(); });
 </script>
 
 <style scoped lang="less">

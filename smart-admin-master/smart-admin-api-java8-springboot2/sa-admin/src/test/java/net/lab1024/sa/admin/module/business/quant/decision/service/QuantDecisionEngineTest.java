@@ -33,6 +33,42 @@ class QuantDecisionEngineTest {
     }
 
     @Test
+    void shouldExposeIndependentTechnicalScoresWhenProductionWeightIsZero() {
+        QuantFactorConfigEntity config = defaultConfig();
+        config.setTrendWeight(45);
+        config.setVolumeWeight(0);
+
+        QuantDecisionEngine.Metrics metrics = engine.evaluate(uptrendQuotes(80), 79, config);
+
+        assertTrue(metrics.isSufficient());
+        assertTrue(metrics.getRawFactorScores().containsKey("VOLUME"));
+        assertEquals(15, metrics.getRawFactorMaxScores().get("VOLUME").intValue());
+        assertTrue(metrics.getFactors().stream().anyMatch(item -> "VOLUME".equals(item.getFactorCode())
+                && item.getScore() == 0 && item.getMaxScore() == 0));
+    }
+
+    @Test
+    void changingProductionWeightsMustNotChangeIndependentTechnicalScores() {
+        QuantFactorConfigEntity firstConfig = defaultConfig();
+        QuantFactorConfigEntity secondConfig = defaultConfig();
+        secondConfig.setTrendWeight(0);
+        secondConfig.setMomentumWeight(5);
+        secondConfig.setVolumeWeight(5);
+        secondConfig.setRiskWeight(75);
+        secondConfig.setStabilityWeight(15);
+
+        QuantDecisionEngine.Metrics first = engine.evaluate(uptrendQuotes(80), 79, firstConfig);
+        QuantDecisionEngine.Metrics second = engine.evaluate(uptrendQuotes(80), 79, secondConfig);
+
+        assertEquals(first.getRawFactorScores(), second.getRawFactorScores());
+        assertEquals(first.getRawFactorMaxScores(), second.getRawFactorMaxScores());
+        assertEquals(0, second.getFactors().stream()
+                .filter(item -> "TREND".equals(item.getFactorCode()))
+                .findFirst().orElseThrow(AssertionError::new).getMaxScore().intValue());
+        assertEquals(second.getScore(), second.getFactors().stream().mapToInt(item -> item.getScore()).sum());
+    }
+
+    @Test
     void evaluationAtIndexShouldIgnoreFutureQuotes() {
         List<QuantDailyQuoteEntity> quotes = uptrendQuotes(80);
         int originalScore = engine.evaluate(quotes, 60, defaultConfig()).getScore();
@@ -44,6 +80,19 @@ class QuantDecisionEngineTest {
         }
 
         assertEquals(originalScore, engine.evaluate(quotes, 60, defaultConfig()).getScore());
+    }
+
+    @Test
+    void shouldRejectOutOfOrderOrDuplicateQuoteDates() {
+        List<QuantDailyQuoteEntity> outOfOrder = uptrendQuotes(80);
+        QuantDailyQuoteEntity first = outOfOrder.get(70);
+        outOfOrder.set(70, outOfOrder.get(71));
+        outOfOrder.set(71, first);
+        assertFalse(engine.evaluate(outOfOrder, 79, defaultConfig()).isSufficient());
+
+        List<QuantDailyQuoteEntity> duplicateDate = uptrendQuotes(80);
+        duplicateDate.get(71).setTradeDate(duplicateDate.get(70).getTradeDate());
+        assertFalse(engine.evaluate(duplicateDate, 79, defaultConfig()).isSufficient());
     }
 
     @Test
@@ -146,6 +195,8 @@ class QuantDecisionEngineTest {
         assertTrue(metrics.isFundamentalAvailable());
         assertEquals(6, metrics.getFactors().size());
         assertEquals(100, metrics.getFactors().stream().mapToInt(item -> item.getMaxScore()).sum());
+        assertTrue(metrics.getRawFactorScores().containsKey("FUNDAMENTAL"));
+        assertEquals(100, metrics.getRawFactorMaxScores().get("FUNDAMENTAL").intValue());
         assertTrue(metrics.getFactors().stream().anyMatch(item -> "FUNDAMENTAL".equals(item.getFactorCode()) && item.getScore() > 0));
     }
 

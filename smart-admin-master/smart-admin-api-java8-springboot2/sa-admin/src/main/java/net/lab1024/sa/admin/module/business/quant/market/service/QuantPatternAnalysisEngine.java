@@ -276,7 +276,10 @@ public class QuantPatternAnalysisEngine {
         addPoint(main, "当前", latestBar.getTradeDate(), null, 0, close(latestBar));
         addPoint(main, "确认", null, null, 3, neckline);
         addPoint(main, "回踩/反抽", null, null, 7, neckline + (bullish ? 1 : -1) * Math.abs(shoulder - neckline) * 0.18D);
+        addPoint(main, "T+5观察", null, null, 5, interpolate(neckline, target, 0.25D));
+        addPoint(main, "T+10观察", null, null, 10, interpolate(neckline, target, 0.65D));
         addPoint(main, "目标区", null, null, 15, target);
+        addPoint(main, "T+20观察", null, null, 20, target);
         result.getScenarios().add(main);
 
         QuantPatternAnalysisVO.Scenario alternate = scenario("ALTERNATE", "备选震荡", "NEUTRAL", "#29b6f6", alternateWeight,
@@ -284,12 +287,15 @@ public class QuantPatternAnalysisEngine {
         addPoint(alternate, "当前", latestBar.getTradeDate(), null, 0, close(latestBar));
         addPoint(alternate, "肩部", null, null, 5, shoulder);
         addPoint(alternate, "颈线", null, null, 11, neckline);
+        addPoint(alternate, "T+20观察", null, null, 20, neckline);
         result.getScenarios().add(alternate);
 
         QuantPatternAnalysisVO.Scenario invalid = scenario("INVALID", "形态失效", bullish ? "BEARISH" : "BULLISH", "#ff4d4f", invalidWeight,
                 (bullish ? "跌破" : "突破") + format(invalidation), "重新回到颈线有效方向");
         addPoint(invalid, "当前", latestBar.getTradeDate(), null, 0, close(latestBar));
         addPoint(invalid, "失效位", null, null, 5, invalidation);
+        addPoint(invalid, "T+10风险", null, null, 10, invalidation);
+        addPoint(invalid, "T+20风险", null, null, 20, invalidation);
         result.getScenarios().add(invalid);
     }
 
@@ -300,18 +306,24 @@ public class QuantPatternAnalysisEngine {
                 bullish ? "放量突破压力" : "放量跌破支撑", bullish ? "跌破MA60或支撑" : "站回MA60或压力");
         addPoint(main, "当前", latestBar.getTradeDate(), null, 0, current);
         addPoint(main, "突破确认", null, null, 4, bullish ? range.high : range.low);
+        addPoint(main, "T+5观察", null, null, 5, interpolate(current, target, 0.25D));
+        addPoint(main, "T+10观察", null, null, 10, interpolate(current, target, 0.65D));
         addPoint(main, "目标区", null, null, 14, target);
+        addPoint(main, "T+20观察", null, null, 20, target);
         result.getScenarios().add(main);
         QuantPatternAnalysisVO.Scenario pullback = scenario("ALTERNATE", bullish ? "回踩整理" : "反抽整理", "NEUTRAL", "#29b6f6", 30,
                 "突破前先回测趋势支撑", "区间反向破坏");
         addPoint(pullback, "当前", latestBar.getTradeDate(), null, 0, current);
         addPoint(pullback, bullish ? "回踩" : "反抽", null, null, 5, bullish ? range.low + (range.high - range.low) * 0.38D : range.high - (range.high - range.low) * 0.38D);
         addPoint(pullback, "再测试", null, null, 11, bullish ? range.high : range.low);
+        addPoint(pullback, "T+20观察", null, null, 20, bullish ? range.high : range.low);
         result.getScenarios().add(pullback);
         QuantPatternAnalysisVO.Scenario invalid = scenario("INVALID", "趋势失效", bullish ? "BEARISH" : "BULLISH", "#ff4d4f", 15,
                 bullish ? "有效跌破支撑" : "有效突破压力", "重新回到原趋势");
         addPoint(invalid, "当前", latestBar.getTradeDate(), null, 0, current);
         addPoint(invalid, "失效", null, null, 6, bullish ? range.low : range.high);
+        addPoint(invalid, "T+10风险", null, null, 10, bullish ? range.low : range.high);
+        addPoint(invalid, "T+20风险", null, null, 20, bullish ? range.low : range.high);
         result.getScenarios().add(invalid);
     }
 
@@ -321,20 +333,28 @@ public class QuantPatternAnalysisEngine {
                 "收盘突破压力并放量", "重新跌回压力位下方");
         addPoint(up, "当前", latestBar.getTradeDate(), null, 0, current);
         addPoint(up, "压力", null, null, 5, range.high);
+        addPoint(up, "T+10观察", null, null, 10, interpolate(range.high, range.high + (range.high - range.low) * 0.5D, 0.55D));
         addPoint(up, "上方目标", null, null, 14, range.high + (range.high - range.low) * 0.5D);
+        addPoint(up, "T+20观察", null, null, 20, range.high + (range.high - range.low) * 0.5D);
         result.getScenarios().add(up);
         QuantPatternAnalysisVO.Scenario oscillation = scenario("ALTERNATE", "区间延续", "NEUTRAL", "#29b6f6", 40,
                 "量能没有突破性变化", "收盘脱离区间");
         addPoint(oscillation, "当前", latestBar.getTradeDate(), null, 0, current);
         addPoint(oscillation, "支撑", null, null, 5, range.low);
         addPoint(oscillation, "压力", null, null, 11, range.high);
+        addPoint(oscillation, "T+20观察", null, null, 20, range.high);
         result.getScenarios().add(oscillation);
         QuantPatternAnalysisVO.Scenario down = scenario("INVALID", "向下破位", "BEARISH", "#ff4d4f", 20,
                 "收盘跌破支撑并放量", "重新站回支撑位");
         addPoint(down, "当前", latestBar.getTradeDate(), null, 0, current);
         addPoint(down, "支撑", null, null, 5, range.low);
         addPoint(down, "下方目标", null, null, 14, Math.max(0.01D, range.low - (range.high - range.low) * 0.5D));
+        addPoint(down, "T+20风险", null, null, 20, Math.max(0.01D, range.low - (range.high - range.low) * 0.5D));
         result.getScenarios().add(down);
+    }
+
+    private double interpolate(double start, double end, double ratio) {
+        return start + (end - start) * Math.max(0D, Math.min(1D, ratio));
     }
 
     private List<Swing> findSwings(List<QuantDailyQuoteEntity> bars, String period, double atrPercent,

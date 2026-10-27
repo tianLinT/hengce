@@ -17,6 +17,9 @@
       show-icon
       message="管理员本人不需要好友令牌；普通用户需先在 PushPlus 成为管理员好友，再录入该用户对应的好友令牌。测试成功且启用后才会进入定时扫描。"
     />
+    <a-alert v-if="loadError" class="load-error" type="warning" show-icon closable :message="loadError" @close="loadError = ''">
+      <template #action><a-button size="small" @click="loadAll">重新加载</a-button></template>
+    </a-alert>
 
     <section class="summary-strip">
       <div><span>接收人</span><strong>{{ bindings.length }}</strong><small>系统用户一对一绑定</small></div>
@@ -108,17 +111,20 @@
 </template>
 
 <script setup>
-  import { computed, onMounted, reactive, ref } from 'vue';
+  import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue';
   import { message } from 'ant-design-vue';
   import { RadarChartOutlined, ReloadOutlined, UserAddOutlined } from '@ant-design/icons-vue';
   import { quantNotificationApi } from '/@/api/business/quant/quant-notification-api';
   import { smartSentry } from '/@/lib/smart-sentry';
 
   const loading = ref(false); const saving = ref(false); const scanning = ref(false); const testingId = ref(null);
+  const loadError = ref('');
   const editorVisible = ref(false); const bindings = ref([]); const employees = ref([]); const history = ref([]);
   const status = reactive({ memberConfigured: false, freeConfigured: false, currentUserSentToday: 0 });
   const defaults = () => ({ bindingId: null, employeeId: null, friendName: '', friendToken: '', enabledFlag: true, remark: '' });
   const form = reactive(defaults());
+  let pageActive = false;
+  let loadRequestVersion = 0;
   const enabledCount = computed(() => bindings.value.filter((item) => item.enabledFlag).length);
   const verifiedCount = computed(() => bindings.value.filter((item) => item.verifiedFlag).length);
   const selectedEmployee = computed(() => employees.value.find((item) => item.employeeId === form.employeeId));
@@ -142,14 +148,23 @@
   ];
 
   async function loadAll() {
+    const requestVersion = ++loadRequestVersion;
     loading.value = true;
+    loadError.value = '';
     try {
       const [bindingResult, employeeResult, statusResult, historyResult] = await Promise.all([
         quantNotificationApi.listBindings(), quantNotificationApi.employeeOptions(), quantNotificationApi.status(), quantNotificationApi.history(),
       ]);
+      if (requestVersion !== loadRequestVersion) return;
       bindings.value = bindingResult.data || []; employees.value = employeeResult.data || []; history.value = historyResult.data || [];
       Object.assign(status, statusResult.data || {});
-    } catch (error) { smartSentry.captureError(error); } finally { loading.value = false; }
+    } catch (error) {
+      if (requestVersion !== loadRequestVersion) return;
+      loadError.value = '消息提醒数据加载失败，已保留当前绑定和通知记录。';
+      smartSentry.captureError(error);
+    } finally {
+      if (requestVersion === loadRequestVersion) loading.value = false;
+    }
   }
   function openCreate() { Object.assign(form, defaults()); editorVisible.value = true; }
   function openEdit(record) { Object.assign(form, { bindingId: record.bindingId, employeeId: record.employeeId, friendName: record.friendName || '', friendToken: '', enabledFlag: record.enabledFlag, remark: record.remark || '' }); editorVisible.value = true; }
@@ -173,7 +188,11 @@
   function statusColor(value) { return ({ PENDING: 'processing', SENT: 'success', FAILED: 'error', EXPIRED: 'default' })[value] || 'default'; }
   function actionColor(value) { return ['ADD', 'BUY'].includes(value) ? 'red' : ['REDUCE', 'SELL', 'EXIT'].includes(value) ? 'green' : 'orange'; }
   function number(value) { return value == null ? '--' : Number(value).toFixed(3); }
-  onMounted(loadAll);
+  function deactivatePage() { pageActive = false; loadRequestVersion += 1; loading.value = false; }
+  onMounted(() => { pageActive = true; loadAll(); });
+  onActivated(() => { if (!pageActive) { pageActive = true; loadAll(); } });
+  onDeactivated(deactivatePage);
+  onBeforeUnmount(deactivatePage);
 </script>
 
 <style scoped lang="less">
@@ -182,6 +201,7 @@
   .page-head h1, .section-head h2 { margin: 0; letter-spacing: 0; } .page-head h1 { font-size: 22px; } .section-head h2 { font-size: 17px; }
   .page-head p, .section-head p { margin: 4px 0 0; color: #707780; }
   .summary-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 16px; border: 1px solid #dfe5ea; background: #fff; }
+  .load-error { margin-top: 10px; }
   .summary-strip > div { min-height: 92px; padding: 15px 18px; display: flex; flex-direction: column; justify-content: center; border-right: 1px solid #edf0f3; }
   .summary-strip > div:last-child { border-right: 0; } .summary-strip span { color: #707780; font-size: 12px; } .summary-strip strong { margin: 3px 0; font-size: 20px; } .summary-strip small { color: #8b9199; }
   .content-band { margin-top: 16px; padding: 18px; border: 1px solid #dfe5ea; background: #fff; } .section-head { margin-bottom: 14px; }

@@ -124,6 +124,14 @@ export const useUserStore = defineStore({
       localRemove(localKey.USER_TOKEN);
       localRemove(localKey.USER_POINTS);
       localRemove(localKey.USER_TAG_NAV);
+      try {
+        for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
+          const key = sessionStorage.key(index);
+          if (key?.startsWith('quant-dashboard-cache-v1:')) sessionStorage.removeItem(key);
+        }
+      } catch (e) {
+        // Ignore storage restrictions; the authentication state is still cleared.
+      }
     },
     // 查询未读消息数量
     async queryUnreadMessageCount() {

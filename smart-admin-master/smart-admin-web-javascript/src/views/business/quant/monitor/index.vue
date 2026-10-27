@@ -3,7 +3,7 @@
     <header class="page-head">
       <div>
         <h1>运行监控</h1>
-        <p>最后评估 {{ formatTime(overview.riskGate?.evaluatedTime) }}</p>
+        <p>每 30 秒自动刷新 · 最后评估 {{ formatTime(overview.riskGate?.evaluatedTime) }}</p>
       </div>
       <div class="head-actions">
         <a-tooltip title="重新评估"><a-button :loading="loading" @click="loadOverview"><ReloadOutlined /></a-button></a-tooltip>
@@ -17,6 +17,10 @@
         </a-dropdown>
       </div>
     </header>
+
+    <a-alert v-if="loadError" class="load-error" type="warning" show-icon closable :message="loadError" @close="loadError = ''">
+      <template #action><a-button size="small" @click="loadOverview">重新加载</a-button></template>
+    </a-alert>
 
     <section class="duty-console">
       <div class="duty-copy">
@@ -344,6 +348,23 @@
       <a-tab-pane key="audits" tab="审计记录">
         <a-table size="small" row-key="auditId" :columns="auditColumns" :data-source="overview.audits" :pagination="{ pageSize: 10 }" :scroll="{ x: 900 }" />
       </a-tab-pane>
+
+      <a-tab-pane key="sql-upgrades" tab="SQL 升级记录">
+        <a-alert v-if="!sqlUpgradeLedger.storageAvailable" type="warning" show-icon :message="sqlUpgradeLedger.message || 'SQL 升级台账暂不可用'" />
+        <a-empty v-else-if="!sqlUpgradeLedger.records.length" description="暂无 SQL 升级执行记录" />
+        <a-table v-else size="small" row-key="recordId" :columns="sqlUpgradeColumns" :data-source="sqlUpgradeLedger.records" :pagination="{ pageSize: 10, showSizeChanger: true }" :scroll="{ x: 1180 }">
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.dataIndex === 'executeStatus'">
+              <a-tag :color="sqlUpgradeStatusColor(record.executeStatus)">{{ sqlUpgradeStatusName(record.executeStatus) }}</a-tag>
+            </template>
+            <template v-else-if="column.dataIndex === 'scriptChecksum'">
+              <a-tooltip :title="record.scriptChecksum || '--'"><span class="checksum-text">{{ checksumShort(record.scriptChecksum) }}</span></a-tooltip>
+            </template>
+            <template v-else-if="column.dataIndex === 'startTime' || column.dataIndex === 'finishTime'">{{ formatTime(record[column.dataIndex]) }}</template>
+            <template v-else-if="column.dataIndex === 'durationMillis'">{{ formatDuration(record.durationMillis) }}</template>
+          </template>
+        </a-table>
+      </a-tab-pane>
     </a-tabs>
 
     <a-drawer :open="policyVisible" width="520" title="监控参数" @close="policyVisible = false">
@@ -376,7 +397,7 @@
 </template>
 
 <script setup>
-  import { computed, onMounted, reactive, ref } from 'vue';
+  import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue';
   import { message } from 'ant-design-vue';
   import {
     ApiOutlined, CheckCircleOutlined, DatabaseOutlined, DeploymentUnitOutlined, DownOutlined, FileTextOutlined,
@@ -396,9 +417,11 @@
     dataSourceDiagnostics: { generatedTime: '', trend7Days: [], trend30Days: [], failureReasonTop: [], slowOperationTop: [] },
     opsHealth: { checkedTime: '', overallStatus: 'UNKNOWN', services: [], runtime: {}, latestSync: {}, candidateObservation: {}, suggestions: [] },
     syncDashboard: { totalCount: 0, runningCount: 0, successCount: 0, failedCount: 0, partialCount: 0, totalRequestCount: 0, totalSuccessCount: 0, totalFailCount: 0, recentTasks: [], failedTasks: [] },
+    sqlUpgradeLedger: { storageAvailable: true, message: '', records: [] },
   });
   const overview = reactive(emptyOverview());
   const loading = ref(false);
+  const loadError = ref('');
   const saving = ref(false);
   const healthChecking = ref(false);
   const diagnosticWindow = ref('7d');
@@ -407,6 +430,9 @@
   const policyVisible = ref(false);
   const stateVisible = ref(false);
   const ackVisible = ref(false);
+  let pageActive = false;
+  let loadRequestVersion = 0;
+  let refreshTimer = null;
   const policyForm = reactive({});
   const stateForm = reactive({});
   const ackForm = reactive({});
@@ -420,6 +446,7 @@
   const syncSummary = computed(() => opsHealth.value.latestSync || {});
   const candidateObservation = computed(() => opsHealth.value.candidateObservation || {});
   const syncDashboard = computed(() => overview.syncDashboard || {});
+  const sqlUpgradeLedger = computed(() => overview.sqlUpgradeLedger || { storageAvailable: false, message: 'SQL 升级台账暂无数据', records: [] });
   const recentSyncTasks = computed(() => (syncDashboard.value.recentTasks || []).map((item, index) => ({ ...item, rowKey: `${item.sourceTable || 'SYNC'}-${item.id || index}` })));
   const failedSyncTasks = computed(() => (syncDashboard.value.failedTasks || []).map((item, index) => ({ ...item, rowKey: `${item.sourceTable || 'FAIL'}-${item.id || index}` })));
   const systemMemoryAvailable = computed(() => Number(runtimeHealth.value.systemTotalMemoryMb || 0) > 0);
@@ -494,6 +521,18 @@
     { title: '操作', dataIndex: 'operationType', width: 190 }, { title: '对象', dataIndex: 'targetType', width: 150 },
     { title: '原因', dataIndex: 'operationReason' }, { title: '操作人', dataIndex: 'operatorId', width: 100 }, { title: '时间', dataIndex: 'createTime', width: 170 },
   ];
+  const sqlUpgradeColumns = [
+    { title: '脚本', dataIndex: 'scriptName', width: 230, ellipsis: true },
+    { title: '版本', dataIndex: 'upgradeVersion', width: 120, ellipsis: true },
+    { title: '校验值', dataIndex: 'scriptChecksum', width: 135 },
+    { title: '状态', dataIndex: 'executeStatus', width: 100 },
+    { title: '执行人', dataIndex: 'operatorName', width: 120, ellipsis: true },
+    { title: '服务器', dataIndex: 'hostName', width: 140, ellipsis: true },
+    { title: '开始', dataIndex: 'startTime', width: 170 },
+    { title: '结束', dataIndex: 'finishTime', width: 170 },
+    { title: '耗时', dataIndex: 'durationMillis', width: 90 },
+    { title: '说明', dataIndex: 'message', ellipsis: true },
+  ];
   const syncTaskColumns = [
     { title: '来源', dataIndex: 'sourceTable', width: 110 }, { title: '类型', dataIndex: 'taskType', width: 130 },
     { title: '状态', dataIndex: 'status', width: 110 }, { title: '请求/标的', dataIndex: 'requestCount', width: 95, align: 'right' },
@@ -540,10 +579,33 @@
   ];
 
   async function loadOverview() {
+    const requestVersion = ++loadRequestVersion;
     loading.value = true;
-    try { applyOverview((await quantMonitorApi.overview()).data); }
-    catch (error) { smartSentry.captureError(error); }
-    finally { loading.value = false; }
+    loadError.value = '';
+    try {
+      const data = (await quantMonitorApi.overview()).data;
+      if (requestVersion !== loadRequestVersion) return;
+      applyOverview(data);
+    } catch (error) {
+      if (requestVersion !== loadRequestVersion) return;
+      loadError.value = '运行监控加载失败，已保留上次成功的健康状态。';
+      smartSentry.captureError(error);
+    } finally {
+      if (requestVersion === loadRequestVersion) loading.value = false;
+    }
+  }
+  function scheduleAutoRefresh() {
+    stopAutoRefresh();
+    if (!pageActive) return;
+    refreshTimer = window.setTimeout(async () => {
+      if (!pageActive) return;
+      await loadOverview();
+      scheduleAutoRefresh();
+    }, 30000);
+  }
+  function stopAutoRefresh() {
+    if (refreshTimer) window.clearTimeout(refreshTimer);
+    refreshTimer = null;
   }
   function applyOverview(data) { Object.assign(overview, emptyOverview(), data || {}); }
   function openPolicy() { Object.assign(policyForm, overview.policy, { operationReason: '' }); policyVisible.value = true; }
@@ -616,14 +678,22 @@
   function healthTone(value) { const number = Number(value || 0); if (number >= 95) return 'health-ok'; if (number >= 80) return 'health-warn'; return 'health-bad'; }
   function syncStatusName(value) { return ({ RUNNING: '执行中', SUCCESS: '成功', PARTIAL_SUCCESS: '部分成功', FAILED: '失败', UNKNOWN: '未知' })[value] || value || '暂无记录'; }
   function syncStatusColor(value) { return ({ RUNNING: 'processing', SUCCESS: 'success', PARTIAL_SUCCESS: 'warning', FAILED: 'error', UNKNOWN: 'default' })[value] || 'default'; }
+  function sqlUpgradeStatusName(value) { return ({ RUNNING: '执行中', SUCCESS: '成功', FAILED: '失败', SKIPPED: '已跳过' })[value] || value || '未知'; }
+  function sqlUpgradeStatusColor(value) { return ({ RUNNING: 'processing', SUCCESS: 'success', FAILED: 'error', SKIPPED: 'default' })[value] || 'default'; }
+  function checksumShort(value) { const text = String(value || ''); return text.length > 16 ? `${text.slice(0, 8)}...${text.slice(-6)}` : (text || '--'); }
   function syncSourceName(value) { return ({ SYNC_RECORD: '通用同步', KLINE_TASK: '日K同步' })[value] || value || '--'; }
   function formatDuration(value) { if (value == null) return '--'; const seconds = Math.round(Number(value) / 1000); if (seconds < 60) return seconds + '秒'; return Math.floor(seconds / 60) + '分' + String(seconds % 60).padStart(2, '0') + '秒'; }
-  onMounted(loadOverview);
+  function deactivatePage() { pageActive = false; loadRequestVersion += 1; loading.value = false; stopAutoRefresh(); }
+  onMounted(() => { pageActive = true; loadOverview().finally(scheduleAutoRefresh); });
+  onActivated(() => { if (!pageActive) { pageActive = true; loadOverview().finally(scheduleAutoRefresh); } });
+  onDeactivated(deactivatePage);
+  onBeforeUnmount(deactivatePage);
 </script>
 
 <style scoped lang="less">
   .monitor-page { min-height: 100%; padding: 18px 20px 28px; background: #f5f7f9; color: #1f2329; }
   .page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+  .load-error { margin-bottom: 14px; }
   .page-head h1 { margin: 0; font-size: 24px; line-height: 1.35; letter-spacing: 0; }
   .page-head p { margin: 3px 0 0; color: #707780; font-size: 13px; }
   .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

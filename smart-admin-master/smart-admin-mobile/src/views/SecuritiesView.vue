@@ -33,7 +33,7 @@
       <div class="financial-phase"><span :class="'phase-' + String(financialStatus.phase || 'NOT_STARTED').toLowerCase()">{{ financialPhaseName(financialStatus.phase) }}</span><strong v-if="financialStatus.targetReached">已达到70%门槛，可安排验证</strong><small v-else>达到70%后才允许恢复基本面权重搜索</small></div>
       <div class="financial-actions">
         <a-button size="small" type="primary" :loading="financialLoading" :disabled="financialStatus.running || financialStatus.targetReached" @click="startFinancialBackfill">开始补齐</a-button>
-        <a-button size="small" danger :disabled="!financialStatus.running" @click="stopFinancialBackfill">停止任务</a-button>
+        <a-button size="small" danger :disabled="!financialStatus.running" @click="stopFinancialBackfill">暂停任务</a-button>
         <a-button size="small" type="text" :loading="financialRefreshing" @click="loadFinancialStatus">刷新</a-button>
       </div>
     </div>
@@ -56,7 +56,7 @@
       <div class="industry-controls">
         <span>步长（月）</span><a-input-number v-model:value="industryStepMonths" :min="1" :max="12" />
         <a-button size="small" type="primary" :loading="industryLoading" :disabled="industryStatus.running" @click="startIndustryBackfill">开始</a-button>
-        <a-button size="small" danger :disabled="!industryStatus.running" @click="stopIndustryBackfill">停止</a-button>
+        <a-button size="small" danger :disabled="!industryStatus.running" @click="stopIndustryBackfill">暂停</a-button>
         <a-button size="small" type="text" :loading="industryRefreshing" @click="loadIndustryStatus">刷新</a-button>
       </div>
       <div class="financial-progress"><span>进度 {{ industryStatus.processedSnapshots || 0 }}/{{ industryStatus.totalSnapshots || 0 }}（{{ industryStatus.progressPct || 0 }}%）</span><span>成功 {{ industryStatus.successSnapshots || 0 }} · 失败 {{ industryStatus.failedSnapshots || 0 }}</span><span v-if="industryStatus.currentSnapshotDate">当前 {{ industryStatus.currentSnapshotDate }}</span></div>
@@ -96,7 +96,7 @@
           <p>{{ item.qualityProblemReason || item.problemReason || '尚未检查数据质量' }}</p>
           <footer>
             <a-button type="link" size="small" :loading="syncingId===item.securityId" @click="sync(item)">同步日K</a-button>
-            <a-button type="link" size="small" @click="kline.open(item)">分时K线</a-button>
+            <a-button type="link" size="small" @click="openKline(item)">分时K线</a-button>
             <a-button type="link" size="small" @click="selectDecision(item)">个股分析</a-button>
           </footer>
         </article>
@@ -105,18 +105,19 @@
       <StateBlock v-else type="empty" title="没有匹配的标的" description="可以换一个代码、名称或标的类型再查。" />
     </a-spin>
     <a-button v-if="rows.length < total" block :loading="loadingMore" @click="loadMore">加载更多（{{ rows.length }}/{{ total }}）</a-button>
-    <SecurityRealtimeKline ref="kline" />
+    <SecurityRealtimeKline v-if="klineReady" ref="kline" />
   </div>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, defineAsyncComponent } from 'vue';
 import dayjs from 'dayjs';
 import { useRouter } from 'vue-router';
 import { Modal, message } from 'ant-design-vue';
 import { SafetyCertificateOutlined } from '@ant-design/icons-vue';
 import PageSection from '@/components/PageSection.vue';
-import SecurityRealtimeKline from '@/components/SecurityRealtimeKline.vue';
+const loadSecurityRealtimeKline = () => import('@/components/SecurityRealtimeKline.vue');
+const SecurityRealtimeKline = defineAsyncComponent(loadSecurityRealtimeKline);
 import StateBlock from '@/components/StateBlock.vue';
 import { quantApi } from '@/api';
 import { qualityColor, qualityName } from '@/utils/format';
@@ -133,6 +134,7 @@ const financialLoading = ref(false);
 const financialRefreshing = ref(false);
 const syncingId = ref();
 const kline = ref();
+const klineReady = ref(false);
 const form = reactive({ searchWord: '', securityType: undefined, pageNum: 1, pageSize: 20 });
 const coverage = reactive({ totalCount: 0, availableCount: 0, partialCount: 0, pendingCount: 0, noCoverageCount: 0, coveragePct: 0, typeCoverages: [] });
 const typeOptions = [{ label: 'A股', value: 'STOCK' }, { label: 'ETF', value: 'ETF' }, { label: '可转债', value: 'CONVERTIBLE_BOND' }, { label: '指数', value: 'INDEX' }, { label: '基金', value: 'FUND' }];
@@ -152,6 +154,14 @@ const industryStepMonths = ref(3);
 const industryLoading = ref(false);
 const industryRefreshing = ref(false);
 let financialTimer;
+function scheduleStatusPolling() {
+  if (financialTimer) window.clearTimeout(financialTimer);
+  if (!(financialStatus.running || statusBackfill.running || industryStatus.running)) return;
+  financialTimer = window.setTimeout(async () => {
+    await Promise.allSettled([loadStatusBackfill(), loadFinancialStatus(), loadIndustryStatus()]);
+    scheduleStatusPolling();
+  }, 15000);
+}
 
 async function loadCoverage() { try { Object.assign(coverage, (await quantApi.securityCoverage()).data || {}); } catch (e) {} }
 async function loadStatusCoverage() {
@@ -166,9 +176,17 @@ async function query(append = false) {
   append ? loadingMore.value = true : loading.value = true;
   try {
     errorMessage.value = '';
-    const r = await quantApi.securities(form), d = r.data || {};
+    // Coverage is supplementary data; fetch it with the first page so it does
+    // not add a second network round trip before the list can render.
+    const [listResult, coverageResult] = await Promise.allSettled([
+      quantApi.securities(form),
+      append ? Promise.resolve(null) : quantApi.securityCoverage(),
+    ]);
+    if (listResult.status === 'rejected') throw listResult.reason;
+    const d = listResult.value?.data || {};
     rows.value = append ? [...rows.value, ...(d.list || [])] : d.list || [];
-    total.value = d.total || rows.value.length; await loadCoverage();
+    total.value = d.total || rows.value.length;
+    if (!append && coverageResult.status === 'fulfilled') Object.assign(coverage, coverageResult.value?.data || {});
   } catch (error) {
     errorMessage.value = error?.msg || error?.message || '行情服务暂时不可用，请稍后重试。';
   } finally {
@@ -199,11 +217,11 @@ async function startStatusBackfill(retryFailedOnly) {
   try {
     const [startDate, endDate] = statusBackfillRange.value;
     const result = await quantApi.securityStatusHistoryBackfillStart({ startDate: startDate.format('YYYY-MM-DD'), endDate: endDate.format('YYYY-MM-DD'), retryFailedOnly });
-    message.success(result?.msg || '历史ST状态回填已启动'); await loadStatusBackfill();
+    message.success(result?.msg || '历史ST状态回填已启动'); await loadStatusBackfill(); scheduleStatusPolling();
   } catch (e) {} finally { statusBackfillLoading.value = false; }
 }
 async function pauseStatusBackfill() {
-  try { const result = await quantApi.securityStatusHistoryBackfillPause(); message.info(result?.msg || '暂停请求已提交'); await loadStatusBackfill(); } catch (e) {}
+  try { const result = await quantApi.securityStatusHistoryBackfillPause(); message.info(result?.msg || '暂停请求已提交'); await loadStatusBackfill(); scheduleStatusPolling(); } catch (e) {}
 }
 function disableIndustryDate(value) { return value && value.isAfter(dayjs().subtract(1, 'day'), 'day'); }
 async function startIndustryBackfill() {
@@ -212,21 +230,29 @@ async function startIndustryBackfill() {
   try {
     const [startDate, endDate] = industryRange.value;
     const result = await quantApi.industryHistoryBackfillStart({ startDate: startDate.format('YYYY-MM-DD'), endDate: endDate.format('YYYY-MM-DD'), stepMonths: industryStepMonths.value });
-    message.success(result?.msg || '历史行业回填已启动'); await loadIndustryStatus();
+    message.success(result?.msg || '历史行业回填已启动'); await loadIndustryStatus(); scheduleStatusPolling();
   } catch (e) {} finally { industryLoading.value = false; }
 }
 async function stopIndustryBackfill() {
-  try { const result = await quantApi.industryHistoryBackfillStop(); message.info(result?.msg || '停止请求已提交'); await loadIndustryStatus(); } catch (e) {}
+  try { const result = await quantApi.industryHistoryBackfillStop(); message.info(result?.msg || '停止请求已提交'); await loadIndustryStatus(); scheduleStatusPolling(); } catch (e) {}
 }
 async function startFinancialBackfill() {
   financialLoading.value = true;
-  try { const result = await quantApi.financialCoverageBackfillStart(); message.success(result?.msg || '财务覆盖补齐已启动'); await loadFinancialStatus(); }
+  try { const result = await quantApi.financialCoverageBackfillStart(); message.success(result?.msg || '财务覆盖补齐已启动'); await loadFinancialStatus(); scheduleStatusPolling(); }
   finally { financialLoading.value = false; }
 }
 async function stopFinancialBackfill() {
-  try { const result = await quantApi.financialCoverageBackfillStop(); message.info(result?.msg || '停止请求已提交'); await loadFinancialStatus(); } catch (e) {}
+  try { const result = await quantApi.financialCoverageBackfillStop(); message.info(result?.msg || '停止请求已提交'); await loadFinancialStatus(); scheduleStatusPolling(); } catch (e) {}
 }
 async function sync(item) { syncingId.value = item.securityId; try { const result = await quantApi.syncKline({ securityId: item.securityId, adjustType: 'forward', count: 1500 }); message.success(result?.msg || `${item.securityName}日K已更新`); await reset(); } finally { syncingId.value = undefined; } }
+async function openKline(item) {
+  if (!klineReady.value) {
+    await loadSecurityRealtimeKline();
+    klineReady.value = true;
+    await nextTick();
+  }
+  kline.value?.open(item);
+}
 function selectDecision(item) { localStorage.setItem('hengce_mobile_security', JSON.stringify(item)); router.push('/decision'); }
 function typeName(v) { return ({ STOCK: '股票', ETF: 'ETF', FUND: '基金', CBOND: '可转债', CONVERTIBLE_BOND: '可转债', INDEX: '指数' }[v] || v); }
 function masterName(v) { return ({ AVAILABLE: '已覆盖', PARTIAL: '部分覆盖', NO_COVERAGE: '未覆盖', PENDING: '待补齐' }[v] || '待补齐'); }
@@ -247,8 +273,11 @@ function qualityMetrics(item) {
   if (!metrics.length && item.qualityStatus === 'COMPLETE') return [{ label: '无异常', value: '', className: 'ok' }];
   return metrics.length ? metrics.map(([label, value, className]) => ({ label, value, className })) : [{ label: '未检查明细', value: '', className: 'muted' }];
 }
-onMounted(() => { query(); loadStatusCoverage(); loadStatusBackfill(); loadFinancialStatus(); loadIndustryStatus(); financialTimer = window.setInterval(() => { loadStatusBackfill(); loadFinancialStatus(); loadIndustryStatus(); }, 15000); });
-onBeforeUnmount(() => { if (financialTimer) window.clearInterval(financialTimer); });
+onMounted(async () => {
+  await Promise.allSettled([query(), loadStatusCoverage(), loadStatusBackfill(), loadFinancialStatus(), loadIndustryStatus()]);
+  scheduleStatusPolling();
+});
+onBeforeUnmount(() => { if (financialTimer) window.clearTimeout(financialTimer); });
 </script>
 
 <style scoped>

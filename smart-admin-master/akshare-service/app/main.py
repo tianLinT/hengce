@@ -114,6 +114,30 @@ def index_universe(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+@app.get("/api/security/concepts")
+def concept_universe(
+    force_refresh: bool = Query(False, alias="forceRefresh"),
+) -> dict:
+    try:
+        return SECURITY_SYNC_DATA_SERVICE.concepts(force_refresh=force_refresh)
+    except SecuritySyncDataError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/security/concepts/{code}/constituents")
+def concept_constituents(
+    code: str,
+    name: str = Query(""),
+    force_refresh: bool = Query(False, alias="forceRefresh"),
+) -> dict:
+    try:
+        return SECURITY_SYNC_DATA_SERVICE.concept_constituents(
+            code=code, name=name, force_refresh=force_refresh
+        )
+    except SecuritySyncDataError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.get("/api/security/industries")
 def security_industries(
     industry_date: str = Query("", alias="date", pattern=r"^$|^\d{4}-\d{2}-\d{2}$"),

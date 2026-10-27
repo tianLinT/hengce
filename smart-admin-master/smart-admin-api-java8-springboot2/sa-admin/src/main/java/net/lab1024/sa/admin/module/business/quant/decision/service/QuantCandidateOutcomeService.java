@@ -67,7 +67,13 @@ public class QuantCandidateOutcomeService {
         }
         List<QuantCandidateRankSnapshotEntity> pending = snapshotDao.selectPendingOutcomes(latestDate, limit);
         if (pending == null || pending.isEmpty()) return FillResult.empty("没有待回填的正式候选");
-        List<LocalDate> tradingDates = tradeCalendarDao.selectTradingDates();
+        pending = pending.stream()
+                .filter(row -> row != null && row.getSecurityId() != null && row.getQuoteDate() != null
+                        && row.getQuoteDate().isBefore(latestDate))
+                .collect(Collectors.toList());
+        if (pending.isEmpty()) return FillResult.empty("没有可回填的有效正式候选");
+        List<LocalDate> tradingDates = normalizeTradingDates(tradeCalendarDao.selectTradingDates(), latestDate);
+        if (tradingDates.isEmpty()) return FillResult.empty("交易日历不可用，未执行真实结果回填");
         Map<LocalDate, Integer> tradingIndexes = new LinkedHashMap<>();
         for (int i = 0; i < tradingDates.size(); i++) tradingIndexes.put(tradingDates.get(i), i);
 
@@ -155,6 +161,16 @@ public class QuantCandidateOutcomeService {
         }
         return rows.stream().filter(item -> item != null && item.getSecurityId() != null)
                 .collect(Collectors.toMap(QuantSecurityEntity::getSecurityId, item -> item, (left, right) -> left));
+    }
+
+    /** 交易日历按唯一日期升序归一化，避免乱序或未来日期改变 T+n 索引。 */
+    List<LocalDate> normalizeTradingDates(List<LocalDate> dates, LocalDate latestDate) {
+        if (dates == null || dates.isEmpty() || latestDate == null) return Collections.emptyList();
+        return dates.stream()
+                .filter(date -> date != null && !date.isAfter(latestDate))
+                .distinct()
+                .sorted()
+                .collect(Collectors.toList());
     }
 
     private boolean fillOne(QuantCandidateRankSnapshotEntity row, List<LocalDate> tradingDates,
@@ -276,14 +292,41 @@ public class QuantCandidateOutcomeService {
         return row.getForward20ReturnPct();
     }
 
-    private Map<Long, NavigableMap<LocalDate, BigDecimal>> buildPriceMap(List<QuantDailyQuoteEntity> rows) {
-        Map<Long, NavigableMap<LocalDate, BigDecimal>> result = new LinkedHashMap<>();
+    Map<Long, NavigableMap<LocalDate, BigDecimal>> buildPriceMap(List<QuantDailyQuoteEntity> rows) {
+        Map<Long, NavigableMap<LocalDate, QuantDailyQuoteEntity>> selected = new LinkedHashMap<>();
         for (QuantDailyQuoteEntity row : rows == null ? Collections.<QuantDailyQuoteEntity>emptyList() : rows) {
-            if (row.getSecurityId() == null || row.getTradeDate() == null || row.getClosePrice() == null) continue;
-            result.computeIfAbsent(row.getSecurityId(), key -> new TreeMap<>())
-                    .put(row.getTradeDate(), row.getClosePrice());
+            if (row == null || row.getSecurityId() == null || row.getTradeDate() == null
+                    || row.getClosePrice() == null) continue;
+            NavigableMap<LocalDate, QuantDailyQuoteEntity> byDate = selected
+                    .computeIfAbsent(row.getSecurityId(), key -> new TreeMap<>());
+            QuantDailyQuoteEntity existing = byDate.get(row.getTradeDate());
+            if (existing == null || compareQuoteFreshness(row, existing) > 0) {
+                byDate.put(row.getTradeDate(), row);
+            }
         }
+        Map<Long, NavigableMap<LocalDate, BigDecimal>> result = new LinkedHashMap<>();
+        selected.forEach((securityId, byDate) -> {
+            NavigableMap<LocalDate, BigDecimal> prices = new TreeMap<>();
+            byDate.forEach((date, quote) -> prices.put(date, quote.getClosePrice()));
+            result.put(securityId, prices);
+        });
         return result;
+    }
+
+    /** 重复行情按来源时间、更新时间、主键选择最新记录，避免依赖 DAO 返回顺序。 */
+    private int compareQuoteFreshness(QuantDailyQuoteEntity left, QuantDailyQuoteEntity right) {
+        int source = compareNullable(left.getSourceTimestamp(), right.getSourceTimestamp());
+        if (source != 0) return source;
+        int updated = compareNullable(left.getUpdateTime(), right.getUpdateTime());
+        if (updated != 0) return updated;
+        return compareNullable(left.getDailyQuoteId(), right.getDailyQuoteId());
+    }
+
+    private <T extends Comparable<? super T>> int compareNullable(T left, T right) {
+        if (left == right) return 0;
+        if (left == null) return -1;
+        if (right == null) return 1;
+        return left.compareTo(right);
     }
 
     private BigDecimal pct(BigDecimal end, BigDecimal start) {

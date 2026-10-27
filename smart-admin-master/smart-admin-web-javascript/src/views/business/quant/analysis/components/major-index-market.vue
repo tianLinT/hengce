@@ -51,7 +51,7 @@
 </template>
 
 <script setup>
-  import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+  import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue';
   import { LineChartOutlined, ReloadOutlined } from '@ant-design/icons-vue';
   import * as echarts from 'echarts';
   import { quantApi } from '/@/api/business/quant/quant-api';
@@ -78,20 +78,26 @@
   });
   let chart;
   let refreshTimer;
+  let componentActive = false;
+  let quoteRequestVersion = 0;
+  let trendRequestVersion = 0;
 
   async function loadQuotes(refreshTrend = false) {
+    if (quotesLoading.value) return;
+    const requestVersion = ++quoteRequestVersion;
     quotesLoading.value = true;
     try {
       const result = await quantApi.getIndexQuotes();
+      if (requestVersion !== quoteRequestVersion) return;
       quotes.value = Array.isArray(result.data) ? result.data : [];
       if (quotes.value.length && !quotes.value.some((item) => item.code === selectedCode.value)) {
         selectedCode.value = quotes.value[0].code;
       }
       if (refreshTrend || !trend.points.length) await loadTrend();
     } catch (error) {
-      smartSentry.captureError(error);
+      if (requestVersion === quoteRequestVersion) smartSentry.captureError(error);
     } finally {
-      quotesLoading.value = false;
+      if (requestVersion === quoteRequestVersion) quotesLoading.value = false;
     }
   }
 
@@ -103,18 +109,24 @@
 
   async function loadTrend() {
     if (!selectedCode.value) return;
+    const code = selectedCode.value;
+    const currentPeriod = period.value;
+    const requestVersion = ++trendRequestVersion;
     trendLoading.value = true;
     try {
-      const result = await quantApi.getIndexTrend(selectedCode.value, period.value);
-      Object.assign(trend, { name: '', period: period.value, prevClose: null, points: [] }, result.data || {});
+      const result = await quantApi.getIndexTrend(code, currentPeriod);
+      if (requestVersion !== trendRequestVersion || code !== selectedCode.value || currentPeriod !== period.value) return;
+      Object.assign(trend, { name: '', period: currentPeriod, prevClose: null, points: [] }, result.data || {});
       await nextTick();
+      if (requestVersion !== trendRequestVersion || !componentActive) return;
       renderChart();
     } catch (error) {
+      if (requestVersion !== trendRequestVersion) return;
       Object.assign(trend, { name: '', period: period.value, prevClose: null, points: [] });
       chart?.clear();
       smartSentry.captureError(error);
     } finally {
-      trendLoading.value = false;
+      if (requestVersion === trendRequestVersion) trendLoading.value = false;
     }
   }
 
@@ -189,14 +201,38 @@
   function formatCompact(value) { return Math.abs(Number(value)) >= 1e8 ? `${(Number(value) / 1e8).toFixed(0)}亿` : `${(Number(value) / 1e4).toFixed(0)}万`; }
   function priceClass(value) { return Number(value) > 0 ? 'price-up' : Number(value) < 0 ? 'price-down' : ''; }
   function resizeChart() { chart?.resize(); }
+  function startRefreshTimer() {
+    window.clearInterval(refreshTimer);
+    if (!componentActive) return;
+    refreshTimer = window.setInterval(() => {
+      if (componentActive && !document.hidden) loadQuotes(false);
+    }, 30000);
+  }
+  function stopRefreshTimer() {
+    componentActive = false;
+    quoteRequestVersion += 1;
+    trendRequestVersion += 1;
+    quotesLoading.value = false;
+    trendLoading.value = false;
+    window.clearInterval(refreshTimer);
+    refreshTimer = undefined;
+  }
 
   onMounted(() => {
+    componentActive = true;
     loadQuotes(true);
-    refreshTimer = window.setInterval(() => loadQuotes(false), 30000);
+    startRefreshTimer();
     window.addEventListener('resize', resizeChart);
   });
+  onActivated(() => {
+    if (componentActive) return;
+    componentActive = true;
+    loadQuotes(true);
+    startRefreshTimer();
+  });
+  onDeactivated(stopRefreshTimer);
   onBeforeUnmount(() => {
-    window.clearInterval(refreshTimer);
+    stopRefreshTimer();
     window.removeEventListener('resize', resizeChart);
     chart?.dispose();
   });

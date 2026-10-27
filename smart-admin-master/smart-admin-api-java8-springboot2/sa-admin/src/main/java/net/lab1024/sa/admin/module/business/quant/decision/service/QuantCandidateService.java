@@ -65,6 +65,7 @@ public class QuantCandidateService {
     private static final int DATABASE_BATCH_SIZE = 300;
     private static final int INTRADAY_PREFILTER_LIMIT = 50;
     private static final int MIN_STOCK_LISTING_CALENDAR_DAYS = 60;
+    private static final long FLOW_CACHE_MILLIS = 60_000L;
     private static final BigDecimal FULL_MARKET_COVERAGE_PCT = new BigDecimal("80");
     private static final BigDecimal ONE_HUNDRED = new BigDecimal("100");
 
@@ -102,6 +103,7 @@ public class QuantCandidateService {
     private QuantCandidateRankingStabilityEngine candidateRankingStabilityEngine =
             new QuantCandidateRankingStabilityEngine();
     private Clock clock = Clock.system(ZoneId.of("Asia/Shanghai"));
+    private volatile FlowCache strongFlowCache;
 
     public ResponseDTO<CandidatePoolVO> scan(CandidateQueryForm form) {
         return scan(form, null);
@@ -221,7 +223,7 @@ public class QuantCandidateService {
         QuantCandidateEvidenceService.LoadResult evidenceLoad = fixedConfig == null
                 ? (candidateEvidenceService == null
                     ? QuantCandidateEvidenceService.LoadResult.missing("候选证据服务不可用")
-                    : candidateEvidenceService.load(activeVersionId, securityType))
+                    : candidateEvidenceService.load(activeVersionId, securityType, completedDate))
                 : QuantCandidateEvidenceService.LoadResult.simulation();
         boolean rankingHistoryAvailable = true;
         String strategyKey = activeVersionId == null ? "CURRENT" : "VERSION:" + activeVersionId;
@@ -363,6 +365,8 @@ public class QuantCandidateService {
         }
         applyPoolBuyGate(result, resultList, gateResult);
         applyEvidenceQualificationGate(result, resultList, fixedConfig, evidenceLoad);
+        applyRecommendationActionStatus(resultList);
+        applyRecommendationActionSummary(result, resultList);
         result.setCandidates(resultList);
         return ResponseDTO.ok(result);
     }
@@ -905,18 +909,261 @@ public class QuantCandidateService {
         }
     }
 
-    private Map<String, FlowContext> loadStrongFlowSecurities() {
-        Map<String, FlowContext> result = new HashMap<>();
-        try {
-            for (SectorFundFlowVO sector : quantFundFlowService.topInflowSectors(8)) {
-                for (ThemeSecurityVO security : eastmoneyAnalysisClient.getSectorSecurities(sector.getSectorCode(), sector.getSectorName(), 100)) {
-                    result.putIfAbsent(security.getSymbol(), new FlowContext(sector.getSectorName(), sector.getMainNetInflow()));
-                }
+    private void applyRecommendationActionStatus(List<QuantCandidateVO> candidates) {
+        if (candidates == null) return;
+        for (QuantCandidateVO candidate : candidates) {
+            String positiveSignal = strongestPositiveSignal(candidate);
+            String watchPoint = primaryWatchPoint(candidate);
+            candidate.setPrimaryPositiveSignal(positiveSignal);
+            candidate.setPrimaryWatchPoint(watchPoint);
+            if (Boolean.FALSE.equals(candidate.getBuyAllowed())) {
+                boolean evidenceBlocked = containsAny(candidate.getBuyBlockReason(), "证据", "验证", "门槛");
+                boolean dataBlocked = containsAny(candidate.getBuyBlockReason(), "数据", "覆盖", "本地样本", "横截面");
+                candidate.setRecommendationActionStatus(evidenceBlocked ? "EVIDENCE_BLOCKED" : dataBlocked ? "DATA_BLOCKED" : "RISK_BLOCKED");
+                candidate.setRecommendationActionLabel(evidenceBlocked ? "证据不足" : dataBlocked ? "数据待确认" : "风险阻断");
+                candidate.setRecommendationSummary(candidate.getRecommendationActionLabel() + "："
+                        + StringUtils.defaultIfBlank(candidate.getBuyBlockReason(), watchPoint));
+            } else if (!"AVAILABLE".equals(candidate.getCrossSectionStatus())) {
+                candidate.setRecommendationActionStatus("DATA_BLOCKED");
+                candidate.setRecommendationActionLabel("数据待确认");
+                candidate.setRecommendationSummary("数据待确认：" + StringUtils.defaultIfBlank(candidate.getRankingNote(), watchPoint));
+            } else if (!eligibleForResearchReady(candidate)
+                    || containsAny(candidate.getStabilityStatus(), "OBSERVING", "RANK_JUMP", "HORIZON_DIVERGED", "EVIDENCE_MISSING")) {
+                candidate.setRecommendationActionStatus("WATCH_WAIT");
+                candidate.setRecommendationActionLabel("观察等待");
+                candidate.setRecommendationSummary("观察等待：" + watchPoint);
+            } else {
+                candidate.setRecommendationActionStatus("RESEARCH_READY");
+                candidate.setRecommendationActionLabel("可重点研究");
+                candidate.setRecommendationSummary("可重点研究：" + positiveSignal + "；" + watchPoint);
             }
-        } catch (Exception ignored) {
-            return new HashMap<>();
+            candidate.setRecommendationNextSteps(buildRecommendationNextSteps(candidate));
+            applyManualReviewReadiness(candidate);
         }
-        return result;
+    }
+
+    /**
+     * 只有多周期证据稳定且置信度达到高档，才允许进入重点研究队列。
+     * 中等置信度仍可展示，但不能被误读为已经具备充分证据的推荐。
+     */
+    static boolean eligibleForResearchReady(QuantCandidateVO candidate) {
+        return candidate != null
+                && "HIGH".equals(candidate.getConfidenceLevel())
+                && "STABLE".equals(candidate.getStabilityStatus());
+    }
+
+    private void applyRecommendationActionSummary(CandidatePoolVO pool, List<QuantCandidateVO> candidates) {
+        List<QuantCandidateVO> safeCandidates = candidates == null ? Collections.emptyList() : candidates;
+        int researchReady = countActionStatus(candidates, "RESEARCH_READY");
+        int watchWait = countActionStatus(candidates, "WATCH_WAIT");
+        int evidenceBlocked = countActionStatus(candidates, "EVIDENCE_BLOCKED");
+        int riskBlocked = countActionStatus(candidates, "RISK_BLOCKED");
+        int dataBlocked = countActionStatus(candidates, "DATA_BLOCKED");
+        pool.setResearchReadyCount(researchReady);
+        pool.setWatchWaitCount(watchWait);
+        pool.setEvidenceBlockedCount(evidenceBlocked);
+        pool.setRiskBlockedCount(riskBlocked);
+        pool.setDataBlockedCount(dataBlocked);
+        pool.setActionableCount(researchReady + watchWait);
+        pool.setRecommendationActionNote(buildRecommendationActionNote(safeCandidates.size(), researchReady, watchWait,
+                evidenceBlocked, riskBlocked, dataBlocked));
+        pool.setTopWatchPoints(buildTopWatchPoints(safeCandidates));
+        if (!safeCandidates.isEmpty()) {
+            pool.getDiagnostics().add(0, "推荐行动分层：可重点研究" + researchReady + "只，观察等待" + watchWait
+                    + "只，证据/风险/数据阻断" + (evidenceBlocked + riskBlocked + dataBlocked) + "只");
+        }
+    }
+
+    private String buildRecommendationActionNote(int total, int researchReady, int watchWait, int evidenceBlocked,
+                                                 int riskBlocked, int dataBlocked) {
+        if (total <= 0) return "当前没有候选标的。";
+        int blocked = evidenceBlocked + riskBlocked + dataBlocked;
+        if (researchReady > 0) {
+            return "本批有" + researchReady + "只可重点研究，优先核对K线形态、公告和次日成交条件。";
+        }
+        if (watchWait > 0) {
+            return "本批暂无重点研究标的，有" + watchWait + "只可继续观察，等待前向证据或排名稳定。";
+        }
+        return "本批" + blocked + "只候选均被证据、风险或数据门槛阻断，暂不应解释为新增买入候选。";
+    }
+
+    private List<String> buildTopWatchPoints(List<QuantCandidateVO> candidates) {
+        if (candidates == null || candidates.isEmpty()) return Collections.emptyList();
+        Map<String, Integer> counts = new HashMap<>();
+        for (QuantCandidateVO candidate : candidates) {
+            String watchPoint = StringUtils.defaultIfBlank(candidate.getPrimaryWatchPoint(), "等待更多前向表现确认");
+            counts.put(watchPoint, counts.getOrDefault(watchPoint, 0) + 1);
+        }
+        return counts.entrySet().stream()
+                .sorted(Map.Entry.<String, Integer>comparingByValue().reversed().thenComparing(Map.Entry::getKey))
+                .limit(3)
+                .map(item -> item.getKey() + " · " + item.getValue() + "只")
+                .collect(Collectors.toList());
+    }
+
+    private int countActionStatus(List<QuantCandidateVO> candidates, String status) {
+        if (candidates == null || candidates.isEmpty()) return 0;
+        int count = 0;
+        for (QuantCandidateVO candidate : candidates) {
+            if (StringUtils.equals(status, candidate.getRecommendationActionStatus())) count++;
+        }
+        return count;
+    }
+
+    private String strongestPositiveSignal(QuantCandidateVO candidate) {
+        List<String> signals = new ArrayList<>();
+        addFactorSignal(signals, "趋势", candidate.getTrendScore(), candidate.getTrendMaxScore());
+        addFactorSignal(signals, "动量", candidate.getMomentumScore(), candidate.getMomentumMaxScore());
+        addFactorSignal(signals, "量价", candidate.getVolumeScore(), candidate.getVolumeMaxScore());
+        addFactorSignal(signals, "风控", candidate.getRiskScore(), candidate.getRiskMaxScore());
+        addFactorSignal(signals, "基本面", candidate.getFundamentalScore(), candidate.getFundamentalMaxScore());
+        if (StringUtils.isNotBlank(candidate.getStrongFlowSector())) {
+            signals.add("资金共振“" + candidate.getStrongFlowSector() + "”");
+        }
+        if (candidate.getIndustryRank() != null) {
+            signals.add("行业内第" + candidate.getIndustryRank() + "/" + candidate.getIndustryCandidateCount());
+        }
+        if (signals.isEmpty()) {
+            return candidate.getReasons().isEmpty() ? "综合评分进入候选池" : candidate.getReasons().get(0);
+        }
+        return signals.stream().limit(2).collect(Collectors.joining("，"));
+    }
+
+    private void addFactorSignal(List<String> signals, String name, Integer score, Integer maxScore) {
+        if (score == null || maxScore == null || maxScore <= 0) return;
+        BigDecimal ratio = BigDecimal.valueOf(score).multiply(ONE_HUNDRED)
+                .divide(BigDecimal.valueOf(maxScore), 2, RoundingMode.HALF_UP);
+        if (ratio.compareTo(new BigDecimal("70")) >= 0) {
+            signals.add(name + score + "/" + maxScore);
+        }
+    }
+
+    private String primaryWatchPoint(QuantCandidateVO candidate) {
+        if (StringUtils.isNotBlank(candidate.getBuyBlockReason())) return candidate.getBuyBlockReason();
+        if (candidate.getInvalidationReasons() != null && !candidate.getInvalidationReasons().isEmpty()) {
+            return candidate.getInvalidationReasons().get(0);
+        }
+        if (candidate.getRisks() != null && !candidate.getRisks().isEmpty()) {
+            return candidate.getRisks().get(0);
+        }
+        if ("LOW".equals(candidate.getConfidenceLevel())) return "推荐置信度偏低，等待更多前向样本";
+        if ("MEDIUM".equals(candidate.getConfidenceLevel())) return "推荐置信度尚未达到高档，等待更多前向样本";
+        if ("HORIZON_DIVERGED".equals(candidate.getStabilityStatus())) return "5/10/20日周期证据存在分歧";
+        if ("RANK_JUMP".equals(candidate.getStabilityStatus())) return "排名跳变较大，等待连续性确认";
+        if ("NEGATIVE_EVIDENCE".equals(candidate.getStabilityStatus())) return "历史前向证据偏弱";
+        if ("EVIDENCE_MISSING".equals(candidate.getStabilityStatus())) return "缺少可用多周期证据";
+        return "仍需结合公告、市场环境和次日成交条件确认";
+    }
+
+    private List<String> buildRecommendationNextSteps(QuantCandidateVO candidate) {
+        List<String> steps = new ArrayList<>();
+        String status = candidate.getRecommendationActionStatus();
+        String watchPoint = StringUtils.defaultIfBlank(candidate.getPrimaryWatchPoint(), "等待更多前向表现确认");
+        if ("RESEARCH_READY".equals(status)) {
+            steps.add("打开K线确认趋势、量能和形态是否与入池原因一致");
+            steps.add("核对公告、财报披露日和板块资金，排除突发利空");
+            steps.add("仅在统一买入门禁仍允许时，再按参考区间、止损和目标价做人工计划");
+        } else if ("WATCH_WAIT".equals(status)) {
+            steps.add("加入自选继续观察，等待排名、周期证据或置信度连续改善");
+            steps.add("优先核对：" + watchPoint);
+            steps.add("未转为可重点研究前，不作为新增买入候选");
+        } else if ("EVIDENCE_BLOCKED".equals(status)) {
+            steps.add("打开前向验证，等待T+5/T+10/T+20样本成熟并重新评估");
+            steps.add("优先核对：" + watchPoint);
+            steps.add("证据门槛通过前，只能作为研究观察");
+        } else if ("DATA_BLOCKED".equals(status)) {
+            steps.add("先检查日K、财务、状态或横截面覆盖是否完整");
+            steps.add("补齐数据后重新扫描候选池");
+            steps.add("数据口径恢复前，不参与新增买入判断");
+        } else if ("RISK_BLOCKED".equals(status)) {
+            steps.add("先处理统一买入门禁、账户风险或候选失效原因");
+            steps.add("优先核对：" + watchPoint);
+            steps.add("风险阻断解除前，仅保留观察和复盘");
+        } else {
+            steps.add("先查看推荐摘要和观察重点，再进入个股研判");
+            steps.add("若缺少前向证据或数据覆盖，等待补齐后重新扫描");
+        }
+        return steps;
+    }
+
+    private void applyManualReviewReadiness(QuantCandidateVO candidate) {
+        String status = candidate.getRecommendationActionStatus();
+        int confidenceBonus = candidate.getRecommendationConfidence() == null ? 0
+                : candidate.getRecommendationConfidence().divide(BigDecimal.TEN, 0, RoundingMode.DOWN).intValue();
+        int score;
+        String label;
+        if ("RESEARCH_READY".equals(status)) {
+            score = 82 + Math.min(18, confidenceBonus);
+            label = "优先复核";
+        } else if ("WATCH_WAIT".equals(status)) {
+            score = 50 + Math.min(24, confidenceBonus);
+            label = "等待复核";
+        } else if ("EVIDENCE_BLOCKED".equals(status)) {
+            score = 30;
+            label = "证据不足";
+        } else if ("RISK_BLOCKED".equals(status)) {
+            score = 20;
+            label = "风险未解除";
+        } else if ("DATA_BLOCKED".equals(status)) {
+            score = 10;
+            label = "数据未就绪";
+        } else {
+            score = 40;
+            label = "待判断";
+        }
+        if (Boolean.FALSE.equals(candidate.getBuyAllowed())) {
+            score = Math.min(score, 35);
+        }
+        candidate.setManualReviewReadinessScore(Math.max(0, Math.min(100, score)));
+        candidate.setManualReviewReadinessLabel(label);
+    }
+
+    private boolean containsAny(String text, String... keywords) {
+        if (StringUtils.isBlank(text)) return false;
+        for (String keyword : keywords) {
+            if (StringUtils.containsIgnoreCase(text, keyword)) return true;
+        }
+        return false;
+    }
+
+    private Map<String, FlowContext> loadStrongFlowSecurities() {
+        FlowCache current = strongFlowCache;
+        long now = System.currentTimeMillis();
+        if (current != null && now - current.createdAtMillis < FLOW_CACHE_MILLIS) {
+            return current.values;
+        }
+        synchronized (this) {
+            current = strongFlowCache;
+            now = System.currentTimeMillis();
+            if (current != null && now - current.createdAtMillis < FLOW_CACHE_MILLIS) {
+                return current.values;
+            }
+            Map<String, FlowContext> loaded = new HashMap<>();
+            try {
+                for (SectorFundFlowVO sector : quantFundFlowService.topInflowSectors(8)) {
+                    for (ThemeSecurityVO security : eastmoneyAnalysisClient.getSectorSecurities(
+                            sector.getSectorCode(), sector.getSectorName(), 100)) {
+                        loaded.putIfAbsent(security.getSymbol(),
+                                new FlowContext(sector.getSectorName(), sector.getMainNetInflow()));
+                    }
+                }
+            } catch (Exception exception) {
+                log.debug("候选池资金流增强信息读取失败，使用空结果：{}", exception.getMessage());
+            }
+            Map<String, FlowContext> cached = Collections.unmodifiableMap(loaded);
+            strongFlowCache = new FlowCache(System.currentTimeMillis(), cached);
+            return cached;
+        }
+    }
+
+    private static class FlowCache {
+        private final long createdAtMillis;
+        private final Map<String, FlowContext> values;
+
+        private FlowCache(long createdAtMillis, Map<String, FlowContext> values) {
+            this.createdAtMillis = createdAtMillis;
+            this.values = values;
+        }
     }
 
     private List<QuantDailyQuoteEntity> toQuotes(List<CandidateQuoteRowDTO> rows) {

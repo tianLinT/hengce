@@ -27,7 +27,7 @@ from app.market_service import (
 )
 
 
-SUPPORTED_TYPES = {"STOCK", "ETF", "CONVERTIBLE_BOND", "INDEX"}
+SUPPORTED_TYPES = {"STOCK", "ETF", "CONVERTIBLE_BOND", "INDEX", "CONCEPT"}
 ADJUST_MAP = {"forward": "qfq", "backward": "hfq", "none": ""}
 BAOSTOCK_FAILURE_COOLDOWN_SECONDS = 300
 
@@ -83,6 +83,31 @@ class SecuritySyncDataService:
             loader=self._load_indexes,
         )
 
+    def concepts(self, force_refresh: bool = False) -> Dict[str, Any]:
+        """Return the independent concept-board universe used by the security center."""
+        return self._cached(
+            key="security-concepts",
+            ttl=CONFIG.market.security_industry_cache_seconds,
+            force_refresh=force_refresh,
+            loader=self._load_concepts,
+        )
+
+    def concept_constituents(
+        self, code: str, name: str = "", force_refresh: bool = False
+    ) -> Dict[str, Any]:
+        normalized_code = re.sub(r"[^A-Za-z0-9]", "", str(code or "")).upper()
+        if not normalized_code:
+            raise SecuritySyncDataError("概念代码不能为空")
+        normalized_name = str(name or "").strip()
+        return self._cached(
+            key=f"security-concept-constituents:{normalized_code}",
+            ttl=CONFIG.market.security_industry_cache_seconds,
+            force_refresh=force_refresh,
+            loader=lambda: self._load_concept_constituents(
+                normalized_code, normalized_name
+            ),
+        )
+
     def daily(
         self,
         symbol: str,
@@ -91,8 +116,11 @@ class SecuritySyncDataService:
         adjust_type: str,
         force_refresh: bool = False,
     ) -> Dict[str, Any]:
-        _, normalized_symbol = normalize_symbol(symbol)
         normalized_type = (security_type or "").strip().upper()
+        if normalized_type == "CONCEPT":
+            normalized_symbol = self._normalize_concept_symbol(symbol)
+        else:
+            _, normalized_symbol = normalize_symbol(symbol)
         normalized_adjust = (adjust_type or "forward").strip().lower()
         if normalized_type not in SUPPORTED_TYPES:
             raise SecuritySyncDataError("securityType仅支持STOCK、ETF、CONVERTIBLE_BOND或INDEX")
@@ -117,6 +145,14 @@ class SecuritySyncDataService:
                 force_refresh,
             ),
         )
+
+    @staticmethod
+    def _normalize_concept_symbol(symbol: str) -> str:
+        raw = str(symbol or "").strip().upper()
+        code = raw.split(".", 1)[1] if raw.startswith("CONCEPT.") else raw
+        if not re.fullmatch(r"BK\d{4}", code):
+            raise SecuritySyncDataError("概念标的代码必须为CONCEPT.BKxxxx")
+        return f"CONCEPT.{code}"
 
     def industries(
         self, industry_date: str = "", force_refresh: bool = False
@@ -481,6 +517,95 @@ class SecuritySyncDataService:
             "dataTime": now_text,
             "items": items,
             "warnings": ["指数主数据来自系统主要指数定义；行情仍走指数专用接口"],
+        }
+
+    def _load_concepts(self) -> Dict[str, Any]:
+        self._throttle()
+        frame = self._with_retries(ak.stock_board_concept_name_em)
+        if frame is None or frame.empty:
+            raise SecuritySyncDataError("AKShare未返回概念板块目录")
+        items = []
+        for _, row in frame.iterrows():
+            code = self._row_text(row, ["板块代码", "代码"])
+            name = self._row_text(row, ["板块名称", "名称"])
+            if not code or not name:
+                continue
+            items.append(
+                {
+                    "sectorCode": code.upper(),
+                    "sectorName": name,
+                    "sectorType": "概念",
+                    "quoteDate": str(date.today()),
+                    "latestPoint": self._row_number(row, ["最新价", "最新"]),
+                    "changePct": self._row_number(row, ["涨跌幅"]),
+                    "changeAmount": self._row_number(row, ["涨跌额"]),
+                    "amount": self._row_number(row, ["成交额"]),
+                    "riseCount": self._row_number(row, ["上涨家数"]),
+                    "fallCount": self._row_number(row, ["下跌家数"]),
+                    "flatCount": self._row_number(row, ["平盘家数"]),
+                }
+            )
+        if not items:
+            raise SecuritySyncDataError("AKShare概念板块目录不包含有效代码")
+        return {
+            "provider": "AKShare",
+            "source": "AKShare东方财富概念板块目录",
+            "dataTime": iso_datetime(datetime.now(self._zone)),
+            "items": items,
+            "warnings": [],
+        }
+
+    def _load_concept_constituents(self, code: str, name: str) -> Dict[str, Any]:
+        concept_name = name
+        if not concept_name:
+            catalog = self.concepts(force_refresh=False).get("items") or []
+            match = next(
+                (item for item in catalog if str(item.get("sectorCode", "")).upper() == code),
+                None,
+            )
+            concept_name = str(match.get("sectorName")) if match else ""
+        if not concept_name:
+            raise SecuritySyncDataError(f"AKShare未找到概念代码{code}对应的名称")
+        self._throttle()
+        frame = self._with_retries(
+            lambda: ak.stock_board_concept_cons_em(symbol=concept_name)
+        )
+        if frame is None or frame.empty:
+            raise SecuritySyncDataError(f"AKShare未返回{concept_name}概念成分")
+        items = []
+        for _, row in frame.iterrows():
+            raw_code = self._row_text(row, ["代码", "股票代码", "A股代码"])
+            if not raw_code:
+                continue
+            code_text = re.sub(r"\D", "", raw_code)[-6:]
+            if len(code_text) != 6:
+                continue
+            market = "SH" if code_text.startswith(("5", "6", "9")) else "BJ" if code_text.startswith(("4", "8")) else "SZ"
+            items.append(
+                {
+                    "code": code_text,
+                    "symbol": f"{code_text}.{market}",
+                    "securityName": self._row_text(row, ["名称", "股票简称", "A股简称"]) or code_text,
+                    "market": market,
+                    "sectorNames": concept_name,
+                    "quoteDate": str(date.today()),
+                    "lastPrice": self._row_number(row, ["最新价", "最新"]),
+                    "changePct": self._row_number(row, ["涨跌幅"]),
+                    "amount": self._row_number(row, ["成交额"]),
+                    "turnoverRate": self._row_number(row, ["换手率"]),
+                    "peRatio": self._row_number(row, ["市盈率-动态", "市盈率"]),
+                }
+            )
+        if not items:
+            raise SecuritySyncDataError(f"AKShare未返回{concept_name}有效概念成分")
+        return {
+            "provider": "AKShare",
+            "source": "AKShare东方财富概念板块成分",
+            "conceptCode": code,
+            "conceptName": concept_name,
+            "dataTime": iso_datetime(datetime.now(self._zone)),
+            "items": items,
+            "warnings": [],
         }
 
     def _load_industries(self, industry_date: str) -> Dict[str, Any]:
@@ -1480,6 +1605,12 @@ class SecuritySyncDataService:
         adjust_type: str,
         force_refresh: bool = False,
     ) -> Dict[str, Any]:
+        if security_type == "CONCEPT":
+            return self._load_concept_daily(
+                symbol=symbol,
+                count=count,
+                adjust_type=adjust_type,
+            )
         if security_type == "CONVERTIBLE_BOND":
             return self._load_convertible_bond_daily(
                 symbol=symbol,
@@ -1560,7 +1691,10 @@ class SecuritySyncDataService:
         failures = []
         best_result: Optional[Dict[str, Any]] = None
         best_latest: Optional[date] = None
-        seek_latest = self._should_seek_latest_bar(end)
+        # Batch history requests use the first valid historical provider. The
+        # multi-provider latest-date chase is reserved for explicit manual
+        # refreshes because it serializes three remote calls per symbol.
+        seek_latest = force_refresh and self._should_seek_latest_bar(end)
         for source, loader, volume_multiplier in loaders:
             try:
                 self._throttle()
@@ -1599,6 +1733,41 @@ class SecuritySyncDataService:
         raise SecuritySyncDataError(
             "全部AKShare日K来源均不可用（" + "，".join(failures) + "）"
         )
+
+    def _load_concept_daily(
+        self, symbol: str, count: int, adjust_type: str
+    ) -> Dict[str, Any]:
+        code = symbol.split(".", 1)[1]
+        # stock_board_concept_hist_em 接收概念名称，不接收 BKxxxx 代码。
+        # 目录接口同时返回代码和名称，因此先做一次代码到名称的解析，
+        # 保留对外统一使用 CONCEPT.BKxxxx 的标的编码。
+        catalog = self.concepts(force_refresh=False).get("items") or []
+        matched = next(
+            (item for item in catalog if str(item.get("sectorCode", "")).upper() == code.upper()),
+            None,
+        )
+        concept_name = str(matched.get("sectorName", "")).strip() if matched else ""
+        if not concept_name:
+            raise SecuritySyncDataError(f"AKShare未找到概念代码{code}对应的名称")
+        self._throttle()
+        frame = self._with_retries(
+            lambda: ak.stock_board_concept_hist_em(
+                symbol=concept_name, period="daily", start_date="19900101", end_date=f"{date.today():%Y%m%d}"
+            )
+        )
+        normalized = self._normalize_daily_frame(frame, 1.0)
+        if normalized.empty:
+            raise SecuritySyncDataError(f"AKShare概念板块{code}未返回日K")
+        result = self._daily_result(
+            symbol=symbol,
+            security_type="CONCEPT",
+            adjust_type="none",
+            source="AKShare东方财富概念板块日K",
+            frame=normalized,
+            count=count,
+        )
+        result["warnings"] = ["概念板块日K为不复权口径；复权参数仅用于兼容统一接口"]
+        return result
 
     def _load_index_daily(
         self,
@@ -1787,7 +1956,15 @@ class SecuritySyncDataService:
         count: int,
         force_refresh: bool,
     ) -> Dict[str, Any]:
-        if adjust_type != "forward" or not self._should_seek_latest_bar(target_date):
+        # Batch history sync deliberately skips the extra minute snapshot. It
+        # is an expensive best-effort enhancement for manual single-symbol
+        # syncs, while the historical provider data is sufficient for batch
+        # quality coverage.
+        if (
+            adjust_type != "forward"
+            or not force_refresh
+            or not self._should_seek_latest_bar(target_date)
+        ):
             return result
         items = list(result.get("items") or [])
         if items and items[-1].get("tradeDate") == str(target_date):

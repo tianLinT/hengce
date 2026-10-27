@@ -22,6 +22,9 @@ public class SecurityCoverageVO {
     private Integer industryMissingCount = 0;
     private Integer industryCount = 0;
     private BigDecimal industryCoveragePct = BigDecimal.ZERO;
+    private Integer conceptCoveredCount = 0;
+    private Integer conceptMissingCount = 0;
+    private BigDecimal conceptCoveragePct = BigDecimal.ZERO;
     private LocalDateTime latestMasterDataUpdateTime;
     private List<TypeCoverage> typeCoverages = new ArrayList<>();
 

@@ -27,6 +27,7 @@ import java.util.Collections;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.times;
@@ -78,7 +79,7 @@ class QuantDailyKlineSyncJobTest {
         when(marketService.fetchDailyKlinesForTask(any(QuantSecurityEntity.class), any(KlineQueryForm.class), eq(true)))
                 .thenThrow(new IllegalStateException("temporary source failure"))
                 .thenReturn(fetched);
-        when(marketService.persistDailyKlineBatch(any()))
+        when(marketService.persistDailyKlineBatch(anyList(), eq(false)))
                 .thenReturn(Collections.singletonMap(16L, new KlineSyncResultDTO(1500, 1500)));
         when(dataQualityService.startAsync()).thenReturn(true);
         ReflectionTestUtils.setField(job, "autoRetryCooldownMillis", 0L);
@@ -93,7 +94,47 @@ class QuantDailyKlineSyncJobTest {
         assertTrue(message.contains("自动排队日K质量复检"));
         verify(marketService, times(2)).fetchDailyKlinesForTask(
                 any(QuantSecurityEntity.class), any(KlineQueryForm.class), eq(true));
-        verify(marketService).persistDailyKlineBatch(any());
+        verify(marketService).persistDailyKlineBatch(anyList(), eq(false));
         verify(dataQualityService).startAsync();
+    }
+
+    @Test
+    void preparationFailureShouldFinishTaskInsteadOfLeavingItRunning() {
+        QuantKlineSyncTaskEntity task = new QuantKlineSyncTaskEntity();
+        task.setTaskId(2L);
+        task.setTaskType("RETRY_INCOMPLETE");
+        task.setTargetCount(1500);
+        task.setTaskStatus("RUNNING");
+        task.setTotalCount(0);
+        task.setStartTime(LocalDateTime.now());
+        when(taskDao.selectById(2L)).thenReturn(task);
+        when(securityDao.selectList(any())).thenThrow(new IllegalStateException("database unavailable"));
+
+        String message = ReflectionTestUtils.invokeMethod(job, "execute", 2L, true);
+
+        assertEquals("FAILED", task.getTaskStatus());
+        assertEquals(0, task.getTotalCount());
+        assertTrue(message.contains("同步任务准备失败"));
+        assertTrue(task.getFinishTime() != null);
+        verify(taskDao).updateById(task);
+        verify(marketService, times(0)).prepareDailyKlineSyncCalendar();
+    }
+
+    @Test
+    void retrySuggestionShouldClassifyCommonFailureTypes() {
+        QuantKlineSyncDetailEntity detail = new QuantKlineSyncDetailEntity();
+        detail.setSyncResult("FAILED");
+
+        detail.setErrorMessage("429 Too Many Requests");
+        assertTrue(QuantDailyKlineSyncJob.retrySuggestion(detail).contains("限流"));
+
+        detail.setErrorMessage("java.net.SocketTimeoutException: Read timed out");
+        assertTrue(QuantDailyKlineSyncJob.retrySuggestion(detail).contains("超时"));
+
+        detail.setErrorMessage("Communications link failure");
+        assertTrue(QuantDailyKlineSyncJob.retrySuggestion(detail).contains("数据库连接"));
+
+        detail.setErrorMessage("no data for symbol");
+        assertTrue(QuantDailyKlineSyncJob.retrySuggestion(detail).contains("行情"));
     }
 }

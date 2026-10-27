@@ -9,6 +9,53 @@ from app.market_service import normalize_symbol
 
 
 class SecuritySyncDataServiceTest(unittest.TestCase):
+    def test_concept_symbol_accepts_independent_board_code(self):
+        self.assertEqual(
+            "CONCEPT.BK0877",
+            SecuritySyncDataService._normalize_concept_symbol("CONCEPT.BK0877"),
+        )
+        with self.assertRaises(SecuritySyncDataError):
+            SecuritySyncDataService._normalize_concept_symbol("600000.SH")
+
+    def test_concept_catalog_and_constituents_are_normalized(self):
+        service = SecuritySyncDataService()
+        catalog = pd.DataFrame([
+            {"板块代码": "BK0877", "板块名称": "PCB", "最新价": 123.4, "涨跌幅": 1.2},
+        ])
+        constituents = pd.DataFrame([
+            {"代码": "000001", "名称": "平安银行", "最新价": 10.2, "涨跌幅": 0.3},
+        ])
+        with patch.object(service, "_with_retries", side_effect=[catalog, constituents]), \
+                patch.object(service, "_throttle"):
+            result = service._load_concepts()
+            self.assertEqual("BK0877", result["items"][0]["sectorCode"])
+            result = service._load_concept_constituents("BK0877", "PCB")
+        self.assertEqual("000001.SZ", result["items"][0]["symbol"])
+        self.assertEqual("PCB", result["conceptName"])
+
+    def test_concept_daily_uses_unadjusted_board_history(self):
+        service = SecuritySyncDataService()
+        catalog = {"items": [{"sectorCode": "BK0877", "sectorName": "PCB"}]}
+        frame = pd.DataFrame([
+            {"日期": "2026-10-13", "开盘": 100, "收盘": 102, "最高": 103,
+             "最低": 99, "成交量": 1000, "成交额": 200000},
+        ])
+        with patch.object(service, "concepts", return_value=catalog), \
+                patch.object(service, "_with_retries", return_value=frame), \
+                patch.object(service, "_throttle"):
+            result = service._load_concept_daily("CONCEPT.BK0877", 60, "forward")
+        self.assertEqual("CONCEPT", result["securityType"])
+        self.assertEqual("none", result["adjustType"])
+        self.assertEqual(1, len(result["items"]))
+
+    def test_daily_routes_concept_symbols_to_concept_loader(self):
+        service = SecuritySyncDataService()
+        expected = {"items": [{"tradeDate": "2026-10-13"}]}
+        with patch.object(service, "_cached", return_value=expected) as cached:
+            result = service.daily("CONCEPT.BK0877", "CONCEPT", 60, "forward")
+        self.assertEqual(expected, result)
+        self.assertEqual("CONCEPT.BK0877", cached.call_args.kwargs["key"].split(":")[1])
+
     def test_financial_disclosures_keep_only_actual_dates(self):
         frame = pd.DataFrame(
             [
@@ -151,7 +198,7 @@ class SecuritySyncDataServiceTest(unittest.TestCase):
             service, "_get_szse_name_change_events", return_value=events
         ):
             result = service._load_baostock_status_histories(
-                ["000001.SZ", "600000.SH"], date(2022, 1, 1), date(2022, 12, 31)
+                ["000001.SZ", "430001.BJ"], date(2022, 1, 1), date(2022, 12, 31)
             )
 
         self.assertEqual("EXCHANGE", result["provider"])
@@ -159,7 +206,7 @@ class SecuritySyncDataServiceTest(unittest.TestCase):
         self.assertEqual(1, result["failedCount"])
         self.assertEqual("SZSE", result["items"][0]["provider"])
         self.assertFalse(result["items"][0]["segments"][0]["stFlag"])
-        self.assertIn("上交所", result["items"][1]["error"])
+        self.assertIn("北交所", result["items"][1]["error"])
 
     def test_baostock_login_failure_opens_circuit_for_following_batches(self):
         login = type("LoginResult", (), {"error_code": "1001", "error_msg": "blocked"})()

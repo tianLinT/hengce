@@ -42,8 +42,8 @@ class QuantStrategyVersionServiceTest {
 
         assertFalse(result.get(0).getActivationAllowed());
         assertTrue(result.get(0).getActivationBlockReason().contains("尚未通过"));
-        assertTrue(result.get(1).getActivationAllowed());
-        assertTrue(result.get(1).getActivationBlockReason().contains("人工确认风险"));
+        assertFalse(result.get(1).getActivationAllowed());
+        assertTrue(result.get(1).getActivationBlockReason().contains("禁止启用"));
         assertTrue(result.get(2).getActivationAllowed());
     }
 
@@ -60,17 +60,15 @@ class QuantStrategyVersionServiceTest {
     }
 
     @Test
-    void activateShouldAllowFailedVersionAfterManualRiskConfirmation() {
+    void activateShouldRejectFailedVersionEvenAfterFrontendConfirmation() {
         QuantStrategyVersionEntity failed = version(2L, false, QuantStrategyVersionService.VALIDATION_FAILED);
-        QuantStrategyVersionEntity oldActive = version(1L, true, QuantStrategyVersionService.VALIDATION_LEGACY_ACTIVE);
         when(strategyVersionDao.selectById(2L)).thenReturn(failed);
-        when(strategyVersionDao.selectList(any())).thenReturn(Collections.singletonList(oldActive));
 
         ResponseDTO<String> response = service.activate(2L);
 
-        assertTrue(response.getOk());
-        verify(strategyVersionDao, times(2)).updateById(any());
-        verify(factorConfigService).applyVersion(failed);
+        assertFalse(response.getOk());
+        verify(strategyVersionDao, never()).updateById(any());
+        verify(factorConfigService, never()).applyVersion(any());
     }
 
     @Test

@@ -1,6 +1,7 @@
 package net.lab1024.sa.admin.module.business.quant.market.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantDailyQuoteSummaryDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantForwardBenchmarkDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import org.apache.ibatis.annotations.Insert;
@@ -46,6 +47,27 @@ public interface QuantDailyQuoteDao extends BaseMapper<QuantDailyQuoteEntity> {
                                                                @Param("tradeDate") LocalDate tradeDate,
                                                                @Param("count") int count);
 
+    /**
+     * 批量读取实时行情计算均线所需的历史K线。
+     *
+     * <p>实时行情原先按标的逐只查询最近59根K线，候选池较大时会产生明显的
+     * N+1 数据库往返。这里按一批标的和日期范围一次读取，服务层再按标的分组，
+     * 保持原有均线口径不变。</p>
+     */
+    @Select({"<script>",
+            "SELECT q.security_id, q.trade_date, q.close_price",
+            "FROM t_quant_daily_quote q FORCE INDEX (idx_quant_daily_quote_security_adjust_date)",
+            "WHERE q.adjust_type = #{adjustType}",
+            "AND q.security_id IN <foreach collection='securityIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
+            "AND q.trade_date &gt;= #{startDate}",
+            "AND q.trade_date &lt;= #{endDate}",
+            "ORDER BY q.security_id, q.trade_date DESC",
+            "</script>"})
+    List<QuantDailyQuoteEntity> selectRealtimeHistoryBatch(@Param("securityIds") List<Long> securityIds,
+                                                             @Param("adjustType") String adjustType,
+                                                             @Param("startDate") LocalDate startDate,
+                                                             @Param("endDate") LocalDate endDate);
+
     /** 全量质量巡检按小批标的一次读取，避免逐只往返数据库。 */
     @Select({"<script>",
             "SELECT q.* FROM t_quant_daily_quote q FORCE INDEX (idx_quant_daily_quote_security_adjust_date)",
@@ -55,6 +77,18 @@ public interface QuantDailyQuoteDao extends BaseMapper<QuantDailyQuoteEntity> {
             "</script>"})
     List<QuantDailyQuoteEntity> selectQualityCheckQuotes(@Param("securityIds") List<Long> securityIds,
                                                           @Param("adjustType") String adjustType);
+
+    /** 标的中心列表按当前页批量读取真实日K落库情况，避免质量巡检表未刷新导致“最新日K”显示滞后。 */
+    @Select({"<script>",
+            "SELECT q.security_id AS securityId, COUNT(*) AS actualCount,",
+            "MIN(q.trade_date) AS earliestDate, MAX(q.trade_date) AS latestDate",
+            "FROM t_quant_daily_quote q FORCE INDEX (idx_quant_daily_quote_security_adjust_date)",
+            "WHERE q.adjust_type = #{adjustType}",
+            "AND q.security_id IN <foreach collection='securityIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
+            "GROUP BY q.security_id",
+            "</script>"})
+    List<QuantDailyQuoteSummaryDTO> selectQuoteSummariesBySecurityIds(@Param("securityIds") List<Long> securityIds,
+                                                                       @Param("adjustType") String adjustType);
 
     @Select({"<script>",
             "SELECT q.* FROM t_quant_daily_quote q FORCE INDEX (idx_quant_daily_quote_security_adjust_date)",

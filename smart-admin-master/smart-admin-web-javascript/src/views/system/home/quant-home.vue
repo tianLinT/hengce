@@ -11,6 +11,9 @@
         <a-tooltip title="刷新工作台数据"><a-button :loading="loading" @click="loadDashboard"><ReloadOutlined /></a-button></a-tooltip>
       </div>
     </header>
+    <a-alert v-if="dashboardError" class="dashboard-error" type="warning" show-icon :message="dashboardError">
+      <template #action><a-button size="small" @click="loadDashboard">重新加载</a-button></template>
+    </a-alert>
 
     <section class="trade-status-rail">
       <article v-for="item in statusRail" :key="item.label" :class="item.tone">
@@ -169,8 +172,15 @@
   const userStore = useUserStore();
   const simpleImage = Empty.PRESENTED_IMAGE_SIMPLE;
   const loading = ref(false);
+  const dashboardError = ref('');
   const pageMounted = ref(false);
   const lastUpdated = ref('');
+  function dashboardCacheKey() {
+    const userKey = userStore.employeeId || userStore.loginName || 'anonymous';
+    return `quant-dashboard-cache-v1:${userKey}`;
+  }
+  let dashboardRequestVersion = 0;
+  let lastDashboardLoadedAt = 0;
   const indexQuotes = ref([]);
   const strategyVersions = ref([]);
   const watchlistGroups = ref([]);
@@ -305,15 +315,69 @@
   ];
 
   async function loadDashboard() {
+    if (loading.value) return;
+    const currentRequestVersion = ++dashboardRequestVersion;
     loading.value = true;
-    const results = await Promise.allSettled([quantDecisionApi.getOverview(false), quantApi.getIndexQuotes(), quantDecisionApi.listStrategyVersions(), quantApi.listWatchlistGroups(), quantMonitorApi.overview()]);
-    if (results[0].status === 'fulfilled') Object.assign(portfolio, results[0].value.data || {});
-    if (results[1].status === 'fulfilled') indexQuotes.value = results[1].value.data || [];
-    if (results[2].status === 'fulfilled') strategyVersions.value = results[2].value.data || [];
-    if (results[3].status === 'fulfilled') watchlistGroups.value = results[3].value.data || [];
-    if (results[4].status === 'fulfilled') Object.assign(monitor, results[4].value.data || {});
-    lastUpdated.value = new Date().toISOString();
-    loading.value = false;
+    dashboardError.value = '';
+    try {
+      // Local portfolio/strategy data renders first. Index and monitor endpoints
+      // probe third-party data sources and must not hold the first screen open.
+      const results = await Promise.allSettled([
+        quantDecisionApi.getOverview(false),
+        quantDecisionApi.listStrategyVersions(),
+        quantApi.listWatchlistGroups(),
+      ]);
+      if (currentRequestVersion !== dashboardRequestVersion) return;
+      if (results[0].status === 'fulfilled') Object.assign(portfolio, results[0].value.data || {});
+      if (results[1].status === 'fulfilled') strategyVersions.value = results[1].value.data || [];
+      if (results[2].status === 'fulfilled') watchlistGroups.value = results[2].value.data || [];
+      const failedCount = results.filter((item) => item.status === 'rejected').length;
+      dashboardError.value = failedCount ? `工作台有 ${failedCount} 项数据暂未更新，当前继续显示上一次结果。` : '';
+      lastUpdated.value = new Date().toISOString();
+      lastDashboardLoadedAt = Date.now();
+      persistDashboardCache();
+      // These requests are intentionally detached from the first-screen load.
+      Promise.allSettled([quantApi.getIndexQuotes(), quantMonitorApi.overview()]).then((backgroundResults) => {
+        if (currentRequestVersion !== dashboardRequestVersion) return;
+        if (backgroundResults[0].status === 'fulfilled') indexQuotes.value = backgroundResults[0].value.data || [];
+        if (backgroundResults[1].status === 'fulfilled') Object.assign(monitor, backgroundResults[1].value.data || {});
+        const backgroundFailures = backgroundResults.filter((item) => item.status === 'rejected').length;
+        if (backgroundFailures && !dashboardError.value) dashboardError.value = `行情或运行监控有 ${backgroundFailures} 项数据暂未更新，当前继续显示本地数据。`;
+        persistDashboardCache();
+      });
+    } finally {
+      if (currentRequestVersion === dashboardRequestVersion) loading.value = false;
+    }
+  }
+  function persistDashboardCache() {
+    try {
+      sessionStorage.setItem(dashboardCacheKey(), JSON.stringify({
+        savedAt: Date.now(),
+        indexQuotes: indexQuotes.value,
+        strategyVersions: strategyVersions.value,
+        watchlistGroups: watchlistGroups.value,
+        portfolio: { ...portfolio, positions: portfolio.positions || [] },
+        monitor: { ...monitor, alerts: monitor.alerts || [] },
+        lastUpdated: lastUpdated.value,
+      }));
+    } catch (e) {
+      // Storage may be unavailable in private browsing; the live request still works.
+    }
+  }
+  function restoreDashboardCache() {
+    try {
+      const cached = JSON.parse(sessionStorage.getItem(dashboardCacheKey()) || 'null');
+      if (!cached || Date.now() - Number(cached.savedAt || 0) > 5 * 60 * 1000) return;
+      indexQuotes.value = cached.indexQuotes || [];
+      strategyVersions.value = cached.strategyVersions || [];
+      watchlistGroups.value = cached.watchlistGroups || [];
+      Object.assign(portfolio, cached.portfolio || {});
+      Object.assign(monitor, cached.monitor || {});
+      lastUpdated.value = cached.lastUpdated || '';
+      lastDashboardLoadedAt = Number(cached.savedAt || 0);
+    } catch (e) {
+      // Ignore malformed or unavailable cache and fall back to the live request.
+    }
   }
   function go(path) { router.push(path); }
   function numeric(value) { return Number(value || 0); }
@@ -340,12 +404,19 @@
     if (minutes < 15 * 60) return { name: '下午盘中', hint: '关注尾盘确认和资金变化', tone: 'ok' };
     return { name: '收盘复盘', hint: '适合同步日K、回测和候选池筛选', tone: 'info' };
   }
-  onMounted(async () => { await loadDashboard(); pageMounted.value = true; });
-  onActivated(() => { if (pageMounted.value) loadDashboard(); });
+  onMounted(async () => {
+    restoreDashboardCache();
+    await loadDashboard();
+    pageMounted.value = true;
+  });
+  onActivated(() => {
+    if (pageMounted.value && Date.now() - lastDashboardLoadedAt > 30_000) loadDashboard();
+  });
 </script>
 
 <style scoped lang="less">
   .quant-home { min-height: 100%; padding: 20px 24px 36px; background: #f4f6f8; color: #20242a; }
+  .dashboard-error { margin-top: 12px; }
   .workspace-header { min-height: 112px; padding: 22px 24px; border-top: 4px solid #c61f2f; background: #fff; display: flex; align-items: center; justify-content: space-between; gap: 24px; }
   .kicker { color: #b42330; font-size: 11px; font-weight: 700; letter-spacing: 1.2px; }
   .workspace-header h1 { margin: 5px 0 4px; font-size: 24px; line-height: 1.35; letter-spacing: 0; }

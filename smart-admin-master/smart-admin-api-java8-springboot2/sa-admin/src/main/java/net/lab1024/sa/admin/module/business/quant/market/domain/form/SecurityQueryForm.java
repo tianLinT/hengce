@@ -15,6 +15,9 @@ public class SecurityQueryForm extends PageParam {
     private String market;
     @Schema(description = "所属行业，支持精确筛选")
     private String industryName;
+    @Length(max = 100, message = "概念搜索词最多100个字符")
+    @Schema(description = "相关概念，支持模糊筛选；多个概念以逗号分隔")
+    private String conceptKeyword;
     @Schema(description = "风格标签：MAIN_BOARD/CHINEXT/STAR/BSE/ETF/CONVERTIBLE_BOND/OTHER")
     private String styleTag;
     @Schema(description = "COMPLETE/INSUFFICIENT_HISTORY/MISSING_LATEST/MIDDLE_GAP/PRICE_ANOMALY/SYNC_FAILED/UNCHECKED")

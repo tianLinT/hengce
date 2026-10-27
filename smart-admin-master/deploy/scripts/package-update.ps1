@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('all', 'backend', 'backend-pc', 'backend-pc-akshare', 'pc', 'mobile', 'akshare')]
+    [ValidateSet('all', 'backend', 'backend-pc', 'backend-pc-akshare', 'pc', 'mobile', 'akshare', 'ops')]
     [string]$Component = 'all',
     [switch]$IncludeSql
 )
@@ -15,6 +15,22 @@ $manifestLines = New-Object System.Collections.Generic.List[string]
 $manifestLines.Add("component=$Component")
 $manifestLines.Add("createdAt=$([DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss'))")
 $manifestLines.Add("root=$root")
+$sourceCommit = 'unavailable'
+$sourceBranch = 'unavailable'
+$sourceDirty = 'unknown'
+try {
+    $commitOutput = @(& git -C $root rev-parse HEAD 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $commitOutput.Count -gt 0) { $sourceCommit = $commitOutput[0].Trim() }
+    $branchOutput = @(& git -C $root branch --show-current 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $branchOutput.Count -gt 0) { $sourceBranch = $branchOutput[0].Trim() }
+    $statusOutput = @(& git -C $root status --porcelain=v1 2>$null)
+    if ($LASTEXITCODE -eq 0) { $sourceDirty = if ($statusOutput.Count -gt 0) { 'true' } else { 'false' } }
+} catch {
+    Write-Warning "Git metadata is unavailable: $($_.Exception.Message)"
+}
+$manifestLines.Add("sourceCommit=$sourceCommit")
+$manifestLines.Add("sourceBranch=$sourceBranch")
+$manifestLines.Add("sourceDirty=$sourceDirty")
 
 function Add-ManifestPath {
     param(
@@ -53,6 +69,11 @@ if ($Component -in @('all', 'pc', 'backend-pc', 'backend-pc-akshare')) {
     if (-not (Test-Path (Join-Path $pc 'index.html'))) { throw 'PC artifact is missing. Run prepare-local.ps1 first.' }
     Copy-Item $pc (Join-Path $stage 'pc') -Recurse
     Add-ManifestPath 'pc' $pc
+    $nginxConfig = Join-Path $deploy 'nginx\default.conf'
+    if (-not (Test-Path $nginxConfig)) { throw 'Nginx config is missing.' }
+    New-Item -ItemType Directory -Path (Join-Path $stage 'nginx') -Force | Out-Null
+    Copy-Item $nginxConfig (Join-Path $stage 'nginx\default.conf')
+    Add-ManifestPath 'nginx/default.conf' $nginxConfig
 }
 
 if ($Component -in @('all', 'mobile')) {
@@ -60,6 +81,18 @@ if ($Component -in @('all', 'mobile')) {
     if (-not (Test-Path (Join-Path $mobile 'index.html'))) { throw 'Mobile artifact is missing. Run prepare-local.ps1 first.' }
     Copy-Item $mobile (Join-Path $stage 'mobile') -Recurse
     Add-ManifestPath 'mobile' $mobile
+}
+
+if ($Component -eq 'all') {
+    $miniprogramTarget = Join-Path $stage 'miniprogram'
+    New-Item -ItemType Directory -Path $miniprogramTarget -Force | Out-Null
+    Copy-Item (Join-Path $root 'smart-admin-miniprogram\src') (Join-Path $miniprogramTarget 'src') -Recurse
+    foreach ($name in @('package.json', 'package-lock.json', 'project.config.json', 'project.private.config.json', 'vite.config.js', 'index.html', 'README.md')) {
+        $source = Join-Path $root "smart-admin-miniprogram\$name"
+        if (Test-Path $source) { Copy-Item $source $miniprogramTarget }
+    }
+    Add-ManifestPath 'miniprogram-source' $miniprogramTarget
+    $manifestLines.Add('miniprogram=source-only; local node_modules/uni build was unavailable, build and upload to WeChat separately')
 }
 
 if ($Component -in @('all', 'akshare', 'backend-pc-akshare')) {
@@ -74,12 +107,34 @@ if ($Component -in @('all', 'akshare', 'backend-pc-akshare')) {
     Add-ManifestPath 'akshare' $akshareTarget
 }
 
+if ($Component -in @('all', 'ops')) {
+    $opsTarget = Join-Path $stage 'ops'
+    New-Item -ItemType Directory -Path $opsTarget -Force | Out-Null
+    foreach ($opsName in @('apply-update.sh', 'apply-sql-upgrade.sh', 'ops-alert-check.sh')) {
+        $opsSource = Join-Path $deploy "scripts\$opsName"
+        if (-not (Test-Path $opsSource)) { throw "Ops script is missing: $opsName" }
+        Copy-Item $opsSource (Join-Path $opsTarget $opsName)
+        Add-ManifestPath "ops/$opsName" $opsSource
+    }
+}
+
 if ($IncludeSql) {
     $sqlTarget = Join-Path $stage 'sql'
     New-Item -ItemType Directory -Path $sqlTarget -Force | Out-Null
     $sqlNames = @(
+        'quant_sql_upgrade_record_upgrade.sql',
         '20260903_quant_candidate_drift_monitor_upgrade.sql',
-        '20260903_quant_intraday_replay_metrics_upgrade.sql'
+        '20260903_quant_intraday_replay_metrics_upgrade.sql',
+        '20260908_quant_close_confirmation_job_upgrade.sql',
+        '20260920_quant_research_forward_run.sql',
+        '20260920_quant_research_portfolio_snapshot.sql',
+        '20260921_quant_research_promotion_review.sql',
+        '20260922_quant_candidate_manual_review.sql',
+        '20260922_quant_pattern_manual_review.sql',
+        '20260922_quant_pattern_manual_review_forward.sql',
+        '20261010_quant_pattern_sample_task.sql',
+        '20261010_quant_pattern_sample_menu.sql',
+        'quant_concept_constituent_sync_upgrade.sql'
     )
     foreach ($sqlName in $sqlNames) {
         $sqlSource = Join-Path $root "sql\$sqlName"
@@ -94,6 +149,18 @@ if ($IncludeSql) {
 $manifestLines.Add('deployHint=bash scripts/apply-update.sh /opt/hengce-quant/deploy/<package>.tar.gz')
 $manifestLines.Add('verifyHint=bash scripts/post-deploy-verify.sh --public-url https://hengce.cloud')
 
+$releaseNotes = Join-Path $root 'docs\发布记录-20261015-V63概念板块与智能研判前向路径.md'
+if (Test-Path $releaseNotes) {
+    Copy-Item $releaseNotes (Join-Path $stage 'RELEASE_NOTES.md')
+    Add-ManifestPath 'release-notes' $releaseNotes
+}
+
+$serverCommands = Join-Path $deploy 'SERVER_COMMANDS-20261015-V63.md'
+if (Test-Path $serverCommands) {
+    Copy-Item $serverCommands (Join-Path $stage 'SERVER_COMMANDS.md')
+    Add-ManifestPath 'server-commands' $serverCommands
+}
+
 [System.IO.File]::WriteAllText(
     (Join-Path $stage 'manifest.txt'),
     (($manifestLines -join "`n") + "`n"),
@@ -104,4 +171,13 @@ New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
 if (Test-Path $archive) { Remove-Item -LiteralPath $archive -Force }
 tar.exe -czf $archive -C $releaseRoot 'hengce-update'
 if ($LASTEXITCODE -ne 0) { throw "Archive creation failed with exit code $LASTEXITCODE" }
+$archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+$checksumPath = "$archive.sha256"
+[System.IO.File]::WriteAllText(
+    $checksumPath,
+    "$archiveHash  $(Split-Path $archive -Leaf)`n",
+    (New-Object System.Text.UTF8Encoding($false))
+)
 Write-Host "Update package created: $archive" -ForegroundColor Green
+Write-Host "SHA-256: $archiveHash" -ForegroundColor Green
+Write-Host "Checksum file: $checksumPath" -ForegroundColor Green

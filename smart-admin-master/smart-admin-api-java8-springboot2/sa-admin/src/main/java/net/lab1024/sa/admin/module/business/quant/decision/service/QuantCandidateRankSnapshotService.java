@@ -13,6 +13,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -36,17 +37,27 @@ public class QuantCandidateRankSnapshotService {
             return new HistoryResult(Collections.emptyMap(), true);
         }
         Map<Long, List<QuantCandidateRankSnapshotEntity>> result = new LinkedHashMap<>();
+        Set<Long> requestedIds = securityIds.stream().filter(item -> item != null)
+                .collect(Collectors.toSet());
+        LocalDate startDate = quoteDate.minusDays(90);
         try {
             for (int from = 0; from < securityIds.size(); from += BATCH_SIZE) {
                 List<Long> batch = securityIds.subList(from, Math.min(from + BATCH_SIZE, securityIds.size()));
                 List<QuantCandidateRankSnapshotEntity> rows = snapshotDao.selectHistory(
-                        safeOwner(ownerId), strategyKey, securityType, quoteDate.minusDays(90),
+                        safeOwner(ownerId), strategyKey, securityType, startDate,
                         quoteDate.minusDays(1), batch);
                 if (rows == null) continue;
                 for (QuantCandidateRankSnapshotEntity row : rows) {
+                    // DAO 已按候选集合和日期过滤，服务层再挡一次脏快照，避免污染连续性和换手惩罚。
+                    if (row == null || row.getSecurityId() == null || !requestedIds.contains(row.getSecurityId())
+                            || row.getQuoteDate() == null || row.getQuoteDate().isBefore(startDate)
+                            || !row.getQuoteDate().isBefore(quoteDate)) {
+                        continue;
+                    }
                     result.computeIfAbsent(row.getSecurityId(), key -> new ArrayList<>()).add(row);
                 }
             }
+            result.values().forEach(this::sortHistoryRows);
             return new HistoryResult(result, true);
         } catch (Exception e) {
             log.warn("load candidate rank history failed, stability ranking degraded", e);
@@ -106,6 +117,14 @@ public class QuantCandidateRankSnapshotService {
 
     private Long safeOwner(Long ownerId) {
         return ownerId == null ? 0L : ownerId;
+    }
+
+    /** DAO 当前按日期倒序返回，但服务层不依赖存储排序，确保第一条永远是最近快照。 */
+    private void sortHistoryRows(List<QuantCandidateRankSnapshotEntity> rows) {
+        rows.sort(Comparator.comparing(QuantCandidateRankSnapshotEntity::getQuoteDate,
+                        Comparator.reverseOrder())
+                .thenComparing(QuantCandidateRankSnapshotEntity::getSnapshotId,
+                        Comparator.nullsLast(Comparator.reverseOrder())));
     }
 
     /** 最新一批系统正式候选，供盘中主动监控复用；快照表不可用时明确降级。 */

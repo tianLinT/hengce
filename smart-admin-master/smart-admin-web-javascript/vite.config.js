@@ -67,10 +67,19 @@ export default {
         entryFileNames: 'js/[name]-[hash].js',
         assetFileNames: '[ext]/[name]-[hash].[ext]',
         manualChunks(id) {
-          //静态资源分拆打包
-          if (id.includes('node_modules')) {
-            return id.toString().split('node_modules/')[1].split('/')[0].toString();
-          }
+          // pnpm nests packages below .pnpm/<package>/node_modules. The old
+          // split used '.pnpm' as the chunk name and bundled every dependency
+          // into one large file. Resolve the actual package name instead.
+          const normalizedId = id.replace(/\\/g, '/');
+          const packageMatch = normalizedId.match(/node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?((?:@[^/]+\/)?[^/]+)/);
+          if (!packageMatch) return undefined;
+          const packageName = packageMatch[1];
+          if (packageName === 'vue' || packageName === 'vue-router' || packageName === 'pinia' || packageName === 'vue-i18n'
+            || packageName === 'vue-demi' || packageName === '@vue/devtools-api') return 'vendor-vue';
+          if (packageName === 'ant-design-vue' || packageName.startsWith('@ant-design/')) return 'vendor-antd';
+          if (packageName === 'echarts' || packageName === 'zrender') return 'vendor-charts';
+          if (packageName.startsWith('@wangeditor/') || packageName === 'highlight.js' || packageName === 'diff' || packageName === 'diff2html') return 'vendor-editor';
+          return `vendor-${packageName.replace(/^@/, '').replace(/[\\/]+/g, '-')}`;
         },
       },
     },

@@ -12,8 +12,10 @@ import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSync
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDataQualityDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantTradeCalendarDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.KlineSyncResultDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.KlineFetchResultDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantDailyQuoteSummaryDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDataResultDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowInstrumentDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
@@ -53,6 +55,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -80,6 +83,8 @@ public class QuantMarketService {
     @Resource
     private QuantDataQualityDao dataQualityDao;
     @Resource
+    private QuantTradeCalendarDao tradeCalendarDao;
+    @Resource
     private TickFlowClient tickFlowClient;
     @Resource
     private QuantSecurityDataClient securityDataClient;
@@ -97,8 +102,12 @@ public class QuantMarketService {
     public ResponseDTO<PageResult<SecurityVO>> query(SecurityQueryForm form) {
         Page<QuantSecurityEntity> page = new Page<>(form.getPageNum(), form.getPageSize());
         LambdaQueryWrapper<QuantSecurityEntity> wrapper = new LambdaQueryWrapper<>();
+        // 概念板块是独立行情标的：仅在未指定概念类型/风格时从股票主池排除。
+        // 之前只要 securityType 为空就无条件排除 CONCEPT，导致选择“风格=概念板块”仍返回空列表。
+        boolean includeConcept = "CONCEPT".equals(form.getSecurityType()) || "CONCEPT".equals(form.getStyleTag());
         wrapper.eq(QuantSecurityEntity::getDeletedFlag, false)
                 .ne(QuantSecurityEntity::getSecurityType, "CONVERTIBLE_BOND")
+                .ne(!includeConcept && StringUtils.isBlank(form.getSecurityType()), QuantSecurityEntity::getSecurityType, "CONCEPT")
                 .eq(!Boolean.TRUE.equals(form.getIncludeInactive()), QuantSecurityEntity::getListedFlag, true)
                 .and(StringUtils.isNotBlank(form.getSearchWord()), w -> w
                         .like(QuantSecurityEntity::getSymbol, form.getSearchWord())
@@ -107,13 +116,38 @@ public class QuantMarketService {
                 .eq(StringUtils.isNotBlank(form.getSecurityType()), QuantSecurityEntity::getSecurityType, form.getSecurityType())
                 .eq(StringUtils.isNotBlank(form.getMarket()), QuantSecurityEntity::getMarket, form.getMarket())
                 .eq(StringUtils.isNotBlank(form.getIndustryName()), QuantSecurityEntity::getIndustryName, form.getIndustryName())
-                .eq(StringUtils.isNotBlank(form.getStyleTag()), QuantSecurityEntity::getStyleTag, form.getStyleTag())
                 .last("ORDER BY CASE WHEN listed_flag = 1 THEN 0 ELSE 1 END, CASE " +
                         "WHEN security_type = 'STOCK' AND (style_tag = 'MAIN_BOARD' OR code REGEXP '^(000|001|002|003|600|601|603|605)[0-9]{3}$') THEN 0 " +
                         "WHEN security_type = 'STOCK' THEN 1 " +
                         "WHEN security_type = 'ETF' THEN 2 " +
                         "WHEN security_type = 'CONVERTIBLE_BOND' THEN 3 " +
                         "WHEN security_type = 'INDEX' THEN 4 ELSE 5 END, symbol ASC");
+        if (StringUtils.isNotBlank(form.getStyleTag())) {
+            if ("CONCEPT".equals(form.getStyleTag())) {
+                // 兼容早期已落库但 style_tag 尚未回填的独立概念标的。
+                wrapper.and(w -> w.eq(QuantSecurityEntity::getStyleTag, "CONCEPT")
+                        .or().eq(QuantSecurityEntity::getSecurityType, "CONCEPT"));
+            } else {
+                wrapper.eq(QuantSecurityEntity::getStyleTag, form.getStyleTag());
+            }
+        }
+        // 支持“PCB/存储芯片”这类多概念输入，按任一概念命中；独立概念标的的 concept_names
+        // 保存的是单个板块名称，不能把整段输入作为一个模糊词查询。
+        if (StringUtils.isNotBlank(form.getConceptKeyword())) {
+            List<String> conceptKeywords = Arrays.stream(form.getConceptKeyword().split("[,，/、\\s]+"))
+                    .map(StringUtils::trim)
+                    .filter(StringUtils::isNotBlank)
+                    .distinct()
+                    .collect(Collectors.toList());
+            if (!conceptKeywords.isEmpty()) {
+                wrapper.and(w -> {
+                    for (int i = 0; i < conceptKeywords.size(); i++) {
+                        if (i > 0) w.or();
+                        w.like(QuantSecurityEntity::getConceptNames, conceptKeywords.get(i));
+                    }
+                });
+            }
+        }
         if ("UNCHECKED".equals(form.getQualityStatus())) {
             wrapper.apply("NOT EXISTS (SELECT 1 FROM t_quant_data_quality q WHERE q.security_id = t_quant_security.security_id AND q.adjust_type = 'forward')");
         } else if (StringUtils.isNotBlank(form.getQualityStatus())) {
@@ -128,12 +162,17 @@ public class QuantMarketService {
                     .in(QuantDataQualityEntity::getSecurityId, securityIds)
                     .eq(QuantDataQualityEntity::getAdjustType, ADJUST_FORWARD)).stream()
                     .collect(Collectors.toMap(QuantDataQualityEntity::getSecurityId, Function.identity(), (a, b) -> a));
+            Map<Long, QuantDailyQuoteSummaryDTO> quoteSummaryMap = dailyQuoteDao
+                    .selectQuoteSummariesBySecurityIds(securityIds, ADJUST_FORWARD).stream()
+                    .collect(Collectors.toMap(QuantDailyQuoteSummaryDTO::getSecurityId, Function.identity(), (a, b) -> a));
+            LocalDate latestTradingDate = tradeCalendarDao.selectLatestTradingDate();
             for (SecurityVO security : result.getList()) {
                 applyMasterDataStatusLabel(security);
                 QuantDataQualityEntity quality = qualityMap.get(security.getSecurityId());
                 if (quality == null) {
                     security.setQualityStatus("UNCHECKED");
                     security.setQualityStatusLabel("未检查");
+                    applyActualDailyQuoteSummary(security, quoteSummaryMap.get(security.getSecurityId()), latestTradingDate);
                     continue;
                 }
                 security.setQualityStatus(quality.getQualityStatus());
@@ -151,6 +190,7 @@ public class QuantMarketService {
                 security.setCalendarSource(quality.getCalendarSource());
                 security.setQualityProblemReason(quality.getProblemReason());
                 security.setQualityCheckTime(quality.getCheckTime());
+                applyActualDailyQuoteSummary(security, quoteSummaryMap.get(security.getSecurityId()), latestTradingDate);
             }
         }
         return ResponseDTO.ok(result);
@@ -219,7 +259,8 @@ public class QuantMarketService {
         List<QuantSecurityEntity> securities = securityDao.selectList(new LambdaQueryWrapper<QuantSecurityEntity>()
                 .eq(QuantSecurityEntity::getDeletedFlag, false)
                 .eq(QuantSecurityEntity::getListedFlag, true)
-                .ne(QuantSecurityEntity::getSecurityType, "CONVERTIBLE_BOND"));
+                .ne(QuantSecurityEntity::getSecurityType, "CONVERTIBLE_BOND")
+                .ne(QuantSecurityEntity::getSecurityType, "CONCEPT"));
         SecurityCoverageVO result = new SecurityCoverageVO();
         Map<String, SecurityCoverageVO.TypeCoverage> typeMap = new HashMap<>();
         Set<String> validIndustries = new HashSet<>();
@@ -234,6 +275,11 @@ public class QuantMarketService {
                 } else {
                     result.setIndustryMissingCount(result.getIndustryMissingCount() + 1);
                 }
+                if (hasMeaningfulConcept(security.getConceptNames())) {
+                    result.setConceptCoveredCount(result.getConceptCoveredCount() + 1);
+                } else {
+                    result.setConceptMissingCount(result.getConceptMissingCount() + 1);
+                }
             }
             SecurityCoverageVO.TypeCoverage typeCoverage = typeMap.computeIfAbsent(type, key -> {
                 SecurityCoverageVO.TypeCoverage item = new SecurityCoverageVO.TypeCoverage();
@@ -247,6 +293,7 @@ public class QuantMarketService {
         result.setCoveragePct(calculateCoveragePct(result.getAvailableCount(), result.getPartialCount(), result.getTotalCount()));
         result.setIndustryCount(validIndustries.size());
         result.setIndustryCoveragePct(calculateCoveragePct(result.getIndustryCoveredCount(), 0, result.getStockCount()));
+        result.setConceptCoveragePct(calculateCoveragePct(result.getConceptCoveredCount(), 0, result.getStockCount()));
         List<SecurityCoverageVO.TypeCoverage> typeCoverages = new ArrayList<>(typeMap.values());
         typeCoverages.sort((a, b) -> StringUtils.defaultString(a.getSecurityType()).compareTo(StringUtils.defaultString(b.getSecurityType())));
         for (SecurityCoverageVO.TypeCoverage typeCoverage : typeCoverages) {
@@ -330,6 +377,16 @@ public class QuantMarketService {
 
     /** 将一批已拉取的日K统一写入数据库，再逐只刷新质量和缓存。 */
     public Map<Long, KlineSyncResultDTO> persistDailyKlineBatch(List<KlineFetchResultDTO> fetchedItems) {
+        return persistDailyKlineBatch(fetchedItems, true);
+    }
+
+    /**
+     * Batch backfills defer per-security quality checks until the final
+     * quality pass. This keeps the write transaction focused on K-line rows
+     * instead of repeating several quality/security updates for every symbol.
+     */
+    public Map<Long, KlineSyncResultDTO> persistDailyKlineBatch(
+            List<KlineFetchResultDTO> fetchedItems, boolean refreshQuality) {
         if (fetchedItems == null || fetchedItems.isEmpty()) return Collections.emptyMap();
         List<QuantKlinePersistenceService.BatchItem> batchItems = fetchedItems.stream()
                 .map(item -> new QuantKlinePersistenceService.BatchItem(
@@ -355,7 +412,9 @@ public class QuantMarketService {
             KlineSyncResultDTO result = resultMap.get(fetched.getSecurity().getSecurityId());
             if (result == null) continue;
             result.setDataSource(fetched.getRemoteResult().getDataSource());
-            attachQualitySafely(fetched.getSecurity(), fetched.getForm(), result);
+            if (refreshQuality) {
+                attachQualitySafely(fetched.getSecurity(), fetched.getForm(), result);
+            }
             evictKlineCache(fetched.getSecurity().getSecurityId(), fetched.getForm().getAdjustType());
         }
         return resultMap;
@@ -499,7 +558,7 @@ public class QuantMarketService {
     }
 
     public ResponseDTO<List<KlineVO>> getKlines(KlineQueryForm form) {
-        getSecurity(form.getSecurityId());
+        QuantSecurityEntity security = getSecurity(form.getSecurityId());
         int queryCount = normalizeKlineCount(form.getCount());
         String adjust = normalizeAdjustType(form.getAdjustType());
         String cacheKey = klineCacheKey(form.getSecurityId(), adjust, queryCount);
@@ -516,6 +575,18 @@ public class QuantMarketService {
         }
 
         List<QuantDailyQuoteEntity> source = dailyQuoteDao.selectRecentKlines(form.getSecurityId(), adjust, queryCount);
+        // 独立概念板块的日K属于板块自身行情，不一定随股票批量任务写入。
+        // 首次打开为空时按需补拉一次，避免用户必须先手工执行同步按钮。
+        if ("CONCEPT".equalsIgnoreCase(security.getSecurityType()) && source.size() < 120) {
+            try {
+                syncDailyKlinesInternal(form, false);
+                source = dailyQuoteDao.selectRecentKlines(form.getSecurityId(), adjust, queryCount);
+            } catch (RuntimeException exception) {
+                log.warn("概念板块日K按需同步失败，返回现有空结果 securityId={}, symbol={}：{}",
+                        security.getSecurityId(), security.getSymbol(),
+                        StringUtils.abbreviate(StringUtils.defaultString(exception.getMessage(), exception.getClass().getSimpleName()), 500));
+            }
+        }
         Collections.reverse(source);
         List<KlineVO> result = SmartBeanUtil.copyList(source, KlineVO.class);
         calculateMovingAverages(result);
@@ -582,21 +653,26 @@ public class QuantMarketService {
             misses.addAll(securityMap.keySet());
         }
         int batchSize = Math.max(1, tickFlowConfig.getRealtime().getMaxSymbolsPerRequest());
+        List<RealtimeQuoteVO> fetchedQuotes = new ArrayList<>();
         for (int from = 0; from < misses.size(); from += batchSize) {
             List<String> batch = misses.subList(from, Math.min(from + batchSize, misses.size()));
-            List<RealtimeQuoteVO> quotes = tickFlowClient.getRealtimeQuotes(batch);
-            for (RealtimeQuoteVO quote : quotes) {
-                QuantSecurityEntity security = securityMap.get(quote.getSymbol());
-                if (security == null) {
-                    continue;
-                }
-                enrichRealtimeQuote(quote, security);
-                result.add(quote);
-                try {
-                    redisService.set(quoteCacheKey(quote.getSymbol()), quote, tickFlowConfig.getRealtime().getCacheSeconds());
-                } catch (Exception e) {
-                    log.warn("写入实时行情缓存失败", e);
-                }
+            fetchedQuotes.addAll(tickFlowClient.getRealtimeQuotes(batch));
+        }
+        // TickFlow 受请求频率限制，行情通常分成多个小批返回；历史K线在所有小批完成后
+        // 统一批量读取一次，避免“每个行情小批一次”仍然产生重复数据库往返。
+        Map<Long, List<QuantDailyQuoteEntity>> historyBySecurityId =
+                loadRealtimeHistory(fetchedQuotes, securityMap);
+        for (RealtimeQuoteVO quote : fetchedQuotes) {
+            QuantSecurityEntity security = securityMap.get(quote.getSymbol());
+            if (security == null) {
+                continue;
+            }
+            enrichRealtimeQuote(quote, security, historyBySecurityId.get(security.getSecurityId()));
+            result.add(quote);
+            try {
+                redisService.set(quoteCacheKey(quote.getSymbol()), quote, tickFlowConfig.getRealtime().getCacheSeconds());
+            } catch (Exception e) {
+                log.warn("写入实时行情缓存失败", e);
             }
         }
         result.sort((a, b) -> a.getSymbol().compareTo(b.getSymbol()));
@@ -618,18 +694,61 @@ public class QuantMarketService {
         return securityDao.selectBatchIds(securityIds);
     }
 
-    private void enrichRealtimeQuote(RealtimeQuoteVO quote, QuantSecurityEntity security) {
+    private Map<Long, List<QuantDailyQuoteEntity>> loadRealtimeHistory(
+            List<RealtimeQuoteVO> quotes, Map<String, QuantSecurityEntity> securityMap) {
+        if (CollectionUtils.isEmpty(quotes)) {
+            return Collections.emptyMap();
+        }
+        Set<Long> securityIdSet = new HashSet<>();
+        LocalDate endDate = null;
+        for (RealtimeQuoteVO quote : quotes) {
+            QuantSecurityEntity security = securityMap.get(quote.getSymbol());
+            if (security == null || security.getSecurityId() == null) {
+                continue;
+            }
+            securityIdSet.add(security.getSecurityId());
+            if (quote.getQuoteTime() != null) {
+                LocalDate quoteDate = quote.getQuoteTime().toLocalDate();
+                if (endDate == null || quoteDate.isAfter(endDate)) {
+                    endDate = quoteDate;
+                }
+            }
+        }
+        if (securityIdSet.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        if (endDate == null) {
+            endDate = LocalDate.now();
+        }
+        // 60个交易日通常落在约90个自然日内，预留到180天应对长假和停牌。
+        LocalDate startDate = endDate.minusDays(180);
+        List<QuantDailyQuoteEntity> rows = dailyQuoteDao.selectRealtimeHistoryBatch(
+                new ArrayList<>(securityIdSet), ADJUST_FORWARD, startDate, endDate);
+        if (CollectionUtils.isEmpty(rows)) {
+            return Collections.emptyMap();
+        }
+        Map<Long, List<QuantDailyQuoteEntity>> result = new LinkedHashMap<>();
+        for (QuantDailyQuoteEntity row : rows) {
+            result.computeIfAbsent(row.getSecurityId(), ignored -> new ArrayList<>()).add(row);
+        }
+        return result;
+    }
+
+    private void enrichRealtimeQuote(RealtimeQuoteVO quote, QuantSecurityEntity security,
+                                     List<QuantDailyQuoteEntity> history) {
         quote.setSecurityId(security.getSecurityId());
         quote.setSecurityName(StringUtils.defaultIfBlank(quote.getSecurityName(), security.getSecurityName()));
         quote.setSecurityType(security.getSecurityType());
-        List<QuantDailyQuoteEntity> history = dailyQuoteDao.selectList(new LambdaQueryWrapper<QuantDailyQuoteEntity>()
-                .eq(QuantDailyQuoteEntity::getSecurityId, security.getSecurityId())
-                .eq(QuantDailyQuoteEntity::getAdjustType, ADJUST_FORWARD)
-                .lt(quote.getQuoteTime() != null, QuantDailyQuoteEntity::getTradeDate, quote.getQuoteTime() == null ? null : quote.getQuoteTime().toLocalDate())
-                .orderByDesc(QuantDailyQuoteEntity::getTradeDate)
-                .last("LIMIT 59"));
-        quote.setMa26(calculateRealtimeMa(history, quote.getLastPrice(), 26));
-        quote.setMa60(calculateRealtimeMa(history, quote.getLastPrice(), 60));
+        List<QuantDailyQuoteEntity> usableHistory = history == null
+                ? Collections.emptyList()
+                : history.stream()
+                .filter(row -> row.getTradeDate() != null
+                        && (quote.getQuoteTime() == null
+                        || row.getTradeDate().isBefore(quote.getQuoteTime().toLocalDate())))
+                .limit(59)
+                .collect(Collectors.toList());
+        quote.setMa26(calculateRealtimeMa(usableHistory, quote.getLastPrice(), 26));
+        quote.setMa60(calculateRealtimeMa(usableHistory, quote.getLastPrice(), 60));
         quote.setTrendStatus(resolveTrend(quote));
         quote.setDelayedFlag(quote.getQuoteTime() == null || quote.getQuoteTime().isBefore(LocalDateTime.now().minusMinutes(2)));
     }
@@ -738,6 +857,12 @@ public class QuantMarketService {
     }
 
     private void applyMasterDataStatusLabel(SecurityVO security) {
+        if ("CONCEPT".equals(normalizeSecurityType(security.getSecurityType()))) {
+            // 独立概念标的不要求股票的上市日期/行业字段；目录元数据本身就是其主数据。
+            security.setMasterDataStatus("AVAILABLE");
+            security.setMasterDataMessage(StringUtils.defaultIfBlank(security.getMasterDataMessage(),
+                    "概念板块目录、代码和市场已覆盖；板块自身日K按概念同步任务维护"));
+        }
         if ("STOCK".equals(normalizeSecurityType(security.getSecurityType()))) {
             boolean listingCovered = security.getListingDate() != null;
             boolean industryCovered = hasMeaningfulIndustry(security.getIndustryName());
@@ -752,6 +877,47 @@ public class QuantMarketService {
             return;
         }
         applyRedemptionStatus(security, LocalDateTime.now());
+    }
+
+    private static boolean hasMeaningfulConcept(String value) {
+        if (StringUtils.isBlank(value)) return false;
+        String normalized = value.trim();
+        return !"-".equals(normalized) && !"暂无".equals(normalized)
+                && !"无".equals(normalized) && !"未知".equals(normalized);
+    }
+
+    private void applyActualDailyQuoteSummary(SecurityVO security,
+                                              QuantDailyQuoteSummaryDTO quoteSummary,
+                                              LocalDate latestTradingDate) {
+        LocalDate qualityLatestDate = security.getLatestKlineDate();
+        if (quoteSummary != null) {
+            security.setActualKlineCount(quoteSummary.getActualCount());
+            security.setEarliestKlineDate(quoteSummary.getEarliestDate());
+            security.setLatestKlineDate(latestOf(security.getLatestKlineDate(), quoteSummary.getLatestDate()));
+        }
+        security.setExpectedLatestKlineDate(latestOf(security.getExpectedLatestKlineDate(),
+                latestTradingDate,
+                security.getLatestKlineDate()));
+        if (qualityLatestDate != null
+                && security.getLatestKlineDate() != null
+                && qualityLatestDate.isBefore(security.getLatestKlineDate())) {
+            String reason = StringUtils.defaultString(security.getQualityProblemReason());
+            String staleReason = "质量巡检日期早于真实日K，列表已按真实日K修正，建议稍后重跑质量巡检";
+            security.setQualityProblemReason(StringUtils.isBlank(reason) ? staleReason : reason + "；" + staleReason);
+        }
+    }
+
+    private static LocalDate latestOf(LocalDate... dates) {
+        LocalDate latest = null;
+        if (dates == null) {
+            return null;
+        }
+        for (LocalDate date : dates) {
+            if (date != null && (latest == null || date.isAfter(latest))) {
+                latest = date;
+            }
+        }
+        return latest;
     }
 
     static void applyRedemptionStatus(SecurityVO security, LocalDateTime now) {
@@ -830,6 +996,9 @@ public class QuantMarketService {
 
     private String effectiveMasterDataStatus(QuantSecurityEntity security) {
         String status = StringUtils.defaultIfBlank(security.getMasterDataStatus(), "PENDING").toUpperCase(Locale.ROOT);
+        if ("CONCEPT".equals(normalizeSecurityType(security.getSecurityType()))) {
+            return "AVAILABLE";
+        }
         if ("STOCK".equals(normalizeSecurityType(security.getSecurityType()))) {
             return security.getListingDate() != null && hasMeaningfulIndustry(security.getIndustryName())
                     ? "AVAILABLE" : "PARTIAL";
@@ -850,6 +1019,7 @@ public class QuantMarketService {
             case "CONVERTIBLE_BOND": return "可转债";
             case "INDEX": return "指数";
             case "FUND": return "基金";
+            case "CONCEPT": return "概念板块";
             default: return "其他";
         }
     }
@@ -860,6 +1030,9 @@ public class QuantMarketService {
         }
         if ("INDEX".equals(type)) {
             return "指数主数据已纳入标的中心；实时、分时和历史走势仍走指数专用行情链路";
+        }
+        if ("CONCEPT".equals(type)) {
+            return "概念板块独立行情标的；成分股标签与板块自身日K分开保存";
         }
         return "基础主数据、日K和质量检查按现有链路覆盖";
     }

@@ -1,6 +1,8 @@
 package net.lab1024.sa.admin.module.business.quant.decision.service;
 
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantCandidateRankSnapshotDao;
+import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantCandidateManualReviewDao;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantCandidateManualReviewEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantCandidateRankSnapshotEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidateForwardValidationVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
@@ -30,6 +32,8 @@ class QuantCandidateForwardValidationServiceTest {
 
     @Mock
     private QuantCandidateRankSnapshotDao snapshotDao;
+    @Mock
+    private QuantCandidateManualReviewDao manualReviewDao;
     @Mock
     private QuantMarketService quantMarketService;
     @InjectMocks
@@ -73,6 +77,24 @@ class QuantCandidateForwardValidationServiceTest {
         assertEquals("等待正式样本", result.getConclusion());
         assertEquals(0, result.getSelectedCount());
         assertTrue(result.getNote().contains("18:00"));
+    }
+
+    @Test
+    void summaryMustIgnoreFutureDatedSnapshotsReturnedByStorage() {
+        LocalDate currentDate = LocalDate.now().minusDays(2);
+        QuantCandidateRankSnapshotEntity current = row(currentDate, "银行", "1", "2", "1");
+        current.setStrategyVersionId(21L);
+        QuantCandidateRankSnapshotEntity future = row(LocalDate.now().plusDays(1), "软件", "9", "10", "1");
+        future.setStrategyVersionId(21L);
+        when(snapshotDao.selectForwardValidationRows(eq("STOCK"), any(LocalDate.class)))
+                .thenReturn(Arrays.asList(current, future));
+
+        CandidateForwardValidationVO result = service.summary("STOCK", 180);
+
+        assertEquals(1, result.getSelectedCount());
+        assertEquals(1, result.getSnapshotDays());
+        assertEquals(currentDate, result.getStartDate());
+        assertEquals(currentDate, result.getEndDate());
     }
 
     @Test
@@ -256,6 +278,113 @@ class QuantCandidateForwardValidationServiceTest {
         assertTrue(result.getLatestCompletedTwoWeekTrial().getNote().contains("最近一期"));
     }
 
+    @Test
+    void manualReviewOutcomeShouldGroupForwardPerformanceByHumanDecision() {
+        LocalDate date = LocalDate.now().minusDays(30);
+        QuantCandidateRankSnapshotEntity reviewed = row(date, "银行", "2", "3", "1");
+        reviewed.setSecurityId(1L);
+        reviewed.setStrategyVersionId(15L);
+        reviewed.setForward10ExcessPct(new BigDecimal("1.5"));
+        reviewed.setForward20ExcessPct(new BigDecimal("0.5"));
+        QuantCandidateRankSnapshotEntity skipped = row(date, "软件", "-3", "-2", "1");
+        skipped.setSecurityId(2L);
+        skipped.setStrategyVersionId(15L);
+        skipped.setForward10ExcessPct(new BigDecimal("-1.0"));
+        skipped.setForward20ExcessPct(new BigDecimal("-2.0"));
+        when(snapshotDao.selectForwardValidationRows(eq("STOCK"), any(LocalDate.class)))
+                .thenReturn(Arrays.asList(reviewed, skipped));
+        when(manualReviewDao.selectByDateRange(eq(1001L), eq("STOCK"), any(LocalDate.class)))
+                .thenReturn(Arrays.asList(review(date, 1L, "REVIEWED"), review(date, 2L, "SKIP")));
+
+        CandidateForwardValidationVO result = service.summary(1001L, "STOCK", 180);
+
+        assertEquals(2, result.getManualReviewOutcome().getReviewedCount());
+        assertEquals(2, result.getManualReviewOutcome().getStatuses().size());
+        CandidateForwardValidationVO.ManualReviewStatusOutcomeVO reviewedGroup =
+                result.getManualReviewOutcome().getStatuses().get(0);
+        CandidateForwardValidationVO.ManualReviewStatusOutcomeVO skippedGroup =
+                result.getManualReviewOutcome().getStatuses().get(1);
+        assertEquals("REVIEWED", reviewedGroup.getReviewStatus());
+        assertEquals(0, reviewedGroup.getForward5AverageExcessPct().compareTo(new BigDecimal("2.0000")));
+        assertEquals(0, reviewedGroup.getForward5HitRatePct().compareTo(new BigDecimal("100.0000")));
+        assertEquals("SKIP", skippedGroup.getReviewStatus());
+        assertEquals(0, skippedGroup.getForward5AverageExcessPct().compareTo(new BigDecimal("-3.0000")));
+        assertEquals(0, skippedGroup.getForward5HitRatePct().compareTo(BigDecimal.ZERO));
+    }
+
+    @Test
+    void manualReviewOutcomeShouldJudgeWhetherHumanReviewImprovesForwardResult() {
+        LocalDate date = LocalDate.now().minusDays(30);
+        List<QuantCandidateRankSnapshotEntity> rows = new ArrayList<>();
+        List<QuantCandidateManualReviewEntity> reviews = new ArrayList<>();
+        for (long id = 1; id <= 5; id++) {
+            QuantCandidateRankSnapshotEntity row = row(date, "银行", "1", "2", "1");
+            row.setSecurityId(id);
+            row.setStrategyVersionId(16L);
+            row.setForward10ExcessPct(new BigDecimal("1.2000"));
+            row.setForward20ExcessPct(new BigDecimal("1.0000"));
+            rows.add(row);
+            reviews.add(review(date, id, "REVIEWED"));
+        }
+        for (long id = 6; id <= 10; id++) {
+            QuantCandidateRankSnapshotEntity row = row(date, "软件", "-1", "0", "1");
+            row.setSecurityId(id);
+            row.setStrategyVersionId(16L);
+            row.setForward10ExcessPct(new BigDecimal("-0.8000"));
+            row.setForward20ExcessPct(new BigDecimal("-1.0000"));
+            rows.add(row);
+            reviews.add(review(date, id, "SKIP"));
+        }
+        when(snapshotDao.selectForwardValidationRows(eq("STOCK"), any(LocalDate.class))).thenReturn(rows);
+        when(manualReviewDao.selectByDateRange(eq(1001L), eq("STOCK"), any(LocalDate.class))).thenReturn(reviews);
+
+        CandidateForwardValidationVO.ManualReviewOutcomeVO outcome =
+                service.summary(1001L, "STOCK", 180).getManualReviewOutcome();
+
+        assertEquals("POSITIVE", outcome.getOutcomeStatus());
+        assertEquals("复核有效", outcome.getOutcomeStatusLabel());
+        assertEquals(20, outcome.getEvaluationHorizonDays());
+        assertEquals(0, outcome.getReviewedVsSkippedExcessDiffPct().compareTo(new BigDecimal("2.0000")));
+        assertTrue(outcome.getNote().contains("相对暂不考虑组更优"));
+    }
+
+    @Test
+    void manualReviewOutcomeShouldExposeWrongReviewedAndMissedStrongCases() {
+        LocalDate date = LocalDate.now().minusDays(30);
+        List<QuantCandidateRankSnapshotEntity> rows = new ArrayList<>();
+        List<QuantCandidateManualReviewEntity> reviews = new ArrayList<>();
+        for (long id = 1; id <= 5; id++) {
+            QuantCandidateRankSnapshotEntity row = row(date, "银行", id == 1 ? "-2" : "1", "2", "1");
+            row.setSecurityId(id);
+            row.setRankNo((int) id);
+            row.setStrategyVersionId(17L);
+            row.setForward20ExcessPct(new BigDecimal(id == 1 ? "-2.0000" : "1.0000"));
+            rows.add(row);
+            reviews.add(review(date, id, "REVIEWED"));
+        }
+        for (long id = 6; id <= 10; id++) {
+            QuantCandidateRankSnapshotEntity row = row(date, "软件", id == 6 ? "3" : "-1", "0", "1");
+            row.setSecurityId(id);
+            row.setRankNo((int) id);
+            row.setStrategyVersionId(17L);
+            row.setForward20ExcessPct(new BigDecimal(id == 6 ? "3.0000" : "-1.0000"));
+            rows.add(row);
+            reviews.add(review(date, id, "SKIP"));
+        }
+        when(snapshotDao.selectForwardValidationRows(eq("STOCK"), any(LocalDate.class))).thenReturn(rows);
+        when(manualReviewDao.selectByDateRange(eq(1001L), eq("STOCK"), any(LocalDate.class))).thenReturn(reviews);
+
+        CandidateForwardValidationVO.ManualReviewOutcomeVO outcome =
+                service.summary(1001L, "STOCK", 180).getManualReviewOutcome();
+
+        assertEquals(2, outcome.getExceptions().size());
+        assertEquals("MISSED_STRONG", outcome.getExceptions().get(0).getExceptionType());
+        assertEquals(Long.valueOf(6L), outcome.getExceptions().get(0).getSecurityId());
+        assertEquals("WEAK_REVIEWED", outcome.getExceptions().get(1).getExceptionType());
+        assertEquals(Long.valueOf(1L), outcome.getExceptions().get(1).getSecurityId());
+        assertTrue(outcome.getExceptions().get(1).getNote().contains("复盘"));
+    }
+
     private QuantCandidateRankSnapshotEntity row(LocalDate date, String industry,
                                                   String excess, String stockReturn, String benchmark) {
         QuantCandidateRankSnapshotEntity row = new QuantCandidateRankSnapshotEntity();
@@ -285,5 +414,13 @@ class QuantCandidateForwardValidationServiceTest {
             row.setForward10BenchmarkType("INDUSTRY");
         }
         return row;
+    }
+
+    private QuantCandidateManualReviewEntity review(LocalDate date, Long securityId, String status) {
+        QuantCandidateManualReviewEntity review = new QuantCandidateManualReviewEntity();
+        review.setQuoteDate(date);
+        review.setSecurityId(securityId);
+        review.setReviewStatus(status);
+        return review;
     }
 }

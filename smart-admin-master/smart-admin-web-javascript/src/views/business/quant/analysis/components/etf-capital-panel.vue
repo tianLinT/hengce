@@ -21,6 +21,9 @@
       </div>
     </div>
 
+    <a-alert v-if="errorMessage" class="capital-error" type="error" show-icon :message="errorMessage">
+      <template #action><a-button size="small" @click="loadOverview(selectedGroup)">重新加载</a-button></template>
+    </a-alert>
     <a-alert
       v-if="overview.dataNote"
       class="capital-note"
@@ -120,12 +123,16 @@
 
   const loading = ref(false);
   const detailLoading = ref(false);
+  const errorMessage = ref('');
   const selectedGroup = ref();
   const selectedCode = ref();
   const chartRef = ref();
   const overview = reactive({ dataSource: '', dataNote: '', dataTime: '', selectedGroup: '', groups: [], etfs: [] });
   const detail = reactive({ summary: undefined, priceBasis: '', turnoverBasis: '', sharesBasis: '', series: [], disclosures: [] });
   let chart;
+  let overviewRequestVersion = 0;
+  let detailRequestVersion = 0;
+  let lastLoadAt = 0;
 
   const columns = [
     { title: 'ETF', dataIndex: 'etf', width: 190, fixed: 'left' },
@@ -150,20 +157,26 @@
   const selectedEtf = computed(() => overview.etfs.find((item) => item.code === selectedCode.value) || detail.summary);
 
   async function loadOverview(group) {
+    const currentRequestVersion = ++overviewRequestVersion;
+    detailRequestVersion += 1;
     loading.value = true;
     try {
       const result = await quantEtfCapitalApi.getOverview(group);
+      if (currentRequestVersion !== overviewRequestVersion) return;
       Object.assign(overview, result.data || { groups: [], etfs: [] });
       selectedGroup.value = overview.selectedGroup;
       const available = overview.etfs.filter((item) => item.dashboardEligible);
       if (!available.some((item) => item.code === selectedCode.value)) selectedCode.value = available[0]?.code;
+      errorMessage.value = '';
       if (selectedCode.value) await loadDetail(selectedCode.value);
       else clearDetail();
+      lastLoadAt = Date.now();
     } catch (error) {
+      if (currentRequestVersion !== overviewRequestVersion) return;
       smartSentry.captureError(error);
-      clearDetail();
+      errorMessage.value = 'ETF资金数据加载失败，当前仍保留上一次可用结果。';
     } finally {
-      loading.value = false;
+      if (currentRequestVersion === overviewRequestVersion) loading.value = false;
     }
   }
 
@@ -174,17 +187,21 @@
 
   async function loadDetail(code) {
     if (!code) return;
+    const currentRequestVersion = ++detailRequestVersion;
     detailLoading.value = true;
     try {
       const result = await quantEtfCapitalApi.getDetail(code, 180);
+      if (currentRequestVersion !== detailRequestVersion) return;
       Object.assign(detail, result.data || { series: [], disclosures: [] });
       await nextTick();
       renderChart();
+      errorMessage.value = '';
     } catch (error) {
+      if (currentRequestVersion !== detailRequestVersion) return;
       smartSentry.captureError(error);
-      clearDetail();
+      errorMessage.value = 'ETF资金详情加载失败，当前仍保留上一次可用结果。';
     } finally {
-      detailLoading.value = false;
+      if (currentRequestVersion === detailRequestVersion) detailLoading.value = false;
     }
   }
 
@@ -249,6 +266,11 @@
     loadOverview();
     window.addEventListener('resize', resizeChart);
   });
+  onActivated(() => {
+    if (loading.value) return;
+    if (lastLoadAt && Date.now() - lastLoadAt < 60 * 1000) return;
+    loadOverview(selectedGroup.value);
+  });
   onBeforeUnmount(() => {
     window.removeEventListener('resize', resizeChart);
     chart?.dispose();
@@ -263,7 +285,7 @@
   .capital-title > div { align-items: baseline; }
   .capital-title h2 { margin: 0; color: #172b3a; font-size: 16px; letter-spacing: 0; }
   .capital-title span, .panel-title span { color: #87919b; font-size: 12px; }
-  .capital-note { margin-bottom: 12px; }
+  .capital-note, .capital-error { margin-bottom: 12px; }
   .capital-summary { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); overflow: hidden; border: 1px solid #e4eaf1; border-radius: 8px; background: #fbfcfe; }
   .capital-summary > div { min-height: 98px; border-right: 1px solid #edf0f3; padding: 13px 15px; display: flex; flex-direction: column; justify-content: center; }
   .capital-summary > div:last-child { border-right: 0; }

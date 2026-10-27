@@ -16,6 +16,10 @@ CONTAINER_MEM_WARN_PCT="${CONTAINER_MEM_WARN_PCT:-88}"
 CONTAINER_CPU_WARN_PCT="${CONTAINER_CPU_WARN_PCT:-85}"
 REQUIRED_CONTAINERS="${REQUIRED_CONTAINERS:-mysql redis akshare backend nginx}"
 
+# Use a per-run directory so stale files in /tmp cannot cause permission conflicts.
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hengce-ops.XXXXXX")"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
 section() {
   echo
   echo "=== $1 ==="
@@ -42,12 +46,12 @@ pct_number() {
 }
 
 section 'Docker 容器状态'
-if ! docker compose ps >/tmp/hengce-compose-ps.txt 2>/tmp/hengce-compose-ps.err; then
-  fail "docker compose ps 执行失败：$(cat /tmp/hengce-compose-ps.err)"
+if ! docker compose ps >"$TMP_DIR/compose-ps.txt" 2>"$TMP_DIR/compose-ps.err"; then
+  fail "docker compose ps 执行失败：$(cat "$TMP_DIR/compose-ps.err")"
 else
-  cat /tmp/hengce-compose-ps.txt
+  cat "$TMP_DIR/compose-ps.txt"
   for name in $REQUIRED_CONTAINERS; do
-    line="$(grep -E "hengce-quant-${name}-1|${name}" /tmp/hengce-compose-ps.txt | head -n 1 || true)"
+    line="$(grep -E "hengce-quant-${name}-1|${name}" "$TMP_DIR/compose-ps.txt" | head -n 1 || true)"
     if [ -z "$line" ]; then
       fail "容器缺失：$name"
       continue
@@ -104,8 +108,8 @@ else
 fi
 
 section 'Docker 资源占用'
-if docker stats --no-stream --format '{{.Name}}|{{.CPUPerc}}|{{.MemPerc}}|{{.MemUsage}}' >/tmp/hengce-docker-stats.txt 2>/tmp/hengce-docker-stats.err; then
-  cat /tmp/hengce-docker-stats.txt
+if docker stats --no-stream --format '{{.Name}}|{{.CPUPerc}}|{{.MemPerc}}|{{.MemUsage}}' >"$TMP_DIR/docker-stats.txt" 2>"$TMP_DIR/docker-stats.err"; then
+  cat "$TMP_DIR/docker-stats.txt"
   while IFS='|' read -r name cpu mem usage; do
     [ -z "$name" ] && continue
     cpu_pct="$(pct_number "$cpu")"
@@ -116,9 +120,9 @@ if docker stats --no-stream --format '{{.Name}}|{{.CPUPerc}}|{{.MemPerc}}|{{.Mem
     if [ "$cpu_pct" -ge "$CONTAINER_CPU_WARN_PCT" ]; then
       warn "容器CPU偏高：$name ${cpu}"
     fi
-  done < /tmp/hengce-docker-stats.txt
+  done < "$TMP_DIR/docker-stats.txt"
 else
-  warn "docker stats 执行失败：$(cat /tmp/hengce-docker-stats.err)"
+  warn "docker stats 执行失败：$(cat "$TMP_DIR/docker-stats.err")"
 fi
 
 
@@ -140,7 +144,7 @@ notify_ops_alert() {
   [ "${OPS_ALERT_PUSH_ENABLED:-true}" = "false" ] && return 0
   [ "${#ALERT_LINES[@]}" -eq 0 ] && return 0
 
-  local secret endpoint severity host checked_time title dedup payload_file
+  local secret endpoint severity host checked_time title dedup payload_file notify_output notify_error
   secret="$(load_ops_alert_secret)"
   if [ -z "$secret" ] || echo "$secret" | grep -q 'CHANGE_ME'; then
     echo 'ℹ️  未配置 PUSHPLUS_OPS_ALERT_SECRET，跳过 PushPlus 资源告警推送'
@@ -158,7 +162,7 @@ notify_ops_alert() {
     title="衡策量化：服务器资源预警"
   fi
   dedup="resource:${severity}:${host}"
-  payload_file="/tmp/hengce-ops-alert-payload.json"
+  payload_file="$TMP_DIR/ops-alert-payload.json"
 
   if command -v python3 >/dev/null 2>&1; then
     HENGCE_OPS_SECRET="$secret" \
@@ -199,10 +203,12 @@ PY
   fi
 
   if command -v curl >/dev/null 2>&1; then
-    if curl -fsS -m 8 -H 'Content-Type: application/json' -d @"$payload_file" "$endpoint" >/tmp/hengce-ops-alert-notify.out 2>/tmp/hengce-ops-alert-notify.err; then
+    notify_output="$TMP_DIR/ops-alert-notify.out"
+    notify_error="$TMP_DIR/ops-alert-notify.err"
+    if curl -fsS -m 8 -H 'Content-Type: application/json' -d @"$payload_file" "$endpoint" >"$notify_output" 2>"$notify_error"; then
       echo '✅ PushPlus 管理员资源告警已上报后端'
     else
-      echo "⚠️  PushPlus 管理员资源告警上报失败：$(cat /tmp/hengce-ops-alert-notify.err)"
+      echo "⚠️  PushPlus 管理员资源告警上报失败：$(cat "$notify_error")"
     fi
   else
     echo 'ℹ️  未找到 curl，跳过 PushPlus 资源告警推送'

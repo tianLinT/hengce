@@ -43,11 +43,11 @@ public class QuantDailyKlineSyncJob implements SmartJob {
 
     private static final int RECENT_FAILED_RETRY_LIMIT = 5000;
     private static final int AUTO_RETRY_LIMIT = 1000;
-    /** AKShare is local; four workers improve throughput without exhausting the DB pool. */
-    private static final int SYNC_PARALLELISM = 4;
+    /** Keep database upserts stable on the multi-million-row daily quote table. */
+    private static final int SYNC_PARALLELISM = 3;
     private static final int SYNC_BATCH_SIZE = 40;
     private static final int FULL_SYNC_BATCH_SIZE = 4;
-    private static final int RETRY_SYNC_BATCH_SIZE = 8;
+    private static final int RETRY_SYNC_BATCH_SIZE = 3;
     private long autoRetryCooldownMillis = 65_000L;
 
     @Resource private QuantSecurityDao quantSecurityDao;
@@ -64,6 +64,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
         return thread;
     });
     private volatile boolean running;
+    private volatile boolean stopRequested;
     private volatile Long currentTaskId;
 
     @PostConstruct
@@ -101,12 +102,20 @@ public class QuantDailyKlineSyncJob implements SmartJob {
     private synchronized boolean startAsync(int count, boolean retryOnly) {
         if (running) return false;
         running = true;
+        stopRequested = false;
         int safeCount = Math.max(1, Math.min(10000, count));
         String type = retryOnly ? "RETRY_INCOMPLETE"
                 : safeCount >= QuantKlineSyncConstants.FULL_HISTORY_COUNT ? "FULL" : "INCREMENTAL";
         currentTaskId = createTask(type, safeCount);
         Long taskId = currentTaskId;
         executor.submit(() -> execute(taskId, retryOnly));
+        return true;
+    }
+
+    /** Requests a graceful pause; the active batch is allowed to finish. */
+    public synchronized boolean stop() {
+        if (!running) return false;
+        stopRequested = true;
         return true;
     }
 
@@ -149,26 +158,70 @@ public class QuantDailyKlineSyncJob implements SmartJob {
     }
 
     public List<QuantKlineSyncDetailEntity> listDetails(Long taskId) {
-        return detailDao.selectList(new LambdaQueryWrapper<QuantKlineSyncDetailEntity>()
+        List<QuantKlineSyncDetailEntity> details = detailDao.selectList(new LambdaQueryWrapper<QuantKlineSyncDetailEntity>()
                 .eq(QuantKlineSyncDetailEntity::getTaskId, taskId)
                 .orderByAsc(QuantKlineSyncDetailEntity::getDetailId));
+        if (details != null) {
+            for (QuantKlineSyncDetailEntity detail : details) {
+                detail.setRetrySuggestion(retrySuggestion(detail));
+            }
+        }
+        return details;
+    }
+
+    /** 将数据源/数据库原始异常翻译成可执行的重试建议，供标的中心直接展示。 */
+    static String retrySuggestion(QuantKlineSyncDetailEntity detail) {
+        if (detail == null || "SUCCESS".equalsIgnoreCase(detail.getSyncResult())) return "无需重试";
+        String raw = detail == null || detail.getErrorMessage() == null ? "" : detail.getErrorMessage();
+        String text = raw.toLowerCase(java.util.Locale.ROOT);
+        if (text.contains("429") || text.contains("too many requests") || raw.contains("限流") || raw.contains("频率")) {
+            return "数据源限流：等待冷却后再重试，建议降低并发或分批执行。";
+        }
+        if (text.contains("timeout") || text.contains("timed out") || text.contains("socket") || raw.contains("超时")) {
+            return "请求超时：先检查 AKShare/网络健康，稍后重试该标的。";
+        }
+        if (text.contains("unknown column") || text.contains("column") && text.contains("field list")
+                || raw.contains("字段不存在") || raw.contains("字段变化")) {
+            return "字段变化：先更新数据源适配或执行对应数据库升级，再重试。";
+        }
+        if (text.contains("communications link failure") || text.contains("connection refused")
+                || text.contains("connection reset") || text.contains("mysql") || raw.contains("数据库")) {
+            return "数据库连接异常：检查 MySQL/连接池后，再重试失败标的。";
+        }
+        if (text.contains("empty") || text.contains("no data") || text.contains("not found")
+                || raw.contains("无覆盖") || raw.contains("没有数据") || raw.contains("未找到")) {
+            return "暂无有效行情：核对标的代码、上市状态和数据源覆盖，确认后再重试。";
+        }
+        if (raw.trim().isEmpty()) return "失败原因为空：先检查数据源健康，再重试该标的。";
+        return "可重试：保留原始错误并继续下一标的；连续失败时检查数据源健康和代码覆盖。";
     }
 
     private String execute(Long taskId, boolean retryOnly) {
         QuantKlineSyncTaskEntity task = taskDao.selectById(taskId);
-        int count = task.getTargetCount();
-        List<QuantSecurityEntity> all = quantSecurityDao.selectList(new LambdaQueryWrapper<QuantSecurityEntity>()
-                .eq(QuantSecurityEntity::getDeletedFlag, false)
-                .eq(QuantSecurityEntity::getListedFlag, true)
-                .in(QuantSecurityEntity::getSecurityType, "STOCK", "ETF", "INDEX")
-                .orderByAsc(QuantSecurityEntity::getSecurityId));
-        List<QuantSecurityEntity> securities = selectTaskSecurities(all, count, retryOnly);
-        task.setTotalCount(securities.size());
-        task.setSkippedCount(all.size() - securities.size());
-        task.setMessage(taskLabel(task.getTaskType()) + "进行中（AKShare优先，目标每只" + count + "根）");
-        taskDao.updateById(task);
-        // 交易日历和证券清单已在任务开始阶段准备好，批量拉取时不再逐只查询。
-        quantMarketService.prepareDailyKlineSyncCalendar();
+        if (task == null) {
+            log.warn("日K同步任务不存在，taskId={}", taskId);
+            return "同步任务不存在";
+        }
+        int count;
+        List<QuantSecurityEntity> securities;
+        try {
+            count = task.getTargetCount();
+            List<QuantSecurityEntity> all = quantSecurityDao.selectList(new LambdaQueryWrapper<QuantSecurityEntity>()
+                    .eq(QuantSecurityEntity::getDeletedFlag, false)
+                    .eq(QuantSecurityEntity::getListedFlag, true)
+                    .in(QuantSecurityEntity::getSecurityType, "STOCK", "ETF", "INDEX")
+                    .orderByAsc(QuantSecurityEntity::getSecurityId));
+            securities = selectTaskSecurities(all, count, retryOnly);
+            task.setTotalCount(securities.size());
+            task.setSkippedCount(all.size() - securities.size());
+            task.setMessage(taskLabel(task.getTaskType()) + "进行中（AKShare优先，目标每只" + count + "根）");
+            taskDao.updateById(task);
+            // 交易日历和证券清单已在任务开始阶段准备好，批量拉取时不再逐只查询。
+            quantMarketService.prepareDailyKlineSyncCalendar();
+        } catch (RuntimeException exception) {
+            markPreparationFailure(task, exception);
+            return task.getMessage();
+        }
 
         boolean interrupted = false;
         int autoRetryRecovered = 0;
@@ -177,7 +230,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
             int batchSize = retryOnly ? RETRY_SYNC_BATCH_SIZE
                     : count >= QuantKlineSyncConstants.FULL_HISTORY_COUNT
                     ? FULL_SYNC_BATCH_SIZE : SYNC_BATCH_SIZE;
-            for (int from = 0; from < securities.size() && !interrupted; from += batchSize) {
+            for (int from = 0; from < securities.size() && !interrupted && !stopRequested; from += batchSize) {
                 int to = Math.min(securities.size(), from + batchSize);
                 task.setCurrentSecurity(securities.get(from).getSecurityName() + " " + securities.get(from).getSymbol());
                 taskDao.updateById(task);
@@ -205,7 +258,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                 if (!interrupted && !fetchedItems.isEmpty()) {
                     try {
                         Map<Long, KlineSyncResultDTO> resultMap = quantMarketService.persistDailyKlineBatch(
-                                fetchedItems.stream().map(FetchOutcome::getFetched).collect(Collectors.toList()));
+                                fetchedItems.stream().map(FetchOutcome::getFetched).collect(Collectors.toList()), false);
                         for (FetchOutcome fetched : fetchedItems) {
                             KlineSyncResultDTO result = resultMap.get(fetched.security.getSecurityId());
                             if (result == null) {
@@ -231,16 +284,16 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                         task.setSuccessCount(value(task.getSuccessCount()) + 1);
                     } else {
                         task.setFailedCount(value(task.getFailedCount()) + 1);
-                        if (retryOnly && deferredRetries.size() < AUTO_RETRY_LIMIT
-                                && outcome.detail != null && outcome.detail.getDetailId() != null) {
-                            deferredRetries.add(new DeferredRetry(outcome.security, outcome.detail));
-                        }
                         log.warn("同步{}日K失败: {}", outcome.security == null ? "未知标的" : outcome.security.getSymbol(),
                                 outcome.errorMessage);
                     }
                     if (outcome.detail != null) {
                         outcome.detail.setFinishTime(LocalDateTime.now());
                         saveDetailSafely(outcome.detail);
+                        if (!outcome.success && retryOnly && deferredRetries.size() < AUTO_RETRY_LIMIT
+                                && outcome.security != null && outcome.detail.getDetailId() != null) {
+                            deferredRetries.add(new DeferredRetry(outcome.security, outcome.detail));
+                        }
                     }
                     task.setCompletedCount(value(task.getCompletedCount()) + 1);
                 }
@@ -248,6 +301,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                     task.setCurrentSecurity(null);
                     taskDao.updateById(task);
                 }
+                if (stopRequested) interrupted = true;
             }
             if (!interrupted && retryOnly && !deferredRetries.isEmpty()) {
                 task.setCurrentSecurity(null);
@@ -264,7 +318,9 @@ public class QuantDailyKlineSyncJob implements SmartJob {
             }
             if (interrupted || value(task.getCompletedCount()) < value(task.getTotalCount())) {
                 task.setTaskStatus("FAILED");
-                task.setMessage("同步任务被中断；已完成明细保留，重试功能会继续处理失败/中断和质量不完整标的");
+                task.setMessage(stopRequested
+                        ? "用户请求暂停同步；已完成数据保留，后续可继续增量或重试"
+                        : "同步任务被中断；已完成明细保留，重试功能会继续处理失败/中断和质量不完整标的");
             } else {
                 task.setTaskStatus(value(task.getFailedCount()) > 0 ? "PARTIAL_SUCCESS" : "SUCCESS");
             }
@@ -296,22 +352,33 @@ public class QuantDailyKlineSyncJob implements SmartJob {
             } finally {
                 synchronized (this) {
                     running = false;
+                    stopRequested = false;
                 }
             }
         }
         return task.getMessage();
     }
 
+    /**
+     * Preparation errors used to escape before the main try/finally block,
+     * leaving an async task permanently marked RUNNING with total=0.
+     */
+    private void markPreparationFailure(QuantKlineSyncTaskEntity task, RuntimeException exception) {
+        task.setTaskStatus("FAILED");
+        task.setFinishTime(LocalDateTime.now());
+        task.setCurrentSecurity(null);
+        task.setMessage("同步任务准备失败：" + truncate(exception.getMessage(), 800));
+        try {
+            taskDao.updateById(task);
+        } catch (RuntimeException updateException) {
+            log.error("保存日K同步任务准备失败状态失败，taskId={}", task.getTaskId(), updateException);
+        }
+        log.error("日K同步任务准备阶段失败，taskId={}", task.getTaskId(), exception);
+    }
+
     /** Performs only the remote request on a worker thread; the caller persists the whole batch. */
     private FetchOutcome fetchOne(QuantKlineSyncTaskEntity task, QuantSecurityEntity security, int count) {
         QuantKlineSyncDetailEntity detail = newDetail(task, security);
-        try {
-            detailDao.insert(detail);
-        } catch (Exception exception) {
-            detail.setSyncResult("FAILED");
-            detail.setErrorMessage(truncate(exception.getMessage(), 1000));
-            return FetchOutcome.failed(security, detail, exception);
-        }
         try {
             KlineQueryForm form = new KlineQueryForm();
             form.setSecurityId(security.getSecurityId());
@@ -328,7 +395,8 @@ public class QuantDailyKlineSyncJob implements SmartJob {
 
     private void saveDetailSafely(QuantKlineSyncDetailEntity detail) {
         try {
-            if (detail.getDetailId() != null) detailDao.updateById(detail);
+            if (detail.getDetailId() == null) detailDao.insert(detail);
+            else detailDao.updateById(detail);
         } catch (RuntimeException exception) {
             log.warn("保存日K同步明细失败，继续处理后续标的：{}", exception.getMessage());
         }
@@ -374,7 +442,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
             if (!fetchedItems.isEmpty()) {
                 try {
                     Map<Long, KlineSyncResultDTO> resultMap = quantMarketService.persistDailyKlineBatch(
-                            fetchedItems.stream().map(FetchOutcome::getFetched).collect(Collectors.toList()));
+                            fetchedItems.stream().map(FetchOutcome::getFetched).collect(Collectors.toList()), false);
                     for (FetchOutcome fetched : fetchedItems) {
                         KlineSyncResultDTO result = resultMap.get(fetched.security.getSecurityId());
                         if (result == null) {
