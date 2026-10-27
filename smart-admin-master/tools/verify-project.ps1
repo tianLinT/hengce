@@ -90,6 +90,7 @@ if ($Mode -eq 'Full') {
 } else {
     $quickTests = @(
         'QuantCandidateServiceTest',
+        'QuantCandidateRankSnapshotServiceTest',
         'QuantCandidateEvidenceServiceTest',
         'QuantDecisionEngineTest',
         'QuantFactorScoreSnapshotServiceTest',

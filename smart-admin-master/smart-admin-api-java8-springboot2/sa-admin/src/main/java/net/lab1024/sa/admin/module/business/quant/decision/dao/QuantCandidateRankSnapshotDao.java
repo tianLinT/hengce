@@ -69,6 +69,18 @@ public interface QuantCandidateRankSnapshotDao extends BaseMapper<QuantCandidate
     })
     int upsertBatch(@Param("items") List<QuantCandidateRankSnapshotEntity> items);
 
+    @Select({
+            "SELECT * FROM t_quant_candidate_rank_snapshot",
+            "WHERE owner_id = #{ownerId} AND strategy_key = #{strategyKey}",
+            "  AND security_type = #{securityType} AND quote_date = #{quoteDate}",
+            "ORDER BY rank_no, snapshot_id"
+    })
+    List<QuantCandidateRankSnapshotEntity> selectAuditBatch(
+            @Param("ownerId") Long ownerId,
+            @Param("strategyKey") String strategyKey,
+            @Param("securityType") String securityType,
+            @Param("quoteDate") LocalDate quoteDate);
+
     @Select("SELECT * FROM t_quant_candidate_rank_snapshot " +
             "WHERE selected_flag = 1 AND quote_date < #{latestDate} " +
             "AND (forward_5_return_pct IS NULL OR forward_10_return_pct IS NULL " +

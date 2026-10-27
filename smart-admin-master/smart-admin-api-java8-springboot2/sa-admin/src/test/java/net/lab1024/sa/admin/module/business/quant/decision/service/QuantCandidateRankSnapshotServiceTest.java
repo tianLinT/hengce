@@ -1,8 +1,11 @@
 package net.lab1024.sa.admin.module.business.quant.decision.service;
 
+import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONObject;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantCandidateRankSnapshotDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantCandidateRankSnapshotEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantCandidateVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RecommendationRankingAuditVO;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -154,10 +157,66 @@ class QuantCandidateRankSnapshotServiceTest {
         assertEquals(new BigDecimal("84.0"), rows.get(0).getStableRecommendationScore());
         assertEquals("银行", rows.get(0).getIndustryName());
         assertEquals(new BigDecimal("10.25"), rows.get(0).getQuoteClose());
-        assertEquals("{\"TREND\":80,\"MOMENTUM\":50,\"VOLUME\":50,\"RISK\":50,\"STABILITY\":50}",
-                rows.get(0).getFactorScoreJson());
+        JSONObject evidence = JSON.parseObject(rows.get(0).getFactorScoreJson());
+        assertEquals(80, evidence.getIntValue("TREND"));
+        assertEquals(1, evidence.getJSONObject("_ranking").getIntValue("marketRank"));
+        assertTrue(evidence.getJSONObject("_ranking").getBooleanValue("selectedAfterDiversification"));
         assertEquals("ridge-observe-1", rows.get(0).getChallengerModelVersion());
         assertEquals("PENDING", rows.get(0).getOutcomeStatus());
+    }
+
+    @Test
+    void rankingAuditMustReturnFrozenCrossSectionAndDiversificationEvidence() {
+        LocalDate quoteDate = LocalDate.of(2026, 10, 28);
+        QuantCandidateVO candidate = candidate(1L, 3, "82.1", "79.2", "84.0");
+        candidate.setIndustryRank(2);
+        candidate.setIndustryCandidateCount(8);
+        candidate.setMarketPercentile(new BigDecimal("91.20"));
+        candidate.setIndustryPercentile(new BigDecimal("80.00"));
+        candidate.setIndustryNeutralPercentile(new BigDecimal("86.50"));
+        candidate.setCrossSectionStatus("AVAILABLE");
+        candidate.setRankingNote("推荐分=行业分位55%+行业中性分位30%+市场分位15%");
+        when(snapshotDao.upsertBatch(anyList())).thenReturn(1);
+        service.save(7L, "VERSION:31", 31L, "STOCK", quoteDate,
+                Collections.singletonList(candidate), Collections.singletonList(candidate), true, 2);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<QuantCandidateRankSnapshotEntity>> captor = ArgumentCaptor.forClass(List.class);
+        verify(snapshotDao).upsertBatch(captor.capture());
+        when(snapshotDao.selectAuditBatch(7L, "VERSION:31", "STOCK", quoteDate))
+                .thenReturn(captor.getValue());
+
+        QuantCandidateRankSnapshotService.RankingAuditResult result = service.loadRankingAudit(
+                7L, 31L, "STOCK", quoteDate, 1L);
+
+        assertTrue(result.isStorageAvailable());
+        RecommendationRankingAuditVO audit = result.getAudit();
+        assertTrue(audit.getEvidenceAvailable());
+        assertTrue(audit.getFullMarketComparable());
+        assertEquals(3, audit.getMarketRank());
+        assertEquals(2, audit.getIndustryRank());
+        assertEquals(new BigDecimal("86.50"), audit.getIndustryNeutralPercentile());
+        assertEquals(1, audit.getDiversifiedDisplayRank());
+        assertEquals(2, audit.getIndustryDiversifyCap());
+    }
+
+    @Test
+    void rankingAuditFallsBackToOfficialSystemSnapshotWithExplicitSource() {
+        LocalDate quoteDate = LocalDate.of(2026, 10, 28);
+        QuantCandidateRankSnapshotEntity official = new QuantCandidateRankSnapshotEntity();
+        official.setSecurityId(1L);
+        official.setFactorScoreJson("{\"_ranking\":{\"marketRank\":4,\"selectedAfterDiversification\":true}}");
+        when(snapshotDao.selectAuditBatch(7L, "VERSION:31", "STOCK", quoteDate))
+                .thenReturn(Collections.emptyList());
+        when(snapshotDao.selectAuditBatch(0L, "VERSION:31", "STOCK", quoteDate))
+                .thenReturn(Collections.singletonList(official));
+
+        QuantCandidateRankSnapshotService.RankingAuditResult result = service.loadRankingAudit(
+                7L, 31L, "STOCK", quoteDate, 1L);
+
+        assertTrue(result.getAudit().getEvidenceAvailable());
+        assertEquals("SYSTEM_CANDIDATE_RANK_SNAPSHOT", result.getAudit().getEvidenceSource());
+        assertEquals(4, result.getAudit().getMarketRank());
     }
 
     @Test
@@ -195,6 +254,7 @@ class QuantCandidateRankSnapshotServiceTest {
         candidate.setObservationDays(3);
         candidate.setStabilityStatus("STABLE");
         candidate.setIndustryName("银行");
+        candidate.setSecurityType("STOCK");
         candidate.setClosePrice(new BigDecimal("10.25"));
         candidate.setTrendScore(16);
         candidate.setTrendMaxScore(20);

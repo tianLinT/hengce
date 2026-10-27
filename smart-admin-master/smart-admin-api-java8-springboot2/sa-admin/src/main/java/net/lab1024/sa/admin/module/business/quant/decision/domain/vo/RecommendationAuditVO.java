@@ -52,6 +52,8 @@ public class RecommendationAuditVO {
     private Map<String, Object> metrics = new LinkedHashMap<>();
     private Map<String, Object> factorConfig = new LinkedHashMap<>();
     private Map<String, Object> riskGate = new LinkedHashMap<>();
+    /** 同日期、同策略候选快照中固化的横截面排名和行业分散证据。 */
+    private RecommendationRankingAuditVO rankingAudit;
     /** 所有关键证据存在且未发现未来数据时为 true。 */
     private Boolean auditComplete;
     /** 缺失、解析失败或日期越界等可复核问题。 */

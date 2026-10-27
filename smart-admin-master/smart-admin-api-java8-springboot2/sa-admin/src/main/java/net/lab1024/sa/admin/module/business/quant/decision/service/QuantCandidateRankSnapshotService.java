@@ -5,10 +5,12 @@ import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantCandidateRankSnapshotDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantCandidateRankSnapshotEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantCandidateVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RecommendationRankingAuditVO;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -68,11 +70,36 @@ public class QuantCandidateRankSnapshotService {
     public boolean save(Long ownerId, String strategyKey, Long strategyVersionId, String securityType,
                         LocalDate quoteDate, List<QuantCandidateVO> candidates,
                         List<QuantCandidateVO> selectedCandidates) {
+        return save(ownerId, strategyKey, strategyVersionId, securityType, quoteDate, candidates,
+                selectedCandidates, false, 0);
+    }
+
+    public boolean save(Long ownerId, String strategyKey, Long strategyVersionId, String securityType,
+                        LocalDate quoteDate, List<QuantCandidateVO> candidates,
+                        List<QuantCandidateVO> selectedCandidates, boolean fullMarketComparable,
+                        int industryDiversifyCap) {
         if (quoteDate == null || candidates == null || candidates.isEmpty()) return true;
         Set<Long> selectedIds = selectedCandidates == null ? Collections.emptySet()
                 : selectedCandidates.stream().map(QuantCandidateVO::getSecurityId)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
         LocalDateTime now = LocalDateTime.now();
+        Map<Long, Integer> displayRanks = new LinkedHashMap<>();
+        if (selectedCandidates != null) {
+            for (int index = 0; index < selectedCandidates.size(); index++) {
+                QuantCandidateVO selected = selectedCandidates.get(index);
+                if (selected != null && selected.getSecurityId() != null) {
+                    displayRanks.put(selected.getSecurityId(), index + 1);
+                }
+            }
+        }
+        int selectedIndustryCount = selectedCandidates == null ? 0 : (int) selectedCandidates.stream()
+                .filter(item -> item != null)
+                .map(this::industryKey)
+                .distinct()
+                .count();
+        Map<String, Long> selectedIndustryCounts = selectedCandidates == null ? Collections.emptyMap()
+                : selectedCandidates.stream().filter(item -> item != null)
+                .collect(Collectors.groupingBy(this::industryKey, LinkedHashMap::new, Collectors.counting()));
         List<QuantCandidateRankSnapshotEntity> rows = new ArrayList<>();
         for (QuantCandidateVO candidate : candidates) {
             if (candidate == null || candidate.getSecurityId() == null) continue;
@@ -91,7 +118,10 @@ public class QuantCandidateRankSnapshotService {
             row.setRankNo(candidate.getStabilityRank());
             row.setSelectedFlag(selectedIds.contains(candidate.getSecurityId()));
             row.setConfidenceScore(candidate.getRecommendationConfidence());
-            row.setFactorScoreJson(factorScoreJson(candidate));
+            row.setFactorScoreJson(factorScoreJson(candidate, fullMarketComparable, industryDiversifyCap,
+                    candidates.size(), selectedIds.size(), selectedIndustryCount,
+                    selectedIndustryCounts.getOrDefault(industryKey(candidate), 0L).intValue(),
+                    displayRanks.get(candidate.getSecurityId())));
             row.setObservationDays(candidate.getObservationDays());
             row.setStabilityStatus(candidate.getStabilityStatus());
             row.setInvalidationNote(candidate.getInvalidationReasons() == null ? null
@@ -138,21 +168,118 @@ public class QuantCandidateRankSnapshotService {
         }
     }
 
-    private String factorScoreJson(QuantCandidateVO candidate) {
-        Map<String, Integer> normalized = new LinkedHashMap<>();
+    private String factorScoreJson(QuantCandidateVO candidate, boolean fullMarketComparable,
+                                   int industryDiversifyCap, int qualifiedCount, int selectedCount,
+                                   int selectedIndustryCount, int industrySelectedCount,
+                                   Integer diversifiedDisplayRank) {
+        Map<String, Object> normalized = new LinkedHashMap<>();
         putNormalized(normalized, "TREND", candidate.getTrendScore(), candidate.getTrendMaxScore());
         putNormalized(normalized, "MOMENTUM", candidate.getMomentumScore(), candidate.getMomentumMaxScore());
         putNormalized(normalized, "VOLUME", candidate.getVolumeScore(), candidate.getVolumeMaxScore());
         putNormalized(normalized, "RISK", candidate.getRiskScore(), candidate.getRiskMaxScore());
         putNormalized(normalized, "STABILITY", candidate.getStabilityScore(), candidate.getStabilityMaxScore());
         putNormalized(normalized, "FUNDAMENTAL", candidate.getFundamentalScore(), candidate.getFundamentalMaxScore());
+        Map<String, Object> ranking = new LinkedHashMap<>();
+        ranking.put("fullMarketComparable", fullMarketComparable);
+        ranking.put("marketRank", candidate.getStabilityRank());
+        ranking.put("qualifiedCandidateCount", qualifiedCount);
+        ranking.put("industryRank", candidate.getIndustryRank());
+        ranking.put("industryCandidateCount", candidate.getIndustryCandidateCount());
+        ranking.put("marketPercentile", candidate.getMarketPercentile());
+        ranking.put("industryPercentile", candidate.getIndustryPercentile());
+        ranking.put("industryNeutralPercentile", candidate.getIndustryNeutralPercentile());
+        ranking.put("crossSectionStatus", candidate.getCrossSectionStatus());
+        ranking.put("rankingNote", candidate.getRankingNote());
+        ranking.put("selectedAfterDiversification", diversifiedDisplayRank != null);
+        ranking.put("diversifiedDisplayRank", diversifiedDisplayRank);
+        ranking.put("selectedCandidateCount", selectedCount);
+        ranking.put("selectedIndustryCount", selectedIndustryCount);
+        ranking.put("industrySelectedCount", industrySelectedCount);
+        ranking.put("industryDiversifyCap", industryDiversifyCap);
+        normalized.put("_ranking", ranking);
         return normalized.isEmpty() ? null : JSON.toJSONString(normalized);
     }
 
-    private void putNormalized(Map<String, Integer> target, String code, Integer score, Integer maximum) {
+    private void putNormalized(Map<String, Object> target, String code, Integer score, Integer maximum) {
         if (score == null || maximum == null || maximum <= 0) return;
         int value = (int) Math.round(score * 100D / maximum);
         target.put(code, Math.max(0, Math.min(100, value)));
+    }
+
+    public RankingAuditResult loadRankingAudit(Long ownerId, Long strategyVersionId, String securityType,
+                                                LocalDate quoteDate, Long securityId) {
+        if (quoteDate == null || securityId == null || securityType == null) {
+            return RankingAuditResult.missing(true, "缺少候选排名查询上下文");
+        }
+        String strategyKey = strategyVersionId == null ? "CURRENT" : "VERSION:" + strategyVersionId;
+        try {
+            Long sourceOwnerId = safeOwner(ownerId);
+            List<QuantCandidateRankSnapshotEntity> rows = snapshotDao.selectAuditBatch(
+                    sourceOwnerId, strategyKey, securityType, quoteDate);
+            if ((rows == null || rows.isEmpty()) && sourceOwnerId != 0L) {
+                sourceOwnerId = 0L;
+                rows = snapshotDao.selectAuditBatch(sourceOwnerId, strategyKey, securityType, quoteDate);
+            }
+            if (rows == null || rows.isEmpty()) return RankingAuditResult.missing(true, "同日候选排名快照不存在");
+            QuantCandidateRankSnapshotEntity target = rows.stream()
+                    .filter(item -> securityId.equals(item.getSecurityId()))
+                    .findFirst().orElse(null);
+            if (target == null) return RankingAuditResult.missing(true, "该标的未进入同日达标候选横截面");
+            RecommendationRankingAuditVO audit = parseRankingAudit(target);
+            if (audit == null) return RankingAuditResult.missing(true, "候选排名快照缺少横截面证据");
+            audit.setEvidenceAvailable(true);
+            audit.setEvidenceSource(sourceOwnerId == 0L
+                    ? "SYSTEM_CANDIDATE_RANK_SNAPSHOT" : "USER_CANDIDATE_RANK_SNAPSHOT");
+            audit.setDiversificationNote(Boolean.TRUE.equals(audit.getSelectedAfterDiversification())
+                    ? "已进入行业分散后的展示候选，展示排名为" + audit.getDiversifiedDisplayRank()
+                    : "未进入行业分散后的展示候选；全量达标排名仍保留用于审计");
+            return new RankingAuditResult(audit, true, null);
+        } catch (Exception e) {
+            log.warn("load candidate ranking audit failed", e);
+            return RankingAuditResult.missing(false, "候选排名快照存储不可用");
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private RecommendationRankingAuditVO parseRankingAudit(QuantCandidateRankSnapshotEntity row) {
+        if (row.getFactorScoreJson() == null || row.getFactorScoreJson().trim().isEmpty()) return null;
+        try {
+            Map<String, Object> root = JSON.parseObject(row.getFactorScoreJson(), Map.class);
+            Object value = root.get("_ranking");
+            if (!(value instanceof Map)) return null;
+            return JSON.parseObject(JSON.toJSONString(value), RecommendationRankingAuditVO.class);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String industryKey(QuantCandidateVO candidate) {
+        if (candidate != null && "ETF".equalsIgnoreCase(candidate.getSecurityType())) return "ETF";
+        return candidate == null ? "行业待补充" : StringUtils.defaultIfBlank(candidate.getIndustryName(), "行业待补充").trim();
+    }
+
+    public static class RankingAuditResult {
+        private final RecommendationRankingAuditVO audit;
+        private final boolean storageAvailable;
+        private final String note;
+
+        RankingAuditResult(RecommendationRankingAuditVO audit, boolean storageAvailable, String note) {
+            this.audit = audit;
+            this.storageAvailable = storageAvailable;
+            this.note = note;
+        }
+
+        static RankingAuditResult missing(boolean storageAvailable, String note) {
+            RecommendationRankingAuditVO audit = new RecommendationRankingAuditVO();
+            audit.setEvidenceAvailable(false);
+            audit.setEvidenceSource("CANDIDATE_RANK_SNAPSHOT");
+            audit.setDiversificationNote(note);
+            return new RankingAuditResult(audit, storageAvailable, note);
+        }
+
+        public RecommendationRankingAuditVO getAudit() { return audit; }
+        public boolean isStorageAvailable() { return storageAvailable; }
+        public String getNote() { return note; }
     }
 
     public static class HistoryResult {

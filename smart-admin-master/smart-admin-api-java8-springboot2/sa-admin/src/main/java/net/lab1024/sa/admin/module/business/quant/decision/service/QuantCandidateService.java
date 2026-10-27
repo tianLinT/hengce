@@ -267,7 +267,7 @@ public class QuantCandidateService {
                 && fullMarketComparable && "AVAILABLE".equals(evidenceLoad.getStatus())) {
             rankingHistoryAvailable = candidateRankSnapshotService.save(
                     requestOwnerId(), strategyKey, activeVersionId, securityType,
-                    completedDate, qualified, resultList) && rankingHistoryAvailable;
+                    completedDate, qualified, resultList, fullMarketComparable, industryCap) && rankingHistoryAvailable;
         }
 
         if (!fullMarketComparable) {

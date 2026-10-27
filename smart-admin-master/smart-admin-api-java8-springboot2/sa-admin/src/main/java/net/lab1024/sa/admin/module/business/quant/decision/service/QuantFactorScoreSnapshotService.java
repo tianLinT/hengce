@@ -54,6 +54,8 @@ public class QuantFactorScoreSnapshotService {
     private QuantSecurityIndustryHistoryDao industryHistoryDao;
     @Resource
     private QuantTradeCalendarDao tradeCalendarDao;
+    @Resource
+    private QuantCandidateRankSnapshotService candidateRankSnapshotService;
 
     public SnapshotSaveResult saveStockDecisionSnapshot(Long employeeId, QuantSecurityEntity security, LocalDate quoteDate,
                                                         QuantDecisionEngine.Metrics metrics, QuantFactorConfigEntity config,
@@ -159,6 +161,11 @@ public class QuantFactorScoreSnapshotService {
         audit.setKlineExpectedCount(integerValue(audit.getMetrics().get("klineExpectedCount")));
         audit.setKlineCompletenessPct(decimalValue(audit.getMetrics().get("klineCompletenessPct")));
         audit.setRecommendationValidThrough(dateValue(audit.getMetrics().get("recommendationValidThrough")));
+        QuantCandidateRankSnapshotService.RankingAuditResult rankingResult = candidateRankSnapshotService == null
+                ? QuantCandidateRankSnapshotService.RankingAuditResult.missing(false, "候选排名审计服务不可用")
+                : candidateRankSnapshotService.loadRankingAudit(employeeId, entity.getStrategyVersionId(),
+                entity.getSecurityType(), entity.getScoreDate(), entity.getSecurityId());
+        audit.setRankingAudit(rankingResult.getAudit());
 
         if (entity.getScoreDate() == null) warnings.add("缺少评分日期");
         if (entity.getDataCutoffDate() == null) {
@@ -182,6 +189,9 @@ public class QuantFactorScoreSnapshotService {
             warnings.add("评分窗口日K少于交易日历数量，请核对停牌或缺失行情");
         }
         if (audit.getRecommendationValidThrough() == null) warnings.add("缺少推荐有效期");
+        if (audit.getRankingAudit() == null || !Boolean.TRUE.equals(audit.getRankingAudit().getEvidenceAvailable())) {
+            warnings.add(rankingResult.getNote() == null ? "缺少横截面排名和行业分散证据" : rankingResult.getNote());
+        }
         if (audit.getFactors().isEmpty()) warnings.add("缺少因子评分明细");
         if (audit.getFactorConfig().isEmpty()) warnings.add("缺少因子参数快照");
         if (audit.getRiskGate().isEmpty()) warnings.add("缺少风险门禁快照");
