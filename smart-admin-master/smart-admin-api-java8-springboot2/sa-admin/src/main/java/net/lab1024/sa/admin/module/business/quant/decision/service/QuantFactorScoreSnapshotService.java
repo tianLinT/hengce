@@ -166,6 +166,7 @@ public class QuantFactorScoreSnapshotService {
                 : candidateRankSnapshotService.loadRankingAudit(employeeId, entity.getStrategyVersionId(),
                 entity.getSecurityType(), entity.getScoreDate(), entity.getSecurityId());
         audit.setRankingAudit(rankingResult.getAudit());
+        audit.setAdmissionAudit(rankingResult.getAdmissionAudit());
 
         if (entity.getScoreDate() == null) warnings.add("缺少评分日期");
         if (entity.getDataCutoffDate() == null) {
@@ -191,6 +192,10 @@ public class QuantFactorScoreSnapshotService {
         if (audit.getRecommendationValidThrough() == null) warnings.add("缺少推荐有效期");
         if (audit.getRankingAudit() == null || !Boolean.TRUE.equals(audit.getRankingAudit().getEvidenceAvailable())) {
             warnings.add(rankingResult.getNote() == null ? "缺少横截面排名和行业分散证据" : rankingResult.getNote());
+        }
+        if (audit.getAdmissionAudit() == null
+                || !Boolean.TRUE.equals(audit.getAdmissionAudit().getEvidenceAvailable())) {
+            warnings.add("缺少股票池准入过程证据");
         }
         if (audit.getFactors().isEmpty()) warnings.add("缺少因子评分明细");
         if (audit.getFactorConfig().isEmpty()) warnings.add("缺少因子参数快照");

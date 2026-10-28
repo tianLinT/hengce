@@ -17,6 +17,13 @@ public class QuantCandidateVO {
     private String securityType;
     private String market;
     private String industryName;
+    private LocalDate listingDate;
+    /** 本次候选评估实际使用的日K数量。 */
+    private Integer recentKlineCount;
+    /** 是否因已有持仓而保留，供减仓、止损和退出管理。 */
+    private Boolean currentHolding;
+    /** 持仓标的绕过的新买入门禁；非空时禁止解释为新增买入资格。 */
+    private List<String> admissionBypassReasons = new ArrayList<>();
     /** 行业内评分排名，从1开始；行业缺失时按“行业待补充”归组。 */
     private Integer industryRank;
     /** 同行业达到候选条件的标的数量。 */

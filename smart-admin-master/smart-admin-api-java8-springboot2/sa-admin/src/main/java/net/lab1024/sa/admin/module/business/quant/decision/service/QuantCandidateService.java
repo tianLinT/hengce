@@ -162,19 +162,27 @@ public class QuantCandidateService {
                 staleQuoteCount++;
                 continue;
             }
-            if (securityStatusHistoryService.isStOrDelistingName(info.getSecurityType(), info.getSecurityName()) && !currentHolding) {
+            boolean stOrDelistingName = securityStatusHistoryService.isStOrDelistingName(
+                    info.getSecurityType(), info.getSecurityName());
+            if (stOrDelistingName && !currentHolding) {
                 excludedNameCount++;
                 continue;
             }
-            if (isNewStock(info, completedDate) && !currentHolding) {
+            boolean newStock = isNewStock(info, completedDate);
+            if (newStock && !currentHolding) {
                 newStockExcludedCount++;
                 continue;
             }
             BigDecimal averageAmount20 = averageAmount(securityRows, 20);
-            if (averageAmount20.compareTo(minAverageAmount) < 0 && !currentHolding) {
+            boolean lowLiquidity = averageAmount20.compareTo(minAverageAmount) < 0;
+            if (lowLiquidity && !currentHolding) {
                 lowLiquidityCount++;
                 continue;
             }
+            List<String> admissionBypassReasons = new ArrayList<>();
+            if (currentHolding && stOrDelistingName) admissionBypassReasons.add("ST_OR_DELISTING_NAME");
+            if (currentHolding && newStock) admissionBypassReasons.add("LISTING_AGE");
+            if (currentHolding && lowLiquidity) admissionBypassReasons.add("LOW_LIQUIDITY");
             List<QuantDailyQuoteEntity> quotes = toQuotes(securityRows);
             QuantDecisionEngine.Metrics metrics = evaluate(quotes, info.getSecurityType(), fixedConfig);
             if (!metrics.isSufficient()) {
@@ -184,7 +192,8 @@ public class QuantCandidateService {
             highestCloseScore = highestCloseScore == null ? metrics.getScore() : Math.max(highestCloseScore, metrics.getScore());
             if (metrics.getScore() < minScore) closeBelowScoreCount++;
             else closeQualifiedCount++;
-            evaluated.add(new CandidateEvaluation(info, quotes, metrics, averageAmount20, flowMap.get(info.getSymbol())));
+            evaluated.add(new CandidateEvaluation(info, quotes, metrics, averageAmount20,
+                    flowMap.get(info.getSymbol()), currentHolding, admissionBypassReasons));
         }
 
         List<QuantCandidateVO> closeCandidates = evaluated.stream()
@@ -267,7 +276,8 @@ public class QuantCandidateService {
                 && fullMarketComparable && "AVAILABLE".equals(evidenceLoad.getStatus())) {
             rankingHistoryAvailable = candidateRankSnapshotService.save(
                     requestOwnerId(), strategyKey, activeVersionId, securityType,
-                    completedDate, qualified, resultList, fullMarketComparable, industryCap) && rankingHistoryAvailable;
+                    completedDate, qualified, resultList, fullMarketComparable, industryCap,
+                    minAverageAmount) && rankingHistoryAvailable;
         }
 
         if (!fullMarketComparable) {
@@ -435,7 +445,7 @@ public class QuantCandidateService {
 
     private QuantCandidateVO buildCloseCandidate(CandidateEvaluation item) {
         QuantCandidateVO candidate = buildCandidate(item.info, item.quotes, item.closeMetrics,
-                item.averageAmount20, item.flow);
+                item.averageAmount20, item.flow, item.currentHolding, item.admissionBypassReasons);
         candidate.setCurrentPrice(candidate.getClosePrice());
         candidate.setCloseScore(item.closeMetrics.getScore());
         candidate.setScoreChange(0);
@@ -508,7 +518,7 @@ public class QuantCandidateService {
                 continue;
             }
             QuantCandidateVO candidate = buildCandidate(item.info, intradayQuotes, metrics,
-                    item.averageAmount20, item.flow);
+                    item.averageAmount20, item.flow, item.currentHolding, item.admissionBypassReasons);
             BigDecimal closePrice = item.quotes.get(item.quotes.size() - 1).getClosePrice();
             candidate.setClosePrice(price(closePrice));
             candidate.setCurrentPrice(price(realtime.getLastPrice()));
@@ -785,7 +795,8 @@ public class QuantCandidateService {
 
     private QuantCandidateVO buildCandidate(CandidateQuoteRowDTO info, List<QuantDailyQuoteEntity> quotes,
                                              QuantDecisionEngine.Metrics metrics, BigDecimal averageAmount20,
-                                             FlowContext flow) {
+                                             FlowContext flow, boolean currentHolding,
+                                             List<String> admissionBypassReasons) {
         QuantCandidateVO result = new QuantCandidateVO();
         QuantDailyQuoteEntity latest = quotes.get(quotes.size() - 1);
         result.setSecurityId(info.getSecurityId());
@@ -794,6 +805,11 @@ public class QuantCandidateService {
         result.setSecurityType(info.getSecurityType());
         result.setMarket(info.getMarket());
         result.setIndustryName(StringUtils.defaultIfBlank(info.getIndustryName(), "行业待补充"));
+        result.setListingDate(info.getListingDate());
+        result.setRecentKlineCount(quotes.size());
+        result.setCurrentHolding(currentHolding);
+        result.setAdmissionBypassReasons(admissionBypassReasons == null
+                ? new ArrayList<>() : new ArrayList<>(admissionBypassReasons));
         result.setQuoteDate(latest.getTradeDate());
         result.setClosePrice(price(latest.getClosePrice()));
         result.setCurrentPrice(price(latest.getClosePrice()));
@@ -1237,15 +1253,20 @@ public class QuantCandidateService {
         private final QuantDecisionEngine.Metrics closeMetrics;
         private final BigDecimal averageAmount20;
         private final FlowContext flow;
+        private final boolean currentHolding;
+        private final List<String> admissionBypassReasons;
 
         private CandidateEvaluation(CandidateQuoteRowDTO info, List<QuantDailyQuoteEntity> quotes,
                                     QuantDecisionEngine.Metrics closeMetrics, BigDecimal averageAmount20,
-                                    FlowContext flow) {
+                                    FlowContext flow, boolean currentHolding,
+                                    List<String> admissionBypassReasons) {
             this.info = info;
             this.quotes = quotes;
             this.closeMetrics = closeMetrics;
             this.averageAmount20 = averageAmount20;
             this.flow = flow;
+            this.currentHolding = currentHolding;
+            this.admissionBypassReasons = admissionBypassReasons;
         }
     }
 

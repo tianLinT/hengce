@@ -5,6 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantCandidateRankSnapshotDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantCandidateRankSnapshotEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantCandidateVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RecommendationAdmissionAuditVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RecommendationRankingAuditVO;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
@@ -13,6 +14,7 @@ import javax.annotation.Resource;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -71,13 +73,21 @@ public class QuantCandidateRankSnapshotService {
                         LocalDate quoteDate, List<QuantCandidateVO> candidates,
                         List<QuantCandidateVO> selectedCandidates) {
         return save(ownerId, strategyKey, strategyVersionId, securityType, quoteDate, candidates,
-                selectedCandidates, false, 0);
+                selectedCandidates, false, 0, BigDecimal.ZERO);
     }
 
     public boolean save(Long ownerId, String strategyKey, Long strategyVersionId, String securityType,
                         LocalDate quoteDate, List<QuantCandidateVO> candidates,
                         List<QuantCandidateVO> selectedCandidates, boolean fullMarketComparable,
                         int industryDiversifyCap) {
+        return save(ownerId, strategyKey, strategyVersionId, securityType, quoteDate, candidates,
+                selectedCandidates, fullMarketComparable, industryDiversifyCap, BigDecimal.ZERO);
+    }
+
+    public boolean save(Long ownerId, String strategyKey, Long strategyVersionId, String securityType,
+                        LocalDate quoteDate, List<QuantCandidateVO> candidates,
+                        List<QuantCandidateVO> selectedCandidates, boolean fullMarketComparable,
+                        int industryDiversifyCap, BigDecimal minimumAverageAmount20) {
         if (quoteDate == null || candidates == null || candidates.isEmpty()) return true;
         Set<Long> selectedIds = selectedCandidates == null ? Collections.emptySet()
                 : selectedCandidates.stream().map(QuantCandidateVO::getSecurityId)
@@ -121,7 +131,7 @@ public class QuantCandidateRankSnapshotService {
             row.setFactorScoreJson(factorScoreJson(candidate, fullMarketComparable, industryDiversifyCap,
                     candidates.size(), selectedIds.size(), selectedIndustryCount,
                     selectedIndustryCounts.getOrDefault(industryKey(candidate), 0L).intValue(),
-                    displayRanks.get(candidate.getSecurityId())));
+                    displayRanks.get(candidate.getSecurityId()), minimumAverageAmount20));
             row.setObservationDays(candidate.getObservationDays());
             row.setStabilityStatus(candidate.getStabilityStatus());
             row.setInvalidationNote(candidate.getInvalidationReasons() == null ? null
@@ -171,7 +181,7 @@ public class QuantCandidateRankSnapshotService {
     private String factorScoreJson(QuantCandidateVO candidate, boolean fullMarketComparable,
                                    int industryDiversifyCap, int qualifiedCount, int selectedCount,
                                    int selectedIndustryCount, int industrySelectedCount,
-                                   Integer diversifiedDisplayRank) {
+                                   Integer diversifiedDisplayRank, BigDecimal minimumAverageAmount20) {
         Map<String, Object> normalized = new LinkedHashMap<>();
         putNormalized(normalized, "TREND", candidate.getTrendScore(), candidate.getTrendMaxScore());
         putNormalized(normalized, "MOMENTUM", candidate.getMomentumScore(), candidate.getMomentumMaxScore());
@@ -180,24 +190,60 @@ public class QuantCandidateRankSnapshotService {
         putNormalized(normalized, "STABILITY", candidate.getStabilityScore(), candidate.getStabilityMaxScore());
         putNormalized(normalized, "FUNDAMENTAL", candidate.getFundamentalScore(), candidate.getFundamentalMaxScore());
         Map<String, Object> ranking = new LinkedHashMap<>();
-        ranking.put("fullMarketComparable", fullMarketComparable);
-        ranking.put("marketRank", candidate.getStabilityRank());
-        ranking.put("qualifiedCandidateCount", qualifiedCount);
-        ranking.put("industryRank", candidate.getIndustryRank());
-        ranking.put("industryCandidateCount", candidate.getIndustryCandidateCount());
-        ranking.put("marketPercentile", candidate.getMarketPercentile());
-        ranking.put("industryPercentile", candidate.getIndustryPercentile());
-        ranking.put("industryNeutralPercentile", candidate.getIndustryNeutralPercentile());
-        ranking.put("crossSectionStatus", candidate.getCrossSectionStatus());
-        ranking.put("rankingNote", candidate.getRankingNote());
-        ranking.put("selectedAfterDiversification", diversifiedDisplayRank != null);
-        ranking.put("diversifiedDisplayRank", diversifiedDisplayRank);
-        ranking.put("selectedCandidateCount", selectedCount);
-        ranking.put("selectedIndustryCount", selectedIndustryCount);
-        ranking.put("industrySelectedCount", industrySelectedCount);
-        ranking.put("industryDiversifyCap", industryDiversifyCap);
-        normalized.put("_ranking", ranking);
+        ranking.put("fm", fullMarketComparable);
+        ranking.put("mr", candidate.getStabilityRank());
+        ranking.put("qc", qualifiedCount);
+        ranking.put("ir", candidate.getIndustryRank());
+        ranking.put("ic", candidate.getIndustryCandidateCount());
+        ranking.put("mp", candidate.getMarketPercentile());
+        ranking.put("ip", candidate.getIndustryPercentile());
+        ranking.put("np", candidate.getIndustryNeutralPercentile());
+        ranking.put("cs", candidate.getCrossSectionStatus());
+        ranking.put("rn", candidate.getRankingNote());
+        ranking.put("sel", diversifiedDisplayRank != null);
+        ranking.put("dr", diversifiedDisplayRank);
+        ranking.put("sc", selectedCount);
+        ranking.put("si", selectedIndustryCount);
+        ranking.put("is", industrySelectedCount);
+        ranking.put("cap", industryDiversifyCap);
+        normalized.put("_r", ranking);
+        normalized.put("_a", admissionEvidence(candidate, minimumAverageAmount20));
         return normalized.isEmpty() ? null : JSON.toJSONString(normalized);
+    }
+
+    private Map<String, Object> admissionEvidence(QuantCandidateVO candidate, BigDecimal minimumAverageAmount20) {
+        Map<String, Object> admission = new LinkedHashMap<>();
+        List<String> bypassReasons = candidate.getAdmissionBypassReasons() == null
+                ? Collections.emptyList() : candidate.getAdmissionBypassReasons();
+        Integer listingDays = candidate.getListingDate() == null || candidate.getQuoteDate() == null ? null
+                : (int) ChronoUnit.DAYS.between(candidate.getListingDate(), candidate.getQuoteDate());
+        BigDecimal threshold = minimumAverageAmount20 == null ? BigDecimal.ZERO : minimumAverageAmount20;
+        admission.put("nb", bypassReasons.isEmpty());
+        admission.put("h", Boolean.TRUE.equals(candidate.getCurrentHolding()));
+        admission.put("ld", candidate.getListingDate());
+        admission.put("days", listingDays);
+        admission.put("minDays", 60);
+        admission.put("age", listingDays == null || listingDays >= 60);
+        admission.put("listed", true);
+        admission.put("name", !bypassReasons.contains("ST_OR_DELISTING_NAME"));
+        admission.put("qd", candidate.getQuoteDate());
+        admission.put("fresh", true);
+        admission.put("susp", "LATEST_QUOTE_AT_SCORE_DATE");
+        admission.put("kc", candidate.getRecentKlineCount());
+        admission.put("minK", 60);
+        admission.put("hist", candidate.getRecentKlineCount() != null
+                && candidate.getRecentKlineCount() >= 60);
+        admission.put("avg", candidate.getAverageAmount20());
+        admission.put("minAvg", threshold);
+        admission.put("liq", candidate.getAverageAmount20() != null
+                && candidate.getAverageAmount20().compareTo(threshold) >= 0);
+        admission.put("dq", true);
+        admission.put("dqr", "COMPLETE_OR_CLOSED_DAY_MISSING_LATEST");
+        admission.put("bypass", bypassReasons);
+        admission.put("note", bypassReasons.isEmpty()
+                ? "通过候选池上市、状态、行情新鲜度、历史长度、流动性和数据质量门禁"
+                : "已有持仓仅保留用于减仓、止损和退出管理，不具备新增买入资格");
+        return admission;
     }
 
     private void putNormalized(Map<String, Object> target, String code, Integer score, Integer maximum) {
@@ -227,13 +273,19 @@ public class QuantCandidateRankSnapshotService {
             if (target == null) return RankingAuditResult.missing(true, "该标的未进入同日达标候选横截面");
             RecommendationRankingAuditVO audit = parseRankingAudit(target);
             if (audit == null) return RankingAuditResult.missing(true, "候选排名快照缺少横截面证据");
+            RecommendationAdmissionAuditVO admissionAudit = parseAdmissionAudit(target);
             audit.setEvidenceAvailable(true);
             audit.setEvidenceSource(sourceOwnerId == 0L
                     ? "SYSTEM_CANDIDATE_RANK_SNAPSHOT" : "USER_CANDIDATE_RANK_SNAPSHOT");
             audit.setDiversificationNote(Boolean.TRUE.equals(audit.getSelectedAfterDiversification())
                     ? "已进入行业分散后的展示候选，展示排名为" + audit.getDiversifiedDisplayRank()
                     : "未进入行业分散后的展示候选；全量达标排名仍保留用于审计");
-            return new RankingAuditResult(audit, true, null);
+            if (admissionAudit != null) {
+                admissionAudit.setEvidenceAvailable(true);
+                admissionAudit.setEvidenceSource(audit.getEvidenceSource());
+            }
+            return new RankingAuditResult(audit, admissionAudit, true,
+                    admissionAudit == null ? "候选排名快照缺少股票池准入证据" : null);
         } catch (Exception e) {
             log.warn("load candidate ranking audit failed", e);
             return RankingAuditResult.missing(false, "候选排名快照存储不可用");
@@ -245,12 +297,85 @@ public class QuantCandidateRankSnapshotService {
         if (row.getFactorScoreJson() == null || row.getFactorScoreJson().trim().isEmpty()) return null;
         try {
             Map<String, Object> root = JSON.parseObject(row.getFactorScoreJson(), Map.class);
-            Object value = root.get("_ranking");
+            Object value = root.get("_r");
+            boolean compact = value instanceof Map;
+            if (!compact) value = root.get("_ranking");
             if (!(value instanceof Map)) return null;
-            return JSON.parseObject(JSON.toJSONString(value), RecommendationRankingAuditVO.class);
+            Map<String, Object> source = (Map<String, Object>) value;
+            return JSON.parseObject(JSON.toJSONString(compact ? expandRanking(source) : source),
+                    RecommendationRankingAuditVO.class);
         } catch (Exception e) {
             return null;
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private RecommendationAdmissionAuditVO parseAdmissionAudit(QuantCandidateRankSnapshotEntity row) {
+        if (row.getFactorScoreJson() == null || row.getFactorScoreJson().trim().isEmpty()) return null;
+        try {
+            Map<String, Object> root = JSON.parseObject(row.getFactorScoreJson(), Map.class);
+            Object value = root.get("_a");
+            boolean compact = value instanceof Map;
+            if (!compact) value = root.get("_admission");
+            if (!(value instanceof Map)) return null;
+            Map<String, Object> source = (Map<String, Object>) value;
+            return JSON.parseObject(JSON.toJSONString(compact ? expandAdmission(source) : source),
+                    RecommendationAdmissionAuditVO.class);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private Map<String, Object> expandRanking(Map<String, Object> source) {
+        Map<String, Object> target = new LinkedHashMap<>();
+        copy(target, source, "fullMarketComparable", "fm");
+        copy(target, source, "marketRank", "mr");
+        copy(target, source, "qualifiedCandidateCount", "qc");
+        copy(target, source, "industryRank", "ir");
+        copy(target, source, "industryCandidateCount", "ic");
+        copy(target, source, "marketPercentile", "mp");
+        copy(target, source, "industryPercentile", "ip");
+        copy(target, source, "industryNeutralPercentile", "np");
+        copy(target, source, "crossSectionStatus", "cs");
+        copy(target, source, "rankingNote", "rn");
+        copy(target, source, "selectedAfterDiversification", "sel");
+        copy(target, source, "diversifiedDisplayRank", "dr");
+        copy(target, source, "selectedCandidateCount", "sc");
+        copy(target, source, "selectedIndustryCount", "si");
+        copy(target, source, "industrySelectedCount", "is");
+        copy(target, source, "industryDiversifyCap", "cap");
+        return target;
+    }
+
+    private Map<String, Object> expandAdmission(Map<String, Object> source) {
+        Map<String, Object> target = new LinkedHashMap<>();
+        copy(target, source, "newBuyEligible", "nb");
+        copy(target, source, "currentHolding", "h");
+        copy(target, source, "listingDate", "ld");
+        copy(target, source, "listingCalendarDays", "days");
+        copy(target, source, "minimumListingCalendarDays", "minDays");
+        copy(target, source, "listingAgePassed", "age");
+        copy(target, source, "listedMasterPassed", "listed");
+        copy(target, source, "stDelistingNamePassed", "name");
+        copy(target, source, "latestQuoteDate", "qd");
+        copy(target, source, "latestQuotePassed", "fresh");
+        copy(target, source, "suspensionEvidence", "susp");
+        copy(target, source, "recentKlineCount", "kc");
+        copy(target, source, "minimumKlineCount", "minK");
+        copy(target, source, "historyLengthPassed", "hist");
+        copy(target, source, "averageAmount20", "avg");
+        copy(target, source, "minimumAverageAmount20", "minAvg");
+        copy(target, source, "liquidityPassed", "liq");
+        copy(target, source, "dataQualityPassed", "dq");
+        copy(target, source, "dataQualityRule", "dqr");
+        copy(target, source, "bypassReasons", "bypass");
+        copy(target, source, "admissionNote", "note");
+        return target;
+    }
+
+    private void copy(Map<String, Object> target, Map<String, Object> source,
+                      String targetKey, String sourceKey) {
+        if (source.containsKey(sourceKey)) target.put(targetKey, source.get(sourceKey));
     }
 
     private String industryKey(QuantCandidateVO candidate) {
@@ -260,11 +385,14 @@ public class QuantCandidateRankSnapshotService {
 
     public static class RankingAuditResult {
         private final RecommendationRankingAuditVO audit;
+        private final RecommendationAdmissionAuditVO admissionAudit;
         private final boolean storageAvailable;
         private final String note;
 
-        RankingAuditResult(RecommendationRankingAuditVO audit, boolean storageAvailable, String note) {
+        RankingAuditResult(RecommendationRankingAuditVO audit, RecommendationAdmissionAuditVO admissionAudit,
+                           boolean storageAvailable, String note) {
             this.audit = audit;
+            this.admissionAudit = admissionAudit;
             this.storageAvailable = storageAvailable;
             this.note = note;
         }
@@ -274,10 +402,11 @@ public class QuantCandidateRankSnapshotService {
             audit.setEvidenceAvailable(false);
             audit.setEvidenceSource("CANDIDATE_RANK_SNAPSHOT");
             audit.setDiversificationNote(note);
-            return new RankingAuditResult(audit, storageAvailable, note);
+            return new RankingAuditResult(audit, null, storageAvailable, note);
         }
 
         public RecommendationRankingAuditVO getAudit() { return audit; }
+        public RecommendationAdmissionAuditVO getAdmissionAudit() { return admissionAudit; }
         public boolean isStorageAvailable() { return storageAvailable; }
         public String getNote() { return note; }
     }

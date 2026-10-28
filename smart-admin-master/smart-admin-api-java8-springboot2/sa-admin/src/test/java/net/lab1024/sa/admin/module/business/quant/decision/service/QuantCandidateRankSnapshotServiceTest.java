@@ -158,9 +158,12 @@ class QuantCandidateRankSnapshotServiceTest {
         assertEquals("银行", rows.get(0).getIndustryName());
         assertEquals(new BigDecimal("10.25"), rows.get(0).getQuoteClose());
         JSONObject evidence = JSON.parseObject(rows.get(0).getFactorScoreJson());
+        assertTrue(rows.get(0).getFactorScoreJson().length() <= 1000,
+                "factor_score_json exceeds varchar(1000): " + rows.get(0).getFactorScoreJson().length());
         assertEquals(80, evidence.getIntValue("TREND"));
-        assertEquals(1, evidence.getJSONObject("_ranking").getIntValue("marketRank"));
-        assertTrue(evidence.getJSONObject("_ranking").getBooleanValue("selectedAfterDiversification"));
+        assertEquals(1, evidence.getJSONObject("_r").getIntValue("mr"));
+        assertTrue(evidence.getJSONObject("_r").getBooleanValue("sel"));
+        assertTrue(evidence.getJSONObject("_a").getBooleanValue("nb"));
         assertEquals("ridge-observe-1", rows.get(0).getChallengerModelVersion());
         assertEquals("PENDING", rows.get(0).getOutcomeStatus());
     }
@@ -183,6 +186,9 @@ class QuantCandidateRankSnapshotServiceTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<QuantCandidateRankSnapshotEntity>> captor = ArgumentCaptor.forClass(List.class);
         verify(snapshotDao).upsertBatch(captor.capture());
+        assertTrue(captor.getValue().get(0).getFactorScoreJson().length() <= 1000,
+                "full ranking evidence exceeds varchar(1000): "
+                        + captor.getValue().get(0).getFactorScoreJson().length());
         when(snapshotDao.selectAuditBatch(7L, "VERSION:31", "STOCK", quoteDate))
                 .thenReturn(captor.getValue());
 
@@ -198,6 +204,9 @@ class QuantCandidateRankSnapshotServiceTest {
         assertEquals(new BigDecimal("86.50"), audit.getIndustryNeutralPercentile());
         assertEquals(1, audit.getDiversifiedDisplayRank());
         assertEquals(2, audit.getIndustryDiversifyCap());
+        assertTrue(result.getAdmissionAudit().getEvidenceAvailable());
+        assertTrue(result.getAdmissionAudit().getNewBuyEligible());
+        assertEquals(60, result.getAdmissionAudit().getRecentKlineCount());
     }
 
     @Test
@@ -205,7 +214,8 @@ class QuantCandidateRankSnapshotServiceTest {
         LocalDate quoteDate = LocalDate.of(2026, 10, 28);
         QuantCandidateRankSnapshotEntity official = new QuantCandidateRankSnapshotEntity();
         official.setSecurityId(1L);
-        official.setFactorScoreJson("{\"_ranking\":{\"marketRank\":4,\"selectedAfterDiversification\":true}}");
+        official.setFactorScoreJson("{\"_ranking\":{\"marketRank\":4,\"selectedAfterDiversification\":true}," +
+                "\"_admission\":{\"newBuyEligible\":true}}");
         when(snapshotDao.selectAuditBatch(7L, "VERSION:31", "STOCK", quoteDate))
                 .thenReturn(Collections.emptyList());
         when(snapshotDao.selectAuditBatch(0L, "VERSION:31", "STOCK", quoteDate))
@@ -217,6 +227,33 @@ class QuantCandidateRankSnapshotServiceTest {
         assertTrue(result.getAudit().getEvidenceAvailable());
         assertEquals("SYSTEM_CANDIDATE_RANK_SNAPSHOT", result.getAudit().getEvidenceSource());
         assertEquals(4, result.getAudit().getMarketRank());
+    }
+
+    @Test
+    void holdingGateBypassMustNeverBecomeNewBuyEligibility() {
+        LocalDate quoteDate = LocalDate.of(2026, 10, 28);
+        QuantCandidateVO candidate = candidate(1L, 1, "82.1", "79.2", "84.0");
+        candidate.setCurrentHolding(true);
+        candidate.setAdmissionBypassReasons(Collections.singletonList("ST_OR_DELISTING_NAME"));
+        when(snapshotDao.upsertBatch(anyList())).thenReturn(1);
+        service.save(7L, "VERSION:31", 31L, "STOCK", quoteDate,
+                Collections.singletonList(candidate), Collections.singletonList(candidate),
+                true, 2, new BigDecimal("50000000"));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<QuantCandidateRankSnapshotEntity>> captor = ArgumentCaptor.forClass(List.class);
+        verify(snapshotDao).upsertBatch(captor.capture());
+        when(snapshotDao.selectAuditBatch(7L, "VERSION:31", "STOCK", quoteDate))
+                .thenReturn(captor.getValue());
+
+        QuantCandidateRankSnapshotService.RankingAuditResult result = service.loadRankingAudit(
+                7L, 31L, "STOCK", quoteDate, 1L);
+
+        assertFalse(result.getAdmissionAudit().getNewBuyEligible());
+        assertTrue(result.getAdmissionAudit().getCurrentHolding());
+        assertEquals(Collections.singletonList("ST_OR_DELISTING_NAME"),
+                result.getAdmissionAudit().getBypassReasons());
+        assertTrue(result.getAdmissionAudit().getAdmissionNote().contains("退出管理"));
     }
 
     @Test
@@ -255,6 +292,11 @@ class QuantCandidateRankSnapshotServiceTest {
         candidate.setStabilityStatus("STABLE");
         candidate.setIndustryName("银行");
         candidate.setSecurityType("STOCK");
+        candidate.setListingDate(LocalDate.of(2020, 1, 1));
+        candidate.setQuoteDate(LocalDate.of(2026, 10, 28));
+        candidate.setRecentKlineCount(60);
+        candidate.setCurrentHolding(false);
+        candidate.setAverageAmount20(new BigDecimal("100000000"));
         candidate.setClosePrice(new BigDecimal("10.25"));
         candidate.setTrendScore(16);
         candidate.setTrendMaxScore(20);

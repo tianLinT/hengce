@@ -7,6 +7,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFa
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorScoreSnapshotEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantStrategyVersionEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RecommendationAuditVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RecommendationAdmissionAuditVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RecommendationRankingAuditVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.StockDecisionVO;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityIndustryHistoryDao;
@@ -49,8 +50,12 @@ class QuantFactorScoreSnapshotServiceTest {
         ranking.setMarketRank(7);
         ranking.setIndustryRank(2);
         ranking.setIndustryNeutralPercentile(new java.math.BigDecimal("86.50"));
+        RecommendationAdmissionAuditVO admission = new RecommendationAdmissionAuditVO();
+        admission.setEvidenceAvailable(true);
+        admission.setNewBuyEligible(true);
         when(candidateRankSnapshotService.loadRankingAudit(any(), any(), any(), any(), any()))
-                .thenReturn(new QuantCandidateRankSnapshotService.RankingAuditResult(ranking, true, null));
+                .thenReturn(new QuantCandidateRankSnapshotService.RankingAuditResult(
+                        ranking, admission, true, null));
     }
 
     @Test
@@ -77,6 +82,7 @@ class QuantFactorScoreSnapshotServiceTest {
         assertFalse(audit.getFactorContributions().get(5).getEvidenceAvailable());
         assertTrue(audit.getRankingAudit().getEvidenceAvailable());
         assertEquals(7, audit.getRankingAudit().getMarketRank());
+        assertTrue(audit.getAdmissionAudit().getNewBuyEligible());
     }
 
     @Test

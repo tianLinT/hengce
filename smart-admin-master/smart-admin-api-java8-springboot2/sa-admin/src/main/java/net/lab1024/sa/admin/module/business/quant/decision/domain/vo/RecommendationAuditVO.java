@@ -54,6 +54,8 @@ public class RecommendationAuditVO {
     private Map<String, Object> riskGate = new LinkedHashMap<>();
     /** 同日期、同策略候选快照中固化的横截面排名和行业分散证据。 */
     private RecommendationRankingAuditVO rankingAudit;
+    /** 上市、状态、行情新鲜度、流动性和数据质量的候选池准入证据。 */
+    private RecommendationAdmissionAuditVO admissionAudit;
     /** 所有关键证据存在且未发现未来数据时为 true。 */
     private Boolean auditComplete;
     /** 缺失、解析失败或日期越界等可复核问题。 */
