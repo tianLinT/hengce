@@ -409,7 +409,7 @@ public class QuantFactorLayerValidationService {
     public ResponseDTO<ResearchChampionForwardResultVO> runResearchForward(Long employeeId) {
         QuantFactorLayerValidationRunEntity baselineEntity = latestCurrentProtocolBaseline(employeeId);
         if (baselineEntity == null) {
-            return ResponseDTO.userErrorParam("没有找到当前协议的研究验证基线，请先完成V31验证");
+            return ResponseDTO.userErrorParam(currentProtocolBaselineMissingMessage());
         }
         FactorLayerValidationResultVO baseline;
         FactorLayerValidationForm form;
@@ -527,6 +527,11 @@ public class QuantFactorLayerValidationService {
         QuantResearchEvidenceChecksum.sealForward(result);
         persistResearchForward(result, employeeId);
         return ResponseDTO.ok(result);
+    }
+
+    String currentProtocolBaselineMissingMessage() {
+        return "没有找到当前协议（" + METHOD_VERSION + "）的研究验证基线；"
+                + "当前页面显示的旧协议前向批次只能查看，请先绑定目标策略版本并重新执行因子分层验证";
     }
 
     public ResearchChampionForwardResultVO latestResearchForward(Long employeeId) {

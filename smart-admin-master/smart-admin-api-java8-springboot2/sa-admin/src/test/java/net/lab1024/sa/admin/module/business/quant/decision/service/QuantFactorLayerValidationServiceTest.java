@@ -40,6 +40,15 @@ class QuantFactorLayerValidationServiceTest {
     private final QuantFactorLayerValidationService service = new QuantFactorLayerValidationService();
 
     @Test
+    void missingForwardBaselineMessageMustNameCurrentProtocolInsteadOfLegacyVersion() {
+        String message = service.currentProtocolBaselineMissingMessage();
+
+        assertTrue(message.contains(QuantFactorLayerValidationService.METHOD_VERSION));
+        assertTrue(message.contains("旧协议前向批次只能查看"));
+        assertFalse(message.contains("V31验证"));
+    }
+
+    @Test
     void zeroWeightTechnicalFactorMustStillEnterValidationSnapshot() {
         QuantDecisionEngine.Metrics metrics = new QuantDecisionEngine.Metrics();
         metrics.getRawFactorScores().put("VOLUME", 11);

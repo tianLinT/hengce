@@ -168,7 +168,7 @@
         <div class="forward-readiness-metrics">
           <div><span>正式快照日</span><strong>{{ forwardObservation.snapshotDays || 0 }}</strong><small>至少20日后才评价</small></div>
           <div><span>入选记录</span><strong>{{ forwardObservation.selectedCount || 0 }}</strong><small>当前策略版本</small></div>
-          <div v-for="item in forwardObservation.horizons || []" :key="item.holdingDays"><span>T+{{ item.holdingDays }}成熟</span><strong>{{ item.sampleCount || 0 }}</strong><small>成熟率 {{ pctText(item.maturityPct) }} · 待成熟 {{ item.pendingCount || 0 }}</small></div>
+          <div v-for="item in forwardObservation.horizons || []" :key="item.holdingDays"><span>T+{{ item.holdingDays }}成熟记录</span><strong>{{ item.sampleCount || 0 }}</strong><small>记录数，不等于成熟交易日 · 成熟率 {{ pctText(item.maturityPct) }} · 待成熟 {{ item.pendingCount || 0 }}</small></div>
         </div>
         <a-alert type="info" show-icon :message="forwardObservation.note || '前向样本只用于观察，不作为自动调参依据。'" />
       </section>
@@ -176,17 +176,32 @@
         <header>
           <div class="forward-panel-heading">
             <strong>冻结研究冠军前向检查</strong>
-            <span>策略版本 #{{ researchForward.strategyVersionId || '--' }} · 基线 #{{ researchForward.baselineValidationRunId || '--' }} · {{ researchForward.baselineEndDate || '--' }} 后新增成熟标签</span>
+            <span>
+              {{ researchForward.strategyVersionId ? `策略版本 #${researchForward.strategyVersionId}` : '未绑定策略版本' }}
+              · 基线 #{{ researchForward.baselineValidationRunId || '--' }}
+              · 基线截止 {{ researchForward.baselineEndDate || '--' }}
+              · 前向批次截止 {{ researchForward.observationEndDate || '--' }}
+              · {{ researchForward.baselineMethodVersion || '协议未知' }}
+            </span>
           </div>
           <a-space class="forward-panel-actions forward-panel-actions-single">
+            <a-tag v-if="isLegacyResearchForward(researchForward)" color="red">旧协议证据 · 仅供查看</a-tag>
             <a-tag :color="researchForwardColor(researchForward.checkpointStatus)">{{ researchForward.checkpointStatusLabel || '尚未运行' }}</a-tag>
             <a-button size="small" :loading="researchForwardLoading" @click="startResearchForward"><PlayCircleOutlined />运行检查</a-button>
           </a-space>
         </header>
+        <a-alert
+          v-if="isLegacyResearchForward(researchForward)"
+          class="research-forward-legacy-alert"
+          type="warning"
+          show-icon
+          message="当前显示的是旧协议历史批次，不等于当前协议已建立可晋级基线。"
+          description="该批次未绑定策略版本或缺少完整 checksum，只能保留查看；再次运行前需先选择目标策略版本并执行当前协议的因子分层验证。"
+        />
         <div class="forward-readiness-metrics">
           <div><span>冻结配置</span><strong>{{ researchForward.candidateName || '--' }}</strong><small>{{ researchForward.candidateCode || '--' }} · Top-{{ researchForward.topKCount || '--' }} · 行业{{ researchForward.topKIndustryCap || '--' }}只</small></div>
-          <div><span>新增成熟日期</span><strong>{{ researchForward.availableDateCount || 0 }}</strong><small>新增行情 {{ researchForward.observedTradingDayCount || 0 }}日 · T+{{ researchForward.labelMaturityTradingDays || 20 }}成熟 · 检查点 {{ researchForward.checkpointTradingDays || 0 }}/60</small></div>
-          <div><span>门禁保留日期</span><strong>{{ researchForward.retainedDateCount || 0 }}</strong><small>{{ researchForward.confidenceGateName || '全部日期' }} · {{ pctText(researchForward.retainedDatePct) }}</small></div>
+          <div><span>最长周期共同成熟日</span><strong>{{ researchForward.availableDateCount || 0 }}</strong><small>基线后行情 {{ researchForward.observedTradingDayCount || 0 }}日 · 最长 T+{{ researchForward.labelMaturityTradingDays || 20 }} · 首个20日检查点还差 {{ researchCheckpointRemaining(researchForward) }}日</small></div>
+          <div><span>共同成熟且门禁保留</span><strong>{{ researchForward.retainedDateCount || 0 }}</strong><small>{{ researchForward.confidenceGateName || '全部日期' }} · {{ pctText(researchForward.retainedDatePct) }} · 检查点 {{ researchForward.checkpointTradingDays || 0 }}/60</small></div>
           <div v-for="item in researchForward.horizonResults || []" :key="item.holdingDays">
             <span>T+{{ item.holdingDays }} 前向</span>
             <strong :class="item.qualified ? 'positive' : 'negative'">{{ signedPct(item.netTopKReturnPct) }}</strong>
@@ -206,13 +221,13 @@
         </div>
         <div v-if="researchForward.portfolioObservation" class="research-portfolio-observation">
           <div class="research-portfolio-summary">
-            <div><span>研究组合日</span><strong>{{ researchForward.portfolioObservation.portfolioDateCount || 0 }}</strong><small>{{ researchForward.portfolioObservation.selectionCount || 0 }}条入选记录</small></div>
+            <div><span>研究组合观察日</span><strong>{{ researchForward.portfolioObservation.portfolioDateCount || 0 }}</strong><small>{{ researchForward.portfolioObservation.selectionCount || 0 }}条入选记录；按日期评价成熟度</small></div>
             <div><span>平均换手</span><strong>{{ pctText(researchForward.portfolioObservation.averageTurnoverPct) }}</strong><small>相邻观察日 Top-20</small></div>
             <div><span>行业集中上限</span><strong>{{ pctText(researchForward.portfolioObservation.maximumIndustryConcentrationPct) }}</strong><small>每日最高实际占比</small></div>
             <div v-for="item in researchForward.portfolioObservation.horizons || []" :key="'portfolio-' + item.holdingDays">
               <span>T+{{ item.holdingDays }}组合收益</span>
               <strong :class="Number(item.averageRelativeReturnPct || 0) >= 0 ? 'positive' : 'negative'">{{ signedPct(item.averageGrossReturnPct) }}</strong>
-              <small>相对 {{ signedPct(item.averageRelativeReturnPct) }} · {{ item.matureDateCount || 0 }}日成熟</small>
+              <small>相对 {{ signedPct(item.averageRelativeReturnPct) }} · {{ item.matureDateCount || 0 }}个评分日成熟</small>
             </div>
           </div>
           <details v-if="(researchForward.portfolioObservation.latestSelections || []).length" class="research-portfolio-latest">
@@ -254,9 +269,10 @@
           :message="promotionReadiness.note || '尚未形成可审核的冻结前向证据。'"
         />
         <div v-if="promotionReadiness.forwardRunId" class="promotion-freshness">
-          <span>证据截止 <strong>{{ promotionReadiness.evidenceObservationEndDate || '--' }}</strong></span>
+          <span>前向检查批次截止 <strong>{{ promotionReadiness.evidenceObservationEndDate || '--' }}</strong></span>
           <span>最新日K <strong>{{ promotionReadiness.latestMarketDate || '--' }}</strong></span>
           <span>交易日滞后 <strong>{{ promotionReadiness.evidenceLagTradingDays ?? '--' }}</strong></span>
+          <a-tag v-if="isLegacyResearchForward(researchForward)" color="red">旧协议证据不可晋级</a-tag>
           <a-tag :color="promotionReadiness.evidenceFresh ? 'green' : 'red'">{{ promotionReadiness.evidenceFresh ? '证据有效' : '需重新检查' }}</a-tag>
         </div>
         <a-table
@@ -1885,6 +1901,17 @@
   function researchForwardColor(value) {
     return ({ CHECKPOINT_60_REVIEW: 'green', CHECKPOINT_40_POSITIVE: 'green', CHECKPOINT_20_POSITIVE: 'blue', FORWARD_WEAK: 'orange', WAITING_20_DAYS: 'processing', INVALID_BASELINE: 'red' })[value] || 'default';
   }
+  function isLegacyResearchForward(value = {}) {
+    if (!value?.baselineValidationRunId) return false;
+    return !value.strategyVersionId
+      || !value.checksumProtocolVersion
+      || !value.baselineConfigurationChecksum
+      || !value.baselineEvidenceChecksum
+      || !value.evidenceChecksum;
+  }
+  function researchCheckpointRemaining(value = {}) {
+    return Math.max(0, 20 - Number(value.availableDateCount || 0));
+  }
   function researchOutcomeLabel(value) {
     return ({ MATURE: '已成熟', PARTIAL: '部分成熟', PENDING: '待成熟' })[value] || '待确认';
   }
@@ -2309,6 +2336,7 @@
   .forward-panel-actions :deep(.ant-tag) { margin-inline-end: 0; }
   .promotion-readiness-panel { border-left-color: #389e0d; background: #fbfdf9; }
   .promotion-readiness-alert { margin: 12px 0; }
+  .research-forward-legacy-alert { margin: 12px 0 0; }
   .promotion-freshness { margin: 0 0 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; color: #697480; font-size: 12px; }
   .promotion-freshness strong { color: #273442; }
   .promotion-freshness :deep(.ant-tag) { margin: 0; }
