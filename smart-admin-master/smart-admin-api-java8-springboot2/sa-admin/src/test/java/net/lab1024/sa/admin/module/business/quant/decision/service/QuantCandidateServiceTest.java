@@ -45,6 +45,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.times;
 
 @ExtendWith(MockitoExtension.class)
 class QuantCandidateServiceTest {
@@ -89,11 +90,13 @@ class QuantCandidateServiceTest {
         assertEquals(1, result.getQualifiedCount());
         assertEquals("600000.SH", result.getCandidates().get(0).getSymbol());
         assertTrue(result.getCandidates().get(0).getTotalScore() >= 70);
+        assertEquals(64, result.getCandidates().get(0).getFactorConfigFingerprint().length());
         assertEquals("未匹配强流入板块", result.getCandidates().get(0).getCapitalFlowStatus());
         assertEquals(1, result.getLocalDataSecurityCount());
         assertEquals("MISSING", result.getMultiHorizonEvidenceStatus());
         assertTrue(result.getMultiHorizonEvidenceNote().contains("不可用"));
         assertTrue(result.getDiagnostics().stream().anyMatch(item -> item.contains("最高综合评分")));
+        verify(quantFactorConfigService, times(1)).getConfig();
     }
 
     @Test

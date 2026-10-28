@@ -164,6 +164,8 @@ class QuantCandidateRankSnapshotServiceTest {
         assertEquals(1, evidence.getJSONObject("_r").getIntValue("mr"));
         assertTrue(evidence.getJSONObject("_r").getBooleanValue("sel"));
         assertTrue(evidence.getJSONObject("_a").getBooleanValue("nb"));
+        assertEquals(first.getTotalScore().intValue(), evidence.getJSONObject("_c").getIntValue("t"));
+        assertEquals(first.getFactorConfigFingerprint(), evidence.getJSONObject("_c").getString("fp"));
         assertEquals("ridge-observe-1", rows.get(0).getChallengerModelVersion());
         assertEquals("PENDING", rows.get(0).getOutcomeStatus());
     }
@@ -207,6 +209,9 @@ class QuantCandidateRankSnapshotServiceTest {
         assertTrue(result.getAdmissionAudit().getEvidenceAvailable());
         assertTrue(result.getAdmissionAudit().getNewBuyEligible());
         assertEquals(60, result.getAdmissionAudit().getRecentKlineCount());
+        assertEquals(candidate.getFactorConfigFingerprint(), result.getScoringEvidence().getFactorConfigFingerprint());
+        assertEquals(candidate.getTotalScore(), result.getScoringEvidence().getTotalScore());
+        assertEquals(80, result.getScoringEvidence().getNormalizedFactorScores().get("TREND").intValue());
     }
 
     @Test
@@ -298,6 +303,8 @@ class QuantCandidateRankSnapshotServiceTest {
         candidate.setCurrentHolding(false);
         candidate.setAverageAmount20(new BigDecimal("100000000"));
         candidate.setClosePrice(new BigDecimal("10.25"));
+        candidate.setTotalScore(72);
+        candidate.setFactorConfigFingerprint("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
         candidate.setTrendScore(16);
         candidate.setTrendMaxScore(20);
         candidate.setMomentumScore(10);

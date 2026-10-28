@@ -120,6 +120,8 @@ public class QuantCandidateService {
         BigDecimal minAverageAmount = query.getMinAverageAmount() == null ? BigDecimal.ZERO : query.getMinAverageAmount();
         LocalDateTime generatedAt = LocalDateTime.now(clock);
         Long activeVersionId = fixedConfig == null ? activeStrategyVersionId() : null;
+        QuantFactorConfigEntity scoringConfig = fixedConfig == null ? factorConfigService.getConfig() : fixedConfig;
+        String factorConfigFingerprint = QuantFactorConfigFingerprint.of(scoringConfig);
 
         QuantRiskGateResult gateResult = null;
         if (fixedConfig == null && riskGateService != null) {
@@ -184,7 +186,7 @@ public class QuantCandidateService {
             if (currentHolding && newStock) admissionBypassReasons.add("LISTING_AGE");
             if (currentHolding && lowLiquidity) admissionBypassReasons.add("LOW_LIQUIDITY");
             List<QuantDailyQuoteEntity> quotes = toQuotes(securityRows);
-            QuantDecisionEngine.Metrics metrics = evaluate(quotes, info.getSecurityType(), fixedConfig);
+            QuantDecisionEngine.Metrics metrics = evaluate(quotes, info.getSecurityType(), scoringConfig);
             if (!metrics.isSufficient()) {
                 insufficientMetricCount++;
                 continue;
@@ -193,7 +195,8 @@ public class QuantCandidateService {
             if (metrics.getScore() < minScore) closeBelowScoreCount++;
             else closeQualifiedCount++;
             evaluated.add(new CandidateEvaluation(info, quotes, metrics, averageAmount20,
-                    flowMap.get(info.getSymbol()), currentHolding, admissionBypassReasons));
+                    flowMap.get(info.getSymbol()), currentHolding, admissionBypassReasons,
+                    factorConfigFingerprint));
         }
 
         List<QuantCandidateVO> closeCandidates = evaluated.stream()
@@ -205,7 +208,7 @@ public class QuantCandidateService {
         int belowScoreCount;
         Integer highestScore;
         if ("INTRADAY".equals(mode)) {
-            intraday = scanIntraday(evaluated, fixedConfig, minScore, generatedAt, positionSecurityIds);
+            intraday = scanIntraday(evaluated, scoringConfig, minScore, generatedAt, positionSecurityIds);
             if (intraday.availableCount > 0) {
                 qualified = intraday.candidates;
                 belowScoreCount = intraday.belowScoreCount;
@@ -237,7 +240,7 @@ public class QuantCandidateService {
         boolean rankingHistoryAvailable = true;
         String strategyKey = activeVersionId == null ? "CURRENT" : "VERSION:" + activeVersionId;
         if (fixedConfig == null) {
-            QuantFactorConfigEntity rankingConfig = factorConfigService == null ? null : factorConfigService.getConfig();
+            QuantFactorConfigEntity rankingConfig = scoringConfig;
             FactorLayerValidationResultVO validation = evidenceLoad.getValidation();
             QuantCandidateRankSnapshotService.HistoryResult history = candidateRankSnapshotService == null
                     ? new QuantCandidateRankSnapshotService.HistoryResult(Collections.emptyMap(), false)
@@ -437,15 +440,14 @@ public class QuantCandidateService {
         }
     }
     private QuantDecisionEngine.Metrics evaluate(List<QuantDailyQuoteEntity> quotes, String securityType,
-                                                  QuantFactorConfigEntity fixedConfig) {
-        return fixedConfig == null
-                ? quantDecisionEngine.evaluate(quotes, quotes.size() - 1, securityType)
-                : quantDecisionEngine.evaluate(quotes, quotes.size() - 1, fixedConfig, securityType);
+                                                  QuantFactorConfigEntity scoringConfig) {
+        return quantDecisionEngine.evaluate(quotes, quotes.size() - 1, scoringConfig, securityType);
     }
 
     private QuantCandidateVO buildCloseCandidate(CandidateEvaluation item) {
         QuantCandidateVO candidate = buildCandidate(item.info, item.quotes, item.closeMetrics,
-                item.averageAmount20, item.flow, item.currentHolding, item.admissionBypassReasons);
+                item.averageAmount20, item.flow, item.currentHolding, item.admissionBypassReasons,
+                item.factorConfigFingerprint);
         candidate.setCurrentPrice(candidate.getClosePrice());
         candidate.setCloseScore(item.closeMetrics.getScore());
         candidate.setScoreChange(0);
@@ -518,7 +520,8 @@ public class QuantCandidateService {
                 continue;
             }
             QuantCandidateVO candidate = buildCandidate(item.info, intradayQuotes, metrics,
-                    item.averageAmount20, item.flow, item.currentHolding, item.admissionBypassReasons);
+                    item.averageAmount20, item.flow, item.currentHolding, item.admissionBypassReasons,
+                    item.factorConfigFingerprint);
             BigDecimal closePrice = item.quotes.get(item.quotes.size() - 1).getClosePrice();
             candidate.setClosePrice(price(closePrice));
             candidate.setCurrentPrice(price(realtime.getLastPrice()));
@@ -796,7 +799,8 @@ public class QuantCandidateService {
     private QuantCandidateVO buildCandidate(CandidateQuoteRowDTO info, List<QuantDailyQuoteEntity> quotes,
                                              QuantDecisionEngine.Metrics metrics, BigDecimal averageAmount20,
                                              FlowContext flow, boolean currentHolding,
-                                             List<String> admissionBypassReasons) {
+                                             List<String> admissionBypassReasons,
+                                             String factorConfigFingerprint) {
         QuantCandidateVO result = new QuantCandidateVO();
         QuantDailyQuoteEntity latest = quotes.get(quotes.size() - 1);
         result.setSecurityId(info.getSecurityId());
@@ -819,6 +823,7 @@ public class QuantCandidateService {
         result.setReturn20Pct(metrics.getReturn20() == null ? null : metrics.getReturn20().multiply(ONE_HUNDRED).setScale(2, RoundingMode.HALF_UP));
         result.setAverageAmount20(averageAmount20.setScale(2, RoundingMode.HALF_UP));
         result.setTotalScore(metrics.getScore());
+        result.setFactorConfigFingerprint(factorConfigFingerprint);
         result.setCloseScore(metrics.getScore());
         result.setScoreChange(0);
         result.setIntraday(false);
@@ -1255,11 +1260,13 @@ public class QuantCandidateService {
         private final FlowContext flow;
         private final boolean currentHolding;
         private final List<String> admissionBypassReasons;
+        private final String factorConfigFingerprint;
 
         private CandidateEvaluation(CandidateQuoteRowDTO info, List<QuantDailyQuoteEntity> quotes,
                                     QuantDecisionEngine.Metrics closeMetrics, BigDecimal averageAmount20,
                                     FlowContext flow, boolean currentHolding,
-                                    List<String> admissionBypassReasons) {
+                                     List<String> admissionBypassReasons,
+                                     String factorConfigFingerprint) {
             this.info = info;
             this.quotes = quotes;
             this.closeMetrics = closeMetrics;
@@ -1267,6 +1274,7 @@ public class QuantCandidateService {
             this.flow = flow;
             this.currentHolding = currentHolding;
             this.admissionBypassReasons = admissionBypassReasons;
+            this.factorConfigFingerprint = factorConfigFingerprint;
         }
     }
 

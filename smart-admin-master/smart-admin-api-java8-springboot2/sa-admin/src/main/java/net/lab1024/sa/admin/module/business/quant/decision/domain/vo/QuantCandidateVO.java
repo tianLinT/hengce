@@ -36,6 +36,8 @@ public class QuantCandidateVO {
     private BigDecimal return20Pct;
     private BigDecimal averageAmount20;
     private Integer totalScore;
+    /** 本批冻结因子配置的SHA-256指纹，用于跨入口一致性审计。 */
+    private String factorConfigFingerprint;
     /** 旧绝对总分，保留用于新旧口径对照。 */
     private Integer absoluteScore;
     /** 行业中性化后的正式推荐分，0-100。 */

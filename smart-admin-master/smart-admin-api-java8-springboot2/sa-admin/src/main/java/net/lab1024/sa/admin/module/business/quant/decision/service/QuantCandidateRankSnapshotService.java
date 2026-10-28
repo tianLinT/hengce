@@ -16,6 +16,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -208,6 +209,10 @@ public class QuantCandidateRankSnapshotService {
         ranking.put("cap", industryDiversifyCap);
         normalized.put("_r", ranking);
         normalized.put("_a", admissionEvidence(candidate, minimumAverageAmount20));
+        Map<String, Object> consistency = new LinkedHashMap<>();
+        consistency.put("t", candidate.getTotalScore());
+        consistency.put("fp", candidate.getFactorConfigFingerprint());
+        normalized.put("_c", consistency);
         return normalized.isEmpty() ? null : JSON.toJSONString(normalized);
     }
 
@@ -274,6 +279,7 @@ public class QuantCandidateRankSnapshotService {
             RecommendationRankingAuditVO audit = parseRankingAudit(target);
             if (audit == null) return RankingAuditResult.missing(true, "候选排名快照缺少横截面证据");
             RecommendationAdmissionAuditVO admissionAudit = parseAdmissionAudit(target);
+            CandidateScoringEvidence scoringEvidence = parseScoringEvidence(target);
             audit.setEvidenceAvailable(true);
             audit.setEvidenceSource(sourceOwnerId == 0L
                     ? "SYSTEM_CANDIDATE_RANK_SNAPSHOT" : "USER_CANDIDATE_RANK_SNAPSHOT");
@@ -284,7 +290,7 @@ public class QuantCandidateRankSnapshotService {
                 admissionAudit.setEvidenceAvailable(true);
                 admissionAudit.setEvidenceSource(audit.getEvidenceSource());
             }
-            return new RankingAuditResult(audit, admissionAudit, true,
+            return new RankingAuditResult(audit, admissionAudit, scoringEvidence, true,
                     admissionAudit == null ? "候选排名快照缺少股票池准入证据" : null);
         } catch (Exception e) {
             log.warn("load candidate ranking audit failed", e);
@@ -321,6 +327,27 @@ public class QuantCandidateRankSnapshotService {
             Map<String, Object> source = (Map<String, Object>) value;
             return JSON.parseObject(JSON.toJSONString(compact ? expandAdmission(source) : source),
                     RecommendationAdmissionAuditVO.class);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private CandidateScoringEvidence parseScoringEvidence(QuantCandidateRankSnapshotEntity row) {
+        if (row.getFactorScoreJson() == null || row.getFactorScoreJson().trim().isEmpty()) return null;
+        try {
+            Map<String, Object> root = JSON.parseObject(row.getFactorScoreJson(), Map.class);
+            Object value = root.get("_c");
+            if (!(value instanceof Map)) return null;
+            Map<String, Object> source = (Map<String, Object>) value;
+            Map<String, Integer> normalized = new LinkedHashMap<>();
+            for (String code : Arrays.asList("TREND", "MOMENTUM", "VOLUME", "RISK", "STABILITY", "FUNDAMENTAL")) {
+                Object score = root.get(code);
+                if (score instanceof Number) normalized.put(code, ((Number) score).intValue());
+            }
+            Integer totalScore = source.get("t") instanceof Number ? ((Number) source.get("t")).intValue() : null;
+            return new CandidateScoringEvidence(row.getQuoteDate(), row.getStrategyVersionId(),
+                    source.get("fp") == null ? null : String.valueOf(source.get("fp")), totalScore, normalized);
         } catch (Exception e) {
             return null;
         }
@@ -386,13 +413,20 @@ public class QuantCandidateRankSnapshotService {
     public static class RankingAuditResult {
         private final RecommendationRankingAuditVO audit;
         private final RecommendationAdmissionAuditVO admissionAudit;
+        private final CandidateScoringEvidence scoringEvidence;
         private final boolean storageAvailable;
         private final String note;
 
         RankingAuditResult(RecommendationRankingAuditVO audit, RecommendationAdmissionAuditVO admissionAudit,
                            boolean storageAvailable, String note) {
+            this(audit, admissionAudit, null, storageAvailable, note);
+        }
+
+        RankingAuditResult(RecommendationRankingAuditVO audit, RecommendationAdmissionAuditVO admissionAudit,
+                           CandidateScoringEvidence scoringEvidence, boolean storageAvailable, String note) {
             this.audit = audit;
             this.admissionAudit = admissionAudit;
+            this.scoringEvidence = scoringEvidence;
             this.storageAvailable = storageAvailable;
             this.note = note;
         }
@@ -402,13 +436,37 @@ public class QuantCandidateRankSnapshotService {
             audit.setEvidenceAvailable(false);
             audit.setEvidenceSource("CANDIDATE_RANK_SNAPSHOT");
             audit.setDiversificationNote(note);
-            return new RankingAuditResult(audit, null, storageAvailable, note);
+            return new RankingAuditResult(audit, null, null, storageAvailable, note);
         }
 
         public RecommendationRankingAuditVO getAudit() { return audit; }
         public RecommendationAdmissionAuditVO getAdmissionAudit() { return admissionAudit; }
+        public CandidateScoringEvidence getScoringEvidence() { return scoringEvidence; }
         public boolean isStorageAvailable() { return storageAvailable; }
         public String getNote() { return note; }
+    }
+
+    public static class CandidateScoringEvidence {
+        private final LocalDate scoreDate;
+        private final Long strategyVersionId;
+        private final String factorConfigFingerprint;
+        private final Integer totalScore;
+        private final Map<String, Integer> normalizedFactorScores;
+
+        CandidateScoringEvidence(LocalDate scoreDate, Long strategyVersionId, String factorConfigFingerprint,
+                                 Integer totalScore, Map<String, Integer> normalizedFactorScores) {
+            this.scoreDate = scoreDate;
+            this.strategyVersionId = strategyVersionId;
+            this.factorConfigFingerprint = factorConfigFingerprint;
+            this.totalScore = totalScore;
+            this.normalizedFactorScores = normalizedFactorScores;
+        }
+
+        public LocalDate getScoreDate() { return scoreDate; }
+        public Long getStrategyVersionId() { return strategyVersionId; }
+        public String getFactorConfigFingerprint() { return factorConfigFingerprint; }
+        public Integer getTotalScore() { return totalScore; }
+        public Map<String, Integer> getNormalizedFactorScores() { return normalizedFactorScores; }
     }
 
     public static class HistoryResult {

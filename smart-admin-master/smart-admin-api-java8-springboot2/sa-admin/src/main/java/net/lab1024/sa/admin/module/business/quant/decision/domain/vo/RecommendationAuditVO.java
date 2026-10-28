@@ -58,6 +58,8 @@ public class RecommendationAuditVO {
     private RecommendationRankingAuditVO rankingAudit;
     /** 上市、状态、行情新鲜度、流动性和数据质量的候选池准入证据。 */
     private RecommendationAdmissionAuditVO admissionAudit;
+    /** 正式候选池与个股决策的同日、同版本、同配置评分一致性。 */
+    private RecommendationScoringConsistencyAuditVO scoringConsistencyAudit;
     /** 所有关键证据存在且未发现未来数据时为 true。 */
     private Boolean auditComplete;
     /** 缺失、解析失败或日期越界等可复核问题。 */

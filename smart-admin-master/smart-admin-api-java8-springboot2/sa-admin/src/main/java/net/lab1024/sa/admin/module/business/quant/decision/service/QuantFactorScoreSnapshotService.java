@@ -14,6 +14,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactor
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RecommendationAuditVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RecommendationDispositionAuditVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RecommendationFactorAuditVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RecommendationScoringConsistencyAuditVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.StockDecisionVO;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityIndustryHistoryDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantTradeCalendarDao;
@@ -28,14 +29,13 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.Collections;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.Arrays;
@@ -71,7 +71,7 @@ public class QuantFactorScoreSnapshotService {
         try {
             QuantStrategyVersionEntity activeVersion = activeVersion();
             String configJson = JSON.toJSONString(config);
-            String configFingerprint = sha256(configJson);
+            String configFingerprint = QuantFactorConfigFingerprint.of(config);
             IndustryEvidence industryEvidence = resolveIndustryEvidence(security, quoteDate);
             KlineEvidence klineEvidence = resolveKlineEvidence(quotes, quoteDate);
             QuantFactorScoreSnapshotEntity entity = new QuantFactorScoreSnapshotEntity();
@@ -169,6 +169,8 @@ public class QuantFactorScoreSnapshotService {
                 entity.getSecurityType(), entity.getScoreDate(), entity.getSecurityId());
         audit.setRankingAudit(rankingResult.getAudit());
         audit.setAdmissionAudit(rankingResult.getAdmissionAudit());
+        audit.setScoringConsistencyAudit(buildScoringConsistencyAudit(entity, audit,
+                rankingResult.getScoringEvidence()));
 
         if (entity.getScoreDate() == null) warnings.add("缺少评分日期");
         if (entity.getDataCutoffDate() == null) {
@@ -198,6 +200,12 @@ public class QuantFactorScoreSnapshotService {
         if (audit.getAdmissionAudit() == null
                 || !Boolean.TRUE.equals(audit.getAdmissionAudit().getEvidenceAvailable())) {
             warnings.add("缺少股票池准入过程证据");
+        }
+        if (audit.getScoringConsistencyAudit() == null
+                || !Boolean.TRUE.equals(audit.getScoringConsistencyAudit().getEvidenceAvailable())) {
+            warnings.add("缺少正式候选池与个股决策的评分一致性证据");
+        } else if (!Boolean.TRUE.equals(audit.getScoringConsistencyAudit().getConsistent())) {
+            warnings.add("正式候选池与个股决策评分口径不一致");
         }
         if (audit.getFactors().isEmpty()) warnings.add("缺少因子评分明细");
         if (audit.getFactorConfig().isEmpty()) warnings.add("缺少因子参数快照");
@@ -403,17 +411,6 @@ public class QuantFactorScoreSnapshotService {
         }
     }
 
-    private String sha256(String value) {
-        try {
-            byte[] bytes = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(bytes.length * 2);
-            for (byte item : bytes) hex.append(String.format("%02x", item & 0xff));
-            return hex.toString();
-        } catch (Exception e) {
-            throw new IllegalStateException("无法生成因子配置指纹", e);
-        }
-    }
-
     private static class IndustryEvidence {
         private final String industryName;
         private final String industrySource;
@@ -476,6 +473,49 @@ public class QuantFactorScoreSnapshotService {
         result.setEvidenceAvailable(result.getModelAction() != null && result.getFinalAction() != null
                 && result.getBuyAllowed() != null && result.getRiskGateStatus() != null
                 && result.getRecommendationValidThrough() != null);
+        return result;
+    }
+
+    private RecommendationScoringConsistencyAuditVO buildScoringConsistencyAudit(
+            QuantFactorScoreSnapshotEntity entity, RecommendationAuditVO audit,
+            QuantCandidateRankSnapshotService.CandidateScoringEvidence candidate) {
+        RecommendationScoringConsistencyAuditVO result = new RecommendationScoringConsistencyAuditVO();
+        result.setCandidateSnapshotSource(audit.getRankingAudit() == null
+                ? null : audit.getRankingAudit().getEvidenceSource());
+        if (candidate == null) {
+            result.setEvidenceAvailable(false);
+            result.getMismatchReasons().add("同日候选快照缺少评分配置与总分证据");
+            result.setConsistent(false);
+            return result;
+        }
+        result.setEvidenceAvailable(candidate.getScoreDate() != null
+                && candidate.getFactorConfigFingerprint() != null && candidate.getTotalScore() != null);
+        result.setScoreDateMatched(Objects.equals(entity.getScoreDate(), candidate.getScoreDate()));
+        result.setStrategyVersionMatched(Objects.equals(entity.getStrategyVersionId(), candidate.getStrategyVersionId()));
+        result.setFactorConfigMatched(Objects.equals(audit.getFactorConfigFingerprint(),
+                candidate.getFactorConfigFingerprint()));
+        result.setTotalScoreMatched(Objects.equals(entity.getTotalScore(), candidate.getTotalScore()));
+        Map<String, Integer> decisionScores = normalizedFactorScores(audit.getFactors());
+        result.setFactorScoresMatched(Objects.equals(decisionScores, candidate.getNormalizedFactorScores()));
+        if (!Boolean.TRUE.equals(result.getScoreDateMatched())) result.getMismatchReasons().add("评分日期不一致");
+        if (!Boolean.TRUE.equals(result.getStrategyVersionMatched())) result.getMismatchReasons().add("策略版本不一致");
+        if (!Boolean.TRUE.equals(result.getFactorConfigMatched())) result.getMismatchReasons().add("因子配置指纹不一致");
+        if (!Boolean.TRUE.equals(result.getTotalScoreMatched())) result.getMismatchReasons().add("绝对总分不一致");
+        if (!Boolean.TRUE.equals(result.getFactorScoresMatched())) result.getMismatchReasons().add("六因子归一化得分不一致");
+        result.setConsistent(Boolean.TRUE.equals(result.getEvidenceAvailable())
+                && result.getMismatchReasons().isEmpty());
+        return result;
+    }
+
+    private Map<String, Integer> normalizedFactorScores(List<FactorScoreVO> factors) {
+        Map<String, Integer> result = new LinkedHashMap<>();
+        if (factors == null) return result;
+        for (FactorScoreVO factor : factors) {
+            if (factor == null || factor.getFactorCode() == null || factor.getScore() == null
+                    || factor.getMaxScore() == null || factor.getMaxScore() <= 0) continue;
+            int normalized = (int) Math.round(factor.getScore() * 100D / factor.getMaxScore());
+            result.put(factor.getFactorCode(), Math.max(0, Math.min(100, normalized)));
+        }
         return result;
     }
 

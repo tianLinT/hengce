@@ -21,6 +21,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.LocalDate;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -53,9 +54,13 @@ class QuantFactorScoreSnapshotServiceTest {
         RecommendationAdmissionAuditVO admission = new RecommendationAdmissionAuditVO();
         admission.setEvidenceAvailable(true);
         admission.setNewBuyEligible(true);
+        QuantCandidateRankSnapshotService.CandidateScoringEvidence scoringEvidence =
+                new QuantCandidateRankSnapshotService.CandidateScoringEvidence(
+                        LocalDate.of(2026, 10, 26), 3L, "abc123", 80,
+                        Collections.singletonMap("TREND", 80));
         when(candidateRankSnapshotService.loadRankingAudit(any(), any(), any(), any(), any()))
                 .thenReturn(new QuantCandidateRankSnapshotService.RankingAuditResult(
-                        ranking, admission, true, null));
+                        ranking, admission, scoringEvidence, true, null));
     }
 
     @Test
@@ -88,6 +93,10 @@ class QuantFactorScoreSnapshotServiceTest {
         assertTrue(audit.getRankingAudit().getEvidenceAvailable());
         assertEquals(7, audit.getRankingAudit().getMarketRank());
         assertTrue(audit.getAdmissionAudit().getNewBuyEligible());
+        assertTrue(audit.getScoringConsistencyAudit().getEvidenceAvailable());
+        assertTrue(audit.getScoringConsistencyAudit().getConsistent());
+        assertTrue(audit.getScoringConsistencyAudit().getFactorConfigMatched());
+        assertTrue(audit.getScoringConsistencyAudit().getTotalScoreMatched());
     }
 
     @Test
@@ -104,6 +113,32 @@ class QuantFactorScoreSnapshotServiceTest {
         assertTrue(audit.getAuditWarnings().stream().anyMatch(item -> item.contains("未来数据")));
         assertTrue(audit.getAuditWarnings().stream().anyMatch(item -> item.contains("未来财报")));
         assertTrue(audit.getAuditWarnings().stream().anyMatch(item -> item.contains("无法解析")));
+    }
+
+    @Test
+    void flagsCandidateAndDecisionScoringMismatch() {
+        QuantFactorScoreSnapshotEntity entity = completeEntity();
+        when(snapshotDao.selectOne(any())).thenReturn(entity);
+        QuantCandidateRankSnapshotService.CandidateScoringEvidence mismatched =
+                new QuantCandidateRankSnapshotService.CandidateScoringEvidence(
+                        entity.getScoreDate(), entity.getStrategyVersionId(), "different-config", 79,
+                        Collections.singletonMap("TREND", 76));
+        RecommendationRankingAuditVO ranking = new RecommendationRankingAuditVO();
+        ranking.setEvidenceAvailable(true);
+        RecommendationAdmissionAuditVO admission = new RecommendationAdmissionAuditVO();
+        admission.setEvidenceAvailable(true);
+        when(candidateRankSnapshotService.loadRankingAudit(any(), any(), any(), any(), any()))
+                .thenReturn(new QuantCandidateRankSnapshotService.RankingAuditResult(
+                        ranking, admission, mismatched, true, null));
+
+        RecommendationAuditVO audit = service.getRecommendationAudit(7L, 11L);
+
+        assertFalse(audit.getAuditComplete());
+        assertFalse(audit.getScoringConsistencyAudit().getConsistent());
+        assertTrue(audit.getScoringConsistencyAudit().getMismatchReasons().contains("因子配置指纹不一致"));
+        assertTrue(audit.getScoringConsistencyAudit().getMismatchReasons().contains("绝对总分不一致"));
+        assertTrue(audit.getScoringConsistencyAudit().getMismatchReasons().contains("六因子归一化得分不一致"));
+        assertTrue(audit.getAuditWarnings().stream().anyMatch(item -> item.contains("评分口径不一致")));
     }
 
     @Test
@@ -184,6 +219,7 @@ class QuantFactorScoreSnapshotServiceTest {
         entity.setFinancialDisclosureDate(LocalDate.of(2026, 10, 20));
         entity.setStrategyVersionId(3L);
         entity.setStrategyVersionName("V63");
+        entity.setTotalScore(80);
         entity.setAdjustType("forward");
         entity.setFactorJson("[{\"factorCode\":\"TREND\",\"score\":20,\"maxScore\":25}]");
         entity.setPercentileJson("[{\"factorCode\":\"TREND\",\"marketPercentile\":88.50}]");
