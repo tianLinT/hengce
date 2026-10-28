@@ -70,6 +70,11 @@ class QuantFactorScoreSnapshotServiceTest {
         assertEquals(1, audit.getFactors().size());
         assertEquals("TREND", audit.getFactors().get(0).getFactorCode());
         assertEquals(true, audit.getRiskGate().get("buyAllowed"));
+        assertTrue(audit.getDispositionAudit().getEvidenceAvailable());
+        assertEquals("BUY", audit.getDispositionAudit().getModelAction());
+        assertEquals("BUY", audit.getDispositionAudit().getFinalAction());
+        assertFalse(audit.getDispositionAudit().getActionChanged());
+        assertEquals(LocalDate.of(2026, 10, 26), audit.getDispositionAudit().getRecommendationValidThrough());
         assertEquals(6, audit.getFactorContributions().size());
         assertEquals("TREND", audit.getFactorContributions().get(0).getFactorCode());
         assertEquals(20, audit.getFactorContributions().get(0).getScore().intValue());
@@ -142,7 +147,11 @@ class QuantFactorScoreSnapshotServiceTest {
         config.setTrendWeight(25);
         StockDecisionVO decision = new StockDecisionVO();
         decision.setTotalScore(80);
+        decision.setModelAction("BUY");
         decision.setAction("BUY");
+        decision.setBuyAllowed(true);
+        decision.setRiskGateStatus("OPEN");
+        decision.setRecommendationValidThrough(second);
 
         QuantFactorScoreSnapshotService.SnapshotSaveResult result = service.saveStockDecisionSnapshot(
                 7L, security, second, metrics, config, decision, Arrays.asList(quote1, quote2));
@@ -158,6 +167,10 @@ class QuantFactorScoreSnapshotServiceTest {
         assertTrue(String.valueOf(evidence.get("factorVersion")).startsWith("V63:"));
         assertEquals(64, String.valueOf(evidence.get("factorConfigFingerprint")).length());
         assertTrue(String.valueOf(evidence.get("rawFactorScores")).contains("TREND"));
+        Map<String, Object> disposition = JSON.parseObject(captor.getValue().getRiskGateJson(), Map.class);
+        assertEquals("BUY", disposition.get("modelAction"));
+        assertEquals("BUY", disposition.get("finalAction"));
+        assertEquals("2026-10-26", String.valueOf(disposition.get("recommendationValidThrough")));
     }
 
     private QuantFactorScoreSnapshotEntity completeEntity() {
@@ -181,7 +194,11 @@ class QuantFactorScoreSnapshotServiceTest {
                 "\"klineActualCount\":120,\"klineExpectedCount\":120,\"klineCompletenessPct\":100.00," +
                 "\"recommendationValidThrough\":\"2026-10-26\"}");
         entity.setConfigJson("{\"trendWeight\":25}");
-        entity.setRiskGateJson("{\"buyAllowed\":true}");
+        entity.setRiskGateJson("{\"modelAction\":\"BUY\",\"finalAction\":\"BUY\"," +
+                "\"buyAllowed\":true,\"riskGateStatus\":\"OPEN\",\"riskGateReasons\":[]," +
+                "\"exclusionReasons\":[],\"degradationReasons\":[],\"tradeSide\":\"BUY\"," +
+                "\"recommendationValidThrough\":\"2026-10-26\"," +
+                "\"validityRule\":\"仅对评分交易日有效；出现新收盘K线后必须重新计算\"}");
         return entity;
     }
 }

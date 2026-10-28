@@ -12,6 +12,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactor
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorScoreVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactorPercentileVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RecommendationAuditVO;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RecommendationDispositionAuditVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.RecommendationFactorAuditVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.StockDecisionVO;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityIndustryHistoryDao;
@@ -150,6 +151,7 @@ public class QuantFactorScoreSnapshotService {
         audit.setMetrics(parseMap(entity.getMetricsJson(), "计算指标", warnings));
         audit.setFactorConfig(parseMap(entity.getConfigJson(), "因子配置", warnings));
         audit.setRiskGate(parseMap(entity.getRiskGateJson(), "风险门禁", warnings));
+        audit.setDispositionAudit(buildDispositionAudit(audit.getRiskGate()));
         audit.setFactorContributions(buildFactorContributions(
                 audit.getFactors(), audit.getFactorPercentiles(), audit.getMetrics()));
         audit.setFactorVersion(textValue(audit.getMetrics().get("factorVersion")));
@@ -200,6 +202,10 @@ public class QuantFactorScoreSnapshotService {
         if (audit.getFactors().isEmpty()) warnings.add("缺少因子评分明细");
         if (audit.getFactorConfig().isEmpty()) warnings.add("缺少因子参数快照");
         if (audit.getRiskGate().isEmpty()) warnings.add("缺少风险门禁快照");
+        if (audit.getDispositionAudit() == null
+                || !Boolean.TRUE.equals(audit.getDispositionAudit().getEvidenceAvailable())) {
+            warnings.add("缺少完整的推荐处置链证据");
+        }
         if (entity.getAdjustType() == null || entity.getAdjustType().trim().isEmpty()) {
             warnings.add("缺少复权方式");
         }
@@ -444,14 +450,33 @@ public class QuantFactorScoreSnapshotService {
 
     private Map<String, Object> riskGatePayload(StockDecisionVO decision) {
         Map<String, Object> map = new HashMap<>();
+        map.put("modelAction", decision.getModelAction());
+        map.put("finalAction", decision.getAction());
         map.put("buyAllowed", decision.getBuyAllowed());
         map.put("riskGateStatus", decision.getRiskGateStatus());
         map.put("buyBlockReason", decision.getBuyBlockReason());
         map.put("riskGateReasons", decision.getRiskGateReasons());
+        map.put("exclusionReasons", decision.getExclusionReasons());
+        map.put("degradationReasons", decision.getDegradationReasons());
         map.put("tradeSide", decision.getTradeSide());
         map.put("recommendedTradeAmount", decision.getRecommendedTradeAmount());
         map.put("recommendedTradeQuantity", decision.getRecommendedTradeQuantity());
+        map.put("recommendationValidThrough", decision.getRecommendationValidThrough() == null
+                ? null : decision.getRecommendationValidThrough().toString());
+        map.put("validityRule", "仅对评分交易日有效；出现新收盘K线后必须重新计算");
         return map;
+    }
+
+    private RecommendationDispositionAuditVO buildDispositionAudit(Map<String, Object> source) {
+        if (source == null || source.isEmpty()) return null;
+        RecommendationDispositionAuditVO result = JSON.parseObject(JSON.toJSONString(source),
+                RecommendationDispositionAuditVO.class);
+        result.setActionChanged(result.getModelAction() != null && result.getFinalAction() != null
+                && !result.getModelAction().equals(result.getFinalAction()));
+        result.setEvidenceAvailable(result.getModelAction() != null && result.getFinalAction() != null
+                && result.getBuyAllowed() != null && result.getRiskGateStatus() != null
+                && result.getRecommendationValidThrough() != null);
+        return result;
     }
 
     public static class SnapshotSaveResult {

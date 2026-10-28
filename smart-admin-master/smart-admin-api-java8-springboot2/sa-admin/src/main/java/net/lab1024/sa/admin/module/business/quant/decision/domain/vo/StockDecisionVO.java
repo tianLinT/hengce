@@ -22,6 +22,8 @@ public class StockDecisionVO {
     private BigDecimal costPrice;
     private BigDecimal holdingProfitPct;
     private BigDecimal positionPct;
+    /** 风险门禁和数据质量处置前的模型原始动作。 */
+    private String modelAction;
     private String action;
     private String actionLabel;
     private Integer totalScore;
@@ -49,6 +51,12 @@ public class StockDecisionVO {
     private String buyBlockReason;
     /** 参与本次判断的风控依据。 */
     private List<String> riskGateReasons = new ArrayList<>();
+    /** 禁止进入新买入结果集的硬原因。 */
+    private List<String> exclusionReasons = new ArrayList<>();
+    /** 模型动作被调整为更保守动作的原因。 */
+    private List<String> degradationReasons = new ArrayList<>();
+    /** 日线推荐仅在该交易日有效，出现新收盘K线后必须重算。 */
+    private LocalDate recommendationValidThrough;
     /** 本次评分保存后的快照ID，便于复盘追溯。 */
     private Long scoreSnapshotId;
     /** 快照保存状态或提示。 */

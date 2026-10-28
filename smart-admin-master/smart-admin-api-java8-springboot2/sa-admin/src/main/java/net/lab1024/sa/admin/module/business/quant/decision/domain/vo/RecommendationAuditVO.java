@@ -52,6 +52,8 @@ public class RecommendationAuditVO {
     private Map<String, Object> metrics = new LinkedHashMap<>();
     private Map<String, Object> factorConfig = new LinkedHashMap<>();
     private Map<String, Object> riskGate = new LinkedHashMap<>();
+    /** 模型动作、风险门禁、硬排除、降级和有效期的统一处置链。 */
+    private RecommendationDispositionAuditVO dispositionAudit;
     /** 同日期、同策略候选快照中固化的横截面排名和行业分散证据。 */
     private RecommendationRankingAuditVO rankingAudit;
     /** 上市、状态、行情新鲜度、流动性和数据质量的候选池准入证据。 */

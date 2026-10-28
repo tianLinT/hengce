@@ -243,9 +243,13 @@ public class QuantDecisionService {
         StockDecisionVO result = baseDecision(security);
         if (quotes.size() < 60) {
             result.setDataSufficient(false);
+            result.setModelAction("WAIT");
             result.setAction("WAIT");
             result.setActionLabel("数据不足，暂时观望");
             result.setDataNote("至少需要60个交易日的前复权日K数据，请先同步该标的日K");
+            result.setBuyAllowed(false);
+            result.setRiskGateStatus("BLOCKED");
+            result.getExclusionReasons().add(result.getDataNote());
             return ResponseDTO.ok(result);
         }
 
@@ -254,9 +258,13 @@ public class QuantDecisionService {
                 activeConfig, security.getSecurityType());
         if (!metrics.isSufficient()) {
             result.setDataSufficient(false);
+            result.setModelAction("WAIT");
             result.setAction("WAIT");
             result.setActionLabel("数据不足，暂时观望");
             result.setDataNote("最近日K存在空值或无效价格，请重新同步该标的前复权日K");
+            result.setBuyAllowed(false);
+            result.setRiskGateStatus("BLOCKED");
+            result.getExclusionReasons().add(result.getDataNote());
             return ResponseDTO.ok(result);
         }
         QuantPositionEntity position = findPosition(employeeId, form.getSecurityId());
@@ -292,6 +300,10 @@ public class QuantDecisionService {
 
     private void applyBuyGate(Long employeeId, StockDecisionVO result, QuantPortfolioSettingEntity setting) {
         if (riskGateService == null) return;
+        if (Boolean.FALSE.equals(result.getBuyAllowed()) || "BLOCKED".equals(result.getRiskGateStatus())) {
+            result.getRiskGateReasons().add("前置数据门禁已阻断新增买入，不再覆盖原阻断结论");
+            return;
+        }
         if (!("BUY".equals(result.getAction()) || "ADD".equals(result.getAction()))) {
             result.setBuyAllowed(true);
             result.setRiskGateStatus("OPEN");
@@ -336,6 +348,8 @@ public class QuantDecisionService {
         result.setEstimatedRemainingAmount(result.getCurrentPrice().multiply(result.getEstimatedRemainingQuantity()).setScale(2, RoundingMode.HALF_UP));
         result.setPositionPlanDescription(reason + "；本次不新增仓位，风险退出动作始终允许");
         result.setDataNote(appendNote(result.getDataNote(), reason));
+        result.getExclusionReasons().add(reason);
+        result.getDegradationReasons().add("模型动作" + result.getModelAction() + "因统一买入门禁降级为" + result.getAction());
         result.getRisks().add(0, reason);
     }
 
@@ -1121,6 +1135,7 @@ public class QuantDecisionService {
                                   QuantDecisionEngine.Metrics metrics, QuantPositionEntity position,
                                   QuantPortfolioSettingEntity setting, BigDecimal currentPrice) {
         result.setQuoteDate(quoteDate);
+        result.setRecommendationValidThrough(quoteDate);
         result.setAnalyzedTime(LocalDateTime.now());
         result.setCurrentPrice(price(currentPrice));
         result.setDataSufficient(metrics.isSufficient());
@@ -1155,6 +1170,7 @@ public class QuantDecisionService {
             action = "HOLD";
         }
         result.setAction(action);
+        result.setModelAction(action);
         result.setActionLabel(actionLabel(action));
         result.setConfidence(resolveConfidence(metrics.getScore()));
         result.setEntryLow(price(currentPrice.subtract(atr.multiply(new BigDecimal("0.50")))));
@@ -1360,6 +1376,8 @@ public class QuantDecisionService {
         result.setRiskGateStatus("BLOCKED");
         result.setBuyBlockReason(reason);
         result.getRiskGateReasons().add(reason);
+        result.getExclusionReasons().add(reason);
+        result.getDegradationReasons().add("模型动作" + result.getModelAction() + "因行情新鲜度门禁降级为" + result.getAction());
         result.getRisks().add(0, reason);
     }
 
