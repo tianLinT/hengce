@@ -3,6 +3,7 @@ package net.lab1024.sa.admin.module.business.quant.decision.domain.vo;
 import lombok.Data;
 
 import java.time.LocalDateTime;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -14,7 +15,14 @@ public class ResearchPromotionReadinessVO {
     private Long forwardRunId;
     private String readinessStatus;
     private String readinessStatusLabel;
+    /** WAITING_FORWARD / FORWARD_OBSERVING / PENDING_REVIEW / FORWARD_BLOCKED / REJECTED / LIMITED_TRIAL_APPROVED / EVIDENCE_INVALID。 */
+    private String governanceStage;
+    private String governanceStageLabel;
     private Boolean eligibleForReview = false;
+    private LocalDate evidenceObservationEndDate;
+    private LocalDate latestMarketDate;
+    private Integer evidenceLagTradingDays;
+    private Boolean evidenceFresh;
     private Boolean storageAvailable = true;
     private Boolean researchOnly = true;
     private Boolean productionChangeApplied = false;

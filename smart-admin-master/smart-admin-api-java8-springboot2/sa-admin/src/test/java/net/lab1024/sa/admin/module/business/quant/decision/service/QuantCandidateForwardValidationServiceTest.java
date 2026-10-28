@@ -385,6 +385,40 @@ class QuantCandidateForwardValidationServiceTest {
         assertTrue(outcome.getExceptions().get(1).getNote().contains("复盘"));
     }
 
+    @Test
+    void attributionShouldBuildWeeklyAndMonthlyEffectiveWeakAndMissedCounts() {
+        LocalDate date = LocalDate.of(2026, 9, 15);
+        List<QuantCandidateRankSnapshotEntity> rows = new ArrayList<>();
+        List<QuantCandidateManualReviewEntity> reviews = new ArrayList<>();
+        String[] excessValues = {"2.0000", "1.2000", "0.8000", "0.1000", "-0.7000", "-1.4000"};
+        for (int index = 0; index < excessValues.length; index++) {
+            QuantCandidateRankSnapshotEntity item = row(date.plusDays(index % 2),
+                    index < 3 ? "半导体" : "软件", excessValues[index], excessValues[index], "0");
+            item.setSecurityId((long) index + 1);
+            item.setStrategyVersionId(18L);
+            item.setInvalidationNote(index >= 4 ? "趋势转弱" : null);
+            rows.add(item);
+            reviews.add(review(item.getQuoteDate(), item.getSecurityId(), index == 0 ? "WATCH" : "REVIEWED"));
+        }
+        when(snapshotDao.selectForwardValidationRows(eq("STOCK"), any(LocalDate.class))).thenReturn(rows);
+        when(manualReviewDao.selectByDateRange(eq(1001L), eq("STOCK"), any(LocalDate.class))).thenReturn(reviews);
+
+        CandidateForwardValidationVO.RecommendationAttributionVO attribution =
+                service.summary(1001L, "STOCK", 180).getAttribution();
+
+        assertEquals(1, attribution.getWeekly().size());
+        assertEquals(1, attribution.getMonthly().size());
+        CandidateForwardValidationVO.AttributionPeriodVO week = attribution.getWeekly().get(0);
+        assertEquals(20, week.getEvaluationHorizonDays());
+        assertEquals(6, week.getMaturedCount());
+        assertEquals(3, week.getEffectiveCount());
+        assertEquals(2, week.getWeakSelectedCount());
+        assertEquals(1, week.getMissedStrongCount());
+        assertEquals("有效推荐占优", week.getConclusion());
+        assertEquals("半导体", week.getEffectiveIndustries().get(0).getName());
+        assertEquals("趋势转弱", week.getWeakReasons().get(0).getName());
+    }
+
     private QuantCandidateRankSnapshotEntity row(LocalDate date, String industry,
                                                   String excess, String stockReturn, String benchmark) {
         QuantCandidateRankSnapshotEntity row = new QuantCandidateRankSnapshotEntity();

@@ -33,6 +33,7 @@ public class QuantStrategyVersionService {
     @Resource private QuantFactorConfigService quantFactorConfigService;
     @Resource private QuantRollingBacktestRunDao rollingBacktestRunDao;
     @Resource private QuantFactorLayerValidationRunDao factorLayerValidationRunDao;
+    @Resource private QuantResearchPromotionReviewService researchPromotionReviewService;
 
     public List<QuantStrategyVersionEntity> list() {
         List<QuantStrategyVersionEntity> versions = quantStrategyVersionDao.selectList(new LambdaQueryWrapper<QuantStrategyVersionEntity>()
@@ -95,6 +96,27 @@ public class QuantStrategyVersionService {
         for (QuantStrategyVersionEntity item : active) { item.setActiveFlag(false); quantStrategyVersionDao.updateById(item); }
         version.setActiveFlag(true); version.setUpdateTime(LocalDateTime.now()); quantStrategyVersionDao.updateById(version);
         quantFactorConfigService.applyVersion(version);
+        return ResponseDTO.ok();
+    }
+
+    public ResponseDTO<String> markPaperValidated(Long employeeId, Long versionId, String comment) {
+        QuantStrategyVersionEntity version = quantStrategyVersionDao.selectById(versionId);
+        if (version == null) return ResponseDTO.userErrorParam("策略版本不存在");
+        if (!VALIDATION_READY_FOR_PAPER.equals(version.getValidationStatus())) {
+            return ResponseDTO.userErrorParam(VALIDATION_PAPER_VALIDATED.equals(version.getValidationStatus())
+                    ? "该版本已经登记为模拟验证通过"
+                    : "只有滚动验证通过、处于可进入模拟盘状态的版本才能登记模拟验证");
+        }
+        ResponseDTO<String> approval = researchPromotionReviewService
+                .verifyApprovedLimitedTrialForVersion(employeeId, versionId);
+        if (!approval.getOk()) return ResponseDTO.userErrorParam(approval.getMsg());
+        version.setValidationStatus(VALIDATION_PAPER_VALIDATED);
+        version.setValidationTime(LocalDateTime.now().withNano(0));
+        version.setValidationNote("模拟验证已人工登记：" + comment.trim());
+        version.setUpdateTime(LocalDateTime.now());
+        if (quantStrategyVersionDao.updateById(version) != 1) {
+            return ResponseDTO.userErrorParam("模拟验证登记失败，请刷新后重试");
+        }
         return ResponseDTO.ok();
     }
 
@@ -196,11 +218,12 @@ public class QuantStrategyVersionService {
             return;
         }
         String status = version.getValidationStatus() == null ? VALIDATION_UNVALIDATED : version.getValidationStatus();
-        boolean allowed = VALIDATION_READY_FOR_PAPER.equals(status)
-                || VALIDATION_PAPER_VALIDATED.equals(status);
+        boolean allowed = VALIDATION_PAPER_VALIDATED.equals(status);
         version.setActivationAllowed(allowed);
         if (allowed) {
             version.setActivationBlockReason(null);
+        } else if (VALIDATION_READY_FOR_PAPER.equals(status)) {
+            version.setActivationBlockReason("滚动验证已通过，但只能进入模拟盘；同版本冻结前向审核批准并登记模拟验证后才可正式启用");
         } else if (VALIDATION_FAILED.equals(status)) {
             version.setActivationBlockReason("最近一次滚动验证未通过，后端禁止启用；人工确认不能绕过失败证据");
         } else if (VALIDATION_LEGACY_ACTIVE.equals(status)) {

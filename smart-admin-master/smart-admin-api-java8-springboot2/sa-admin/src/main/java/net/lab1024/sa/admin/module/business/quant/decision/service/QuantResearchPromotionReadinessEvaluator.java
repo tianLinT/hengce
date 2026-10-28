@@ -6,6 +6,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.ResearchPro
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.List;
 
@@ -22,9 +23,15 @@ class QuantResearchPromotionReadinessEvaluator {
             result.setReadinessStatus("NO_EVIDENCE");
             result.setReadinessStatusLabel("暂无前向证据");
             result.setNote("先运行冻结研究冠军前向检查；没有证据时不能提交受限试用审核。");
+            decorateGovernanceStage(result);
             return result;
         }
         result.setBaselineValidationRunId(source.getBaselineValidationRunId());
+        QuantResearchEvidenceChecksum.Verification integrity =
+                QuantResearchEvidenceChecksum.verifyForward(source);
+        addGate(result, "EVIDENCE_CHECKSUM", "冻结证据完整性",
+                integrity.valid, integrity.valid ? "SHA-256一致" : integrity.message,
+                "配置与前向证据checksum一致", "不一致或旧证据不得进入人工审核");
         addGate(result, "MATURE_DAYS", "共同成熟交易日",
                 value(source.getAvailableDateCount()) >= 60,
                 value(source.getAvailableDateCount()) + "日", "至少60日",
@@ -55,7 +62,62 @@ class QuantResearchPromotionReadinessEvaluator {
             result.setReadinessStatusLabel("门禁未通过");
             result.setNote("60日证据已形成但存在失败门禁，不允许批准受限试用；不得通过降低门槛绕过失败结果。");
         }
+        decorateGovernanceStage(result);
         return result;
+    }
+
+    void applyEvidenceFreshness(ResearchPromotionReadinessVO result,
+                                ResearchChampionForwardResultVO source,
+                                LocalDate latestMarketDate, Integer lagTradingDays) {
+        if (result == null || source == null) return;
+        LocalDate evidenceEndDate = source.getObservationEndDate();
+        int lag = lagTradingDays == null ? -1 : Math.max(0, lagTradingDays);
+        boolean known = evidenceEndDate != null && latestMarketDate != null && lag >= 0;
+        boolean fresh = known && lag <= 1;
+        result.setEvidenceObservationEndDate(evidenceEndDate);
+        result.setLatestMarketDate(latestMarketDate);
+        result.setEvidenceLagTradingDays(lag < 0 ? null : lag);
+        result.setEvidenceFresh(fresh);
+        addGate(result, "EVIDENCE_FRESHNESS", "最近有效证据",
+                fresh,
+                !known ? "日期不可用" : "截止" + evidenceEndDate + "，落后" + lag + "个交易日",
+                "最多落后1个交易日", "新行情形成后旧成功证据自动失效，需重新运行冻结前向检查");
+        if (!fresh) {
+            boolean wasEligible = Boolean.TRUE.equals(result.getEligibleForReview());
+            result.setEligibleForReview(false);
+            if (wasEligible) {
+                result.setReadinessStatus("EVIDENCE_STALE");
+                result.setReadinessStatusLabel("前向证据已过期");
+                result.setNote(!known
+                        ? "无法确认冻结前向证据与最新日K的时效关系，按失败关闭处理，不能提交人工批准。"
+                        : "冻结前向检查已落后最新日K" + lag + "个交易日，旧成功证据自动失效；请重新运行检查。");
+            }
+        }
+        decorateGovernanceStage(result);
+    }
+
+    void decorateGovernanceStage(ResearchPromotionReadinessVO result) {
+        if (result == null) return;
+        String status = result.getReadinessStatus();
+        String stage;
+        String label;
+        if ("APPROVED_LIMITED_TRIAL".equals(status)) {
+            stage = "LIMITED_TRIAL_APPROVED"; label = "已批准受限试用";
+        } else if ("REJECTED".equals(status)) {
+            stage = "REJECTED"; label = "已拒绝";
+        } else if ("READY_FOR_MANUAL_REVIEW".equals(status)) {
+            stage = "PENDING_REVIEW"; label = "待人工审核";
+        } else if ("WAITING_DATA".equals(status) || "DEFERRED".equals(status)) {
+            stage = "FORWARD_OBSERVING"; label = "前向观察中";
+        } else if ("NO_EVIDENCE".equals(status)) {
+            stage = "WAITING_FORWARD"; label = "等待前向证据";
+        } else if ("EVIDENCE_STALE".equals(status)) {
+            stage = "EVIDENCE_INVALID"; label = "旧证据已失效";
+        } else {
+            stage = "FORWARD_BLOCKED"; label = "前向门禁阻断";
+        }
+        result.setGovernanceStage(stage);
+        result.setGovernanceStageLabel(label);
     }
 
     private void addPortfolioGates(ResearchPromotionReadinessVO result,

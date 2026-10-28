@@ -10,6 +10,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantCa
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidateForwardValidationVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
@@ -17,6 +18,8 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
+import java.time.temporal.WeekFields;
 import java.util.*;
 
 @Slf4j
@@ -101,7 +104,9 @@ public class QuantCandidateForwardValidationService {
         fillTwoWeekTrial(result, byDate);
         fillChallenger(result, rows);
         result.setDrift(buildDrift(rows, byDate));
-        fillManualReviewOutcome(result, employeeId, rows);
+        ManualReviewContext reviewContext = loadManualReviewContext(employeeId, result);
+        fillManualReviewOutcome(result, rows, reviewContext);
+        result.setAttribution(buildAttribution(rows, reviewContext));
         fillConclusion(result);
         applyDriftConclusion(result);
         return result;
@@ -112,37 +117,43 @@ public class QuantCandidateForwardValidationService {
         return Arrays.asList("STOCK", "ETF", "ALL").contains(type) ? type : "STOCK";
     }
 
-    private void fillManualReviewOutcome(CandidateForwardValidationVO result,
-                                         Long employeeId,
-                                         List<QuantCandidateRankSnapshotEntity> rows) {
-        CandidateForwardValidationVO.ManualReviewOutcomeVO outcome = result.getManualReviewOutcome();
-        if (employeeId == null) {
-            outcome.setStorageAvailable(false);
-            outcome.setNote("登录用户为空，暂不统计人工复核后的前向表现。");
-            return;
+    private ManualReviewContext loadManualReviewContext(Long employeeId, CandidateForwardValidationVO result) {
+        ManualReviewContext context = new ManualReviewContext();
+        if (employeeId == null || manualReviewDao == null) {
+            context.storageAvailable = false;
+            context.note = employeeId == null ? "登录用户为空，暂不统计人工复核后的前向表现。"
+                    : "人工复核台账服务未初始化，暂不统计人工复核后的前向表现。";
+            return context;
         }
-        if (manualReviewDao == null) {
-            outcome.setStorageAvailable(false);
-            outcome.setNote("人工复核台账服务未初始化，暂不统计人工复核后的前向表现。");
-            return;
-        }
-        List<QuantCandidateManualReviewEntity> reviews;
         try {
-            reviews = manualReviewDao.selectByDateRange(employeeId, result.getSecurityType(), result.getStartDate());
+            List<QuantCandidateManualReviewEntity> reviews = manualReviewDao.selectByDateRange(
+                    employeeId, result.getSecurityType(), result.getStartDate());
+            if (reviews != null) {
+                for (QuantCandidateManualReviewEntity review : reviews) {
+                    if (review.getQuoteDate() == null || review.getSecurityId() == null) continue;
+                    context.reviews.put(reviewKey(review.getQuoteDate(), review.getSecurityId()), review);
+                }
+            }
         } catch (Exception exception) {
             log.warn("load manual review outcome failed, check V40 SQL", exception);
+            context.storageAvailable = false;
+            context.note = "候选复核台账不可用，请先执行V40数据库升级脚本；正式候选前向验证不受影响。";
+        }
+        return context;
+    }
+
+    private void fillManualReviewOutcome(CandidateForwardValidationVO result,
+                                         List<QuantCandidateRankSnapshotEntity> rows,
+                                         ManualReviewContext reviewContext) {
+        CandidateForwardValidationVO.ManualReviewOutcomeVO outcome = result.getManualReviewOutcome();
+        if (!reviewContext.storageAvailable) {
             outcome.setStorageAvailable(false);
-            outcome.setNote("候选复核台账不可用，请先执行V40数据库升级脚本；正式候选前向验证不受影响。");
+            outcome.setNote(reviewContext.note);
             return;
         }
-        if (reviews == null || reviews.isEmpty()) {
+        if (reviewContext.reviews.isEmpty()) {
             outcome.setNote("当前区间尚无人工复核记录；先在今日复核队列标记候选，再等待T+5/T+10/T+20成熟。");
             return;
-        }
-        Map<String, QuantCandidateManualReviewEntity> reviewMap = new HashMap<>();
-        for (QuantCandidateManualReviewEntity review : reviews) {
-            if (review.getQuoteDate() == null || review.getSecurityId() == null) continue;
-            reviewMap.put(reviewKey(review.getQuoteDate(), review.getSecurityId()), review);
         }
         Map<String, ManualReviewAccumulator> groups = new LinkedHashMap<>();
         for (String status : Arrays.asList("REVIEWED", "WATCH", "SKIP")) {
@@ -152,7 +163,7 @@ public class QuantCandidateForwardValidationService {
         List<MatchedManualReview> matchedRows = new ArrayList<>();
         for (QuantCandidateRankSnapshotEntity row : rows) {
             if (row.getQuoteDate() == null || row.getSecurityId() == null) continue;
-            QuantCandidateManualReviewEntity review = reviewMap.get(reviewKey(row.getQuoteDate(), row.getSecurityId()));
+            QuantCandidateManualReviewEntity review = reviewContext.reviews.get(reviewKey(row.getQuoteDate(), row.getSecurityId()));
             if (review == null) continue;
             String status = normalizeReviewStatus(review.getReviewStatus());
             ManualReviewAccumulator group = groups.computeIfAbsent(status, ManualReviewAccumulator::new);
@@ -170,6 +181,129 @@ public class QuantCandidateForwardValidationService {
         outcome.setNote(matched == 0
                 ? "已有人工复核记录，但尚未匹配到当前正式策略版本的前向候选；继续等待正式快照和前向结果成熟。"
                 : manualReviewOutcomeNote(outcome));
+    }
+
+    CandidateForwardValidationVO.RecommendationAttributionVO buildAttribution(
+            List<QuantCandidateRankSnapshotEntity> rows, ManualReviewContext reviewContext) {
+        CandidateForwardValidationVO.RecommendationAttributionVO result =
+                new CandidateForwardValidationVO.RecommendationAttributionVO();
+        result.setManualReviewAvailable(reviewContext.storageAvailable);
+        if (rows == null || rows.isEmpty()) {
+            result.setNote("暂无正式候选快照，无法生成周月归因。");
+            return result;
+        }
+        Map<String, List<QuantCandidateRankSnapshotEntity>> weekly = new TreeMap<>();
+        Map<String, List<QuantCandidateRankSnapshotEntity>> monthly = new TreeMap<>();
+        WeekFields weekFields = WeekFields.ISO;
+        for (QuantCandidateRankSnapshotEntity row : rows) {
+            if (row == null || row.getQuoteDate() == null) continue;
+            LocalDate date = row.getQuoteDate();
+            int weekYear = date.get(weekFields.weekBasedYear());
+            int week = date.get(weekFields.weekOfWeekBasedYear());
+            weekly.computeIfAbsent(String.format(Locale.ROOT, "%04d-W%02d", weekYear, week), key -> new ArrayList<>()).add(row);
+            monthly.computeIfAbsent(YearMonth.from(date).toString(), key -> new ArrayList<>()).add(row);
+        }
+        result.setWeekly(buildAttributionPeriods("WEEK", weekly, reviewContext, 12));
+        result.setMonthly(buildAttributionPeriods("MONTH", monthly, reviewContext, 12));
+        result.setNote(reviewContext.storageAvailable
+                ? "按最新正式策略版本自动归因；每个周期统一使用可用的最长成熟检查点，周月结果不会反向修改推荐。"
+                : "周月有效/弱势推荐已生成；人工复核台账不可用，因此漏选统计暂不可用。");
+        return result;
+    }
+
+    private List<CandidateForwardValidationVO.AttributionPeriodVO> buildAttributionPeriods(
+            String periodType,
+            Map<String, List<QuantCandidateRankSnapshotEntity>> grouped,
+            ManualReviewContext reviewContext,
+            int limit) {
+        List<Map.Entry<String, List<QuantCandidateRankSnapshotEntity>>> entries = new ArrayList<>(grouped.entrySet());
+        Collections.reverse(entries);
+        List<CandidateForwardValidationVO.AttributionPeriodVO> result = new ArrayList<>();
+        for (Map.Entry<String, List<QuantCandidateRankSnapshotEntity>> entry : entries) {
+            if (result.size() >= limit) break;
+            result.add(buildAttributionPeriod(periodType, entry.getKey(), entry.getValue(), reviewContext));
+        }
+        return result;
+    }
+
+    private CandidateForwardValidationVO.AttributionPeriodVO buildAttributionPeriod(
+            String periodType,
+            String periodKey,
+            List<QuantCandidateRankSnapshotEntity> rows,
+            ManualReviewContext reviewContext) {
+        CandidateForwardValidationVO.AttributionPeriodVO result =
+                new CandidateForwardValidationVO.AttributionPeriodVO();
+        result.setPeriodType(periodType);
+        result.setPeriodKey(periodKey);
+        result.setPeriodLabel("WEEK".equals(periodType) ? periodKey.replace("-W", "年第") + "周" : periodKey + "月");
+        result.setSelectedCount(rows.size());
+        result.setStartDate(rows.stream().map(QuantCandidateRankSnapshotEntity::getQuoteDate).min(LocalDate::compareTo).orElse(null));
+        result.setEndDate(rows.stream().map(QuantCandidateRankSnapshotEntity::getQuoteDate).max(LocalDate::compareTo).orElse(null));
+        int horizon = attributionHorizon(rows);
+        result.setEvaluationHorizonDays(horizon == 0 ? null : horizon);
+        if (horizon == 0) {
+            result.setMaturedCount(0);
+            result.setMaturityPct(BigDecimal.ZERO);
+            result.setConclusion("等待成熟");
+            return result;
+        }
+        List<BigDecimal> excessValues = new ArrayList<>();
+        Map<String, Integer> effectiveIndustries = new HashMap<>();
+        Map<String, Integer> weakIndustries = new HashMap<>();
+        Map<String, Integer> weakReasons = new HashMap<>();
+        int hits = 0;
+        int effective = 0;
+        int weak = 0;
+        int missed = 0;
+        for (QuantCandidateRankSnapshotEntity row : rows) {
+            BigDecimal excess = value(row, horizon, 2);
+            if (excess == null) continue;
+            excessValues.add(excess);
+            if (excess.signum() > 0) hits++;
+            if (excess.compareTo(new BigDecimal("0.5000")) > 0) {
+                effective++;
+                increment(effectiveIndustries, normalizedIndustry(row.getIndustryName()));
+                QuantCandidateManualReviewEntity review = reviewContext.reviews.get(reviewKey(row.getQuoteDate(), row.getSecurityId()));
+                String status = review == null ? "" : normalizeReviewStatus(review.getReviewStatus());
+                if ("SKIP".equals(status) || "WATCH".equals(status)) missed++;
+            } else if (excess.compareTo(new BigDecimal("-0.5000")) <= 0) {
+                weak++;
+                increment(weakIndustries, normalizedIndustry(row.getIndustryName()));
+                increment(weakReasons, StringUtils.defaultIfBlank(row.getInvalidationNote(), "到期超额收益偏弱"));
+            }
+        }
+        int matured = excessValues.size();
+        result.setMaturedCount(matured);
+        result.setMaturityPct(ratePct(matured, rows.size()));
+        result.setEffectiveCount(effective);
+        result.setWeakSelectedCount(weak);
+        result.setMissedStrongCount(missed);
+        result.setHitRatePct(ratePct(hits, matured));
+        result.setAverageExcessPct(average(excessValues));
+        result.setEffectiveIndustries(namedCounts(effectiveIndustries, Math.max(1, effective), 3));
+        result.setWeakIndustries(namedCounts(weakIndustries, Math.max(1, weak), 3));
+        result.setWeakReasons(namedCounts(weakReasons, Math.max(1, weak), 3));
+        if (matured < 5) result.setConclusion("样本不足");
+        else if (result.getAverageExcessPct() != null && result.getAverageExcessPct().signum() > 0 && effective > weak) result.setConclusion("有效推荐占优");
+        else if (weak > effective) result.setConclusion("弱势推荐偏多");
+        else result.setConclusion("表现分化");
+        return result;
+    }
+
+    private int attributionHorizon(List<QuantCandidateRankSnapshotEntity> rows) {
+        for (int horizon : new int[]{20, 10, 5}) {
+            int count = 0;
+            for (QuantCandidateRankSnapshotEntity row : rows) if (value(row, horizon, 2) != null) count++;
+            if (count >= 5) return horizon;
+        }
+        for (int horizon : new int[]{20, 10, 5}) {
+            for (QuantCandidateRankSnapshotEntity row : rows) if (value(row, horizon, 2) != null) return horizon;
+        }
+        return 0;
+    }
+
+    private void increment(Map<String, Integer> values, String key) {
+        values.put(key, values.getOrDefault(key, 0) + 1);
     }
 
     private void fillManualReviewExceptions(CandidateForwardValidationVO.ManualReviewOutcomeVO outcome,
@@ -966,6 +1100,16 @@ public class QuantCandidateForwardValidationService {
 
     private BigDecimal decimal(double value) {
         return BigDecimal.valueOf(value).setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal ratePct(int count, int total) {
+        return total <= 0 ? BigDecimal.ZERO : decimal(count * 100D / total);
+    }
+
+    static class ManualReviewContext {
+        private boolean storageAvailable = true;
+        private String note;
+        private final Map<String, QuantCandidateManualReviewEntity> reviews = new HashMap<>();
     }
 
     private static class FactorOutcome {

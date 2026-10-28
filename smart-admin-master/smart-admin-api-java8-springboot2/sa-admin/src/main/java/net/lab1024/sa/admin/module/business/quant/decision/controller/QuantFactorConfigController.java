@@ -5,12 +5,14 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFa
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantStrategyVersionEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.QuantFactorConfigForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.StrategyVersionSaveForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.form.StrategyPaperValidationForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactorRecommendationResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactorRecommendationRunVO;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorConfigService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorRecommendationService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantStrategyVersionService;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
+import net.lab1024.sa.admin.util.AdminRequestUtil;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -37,7 +39,7 @@ public class QuantFactorConfigController {
     @PostMapping
     @SaCheckPermission("quant:factor:update")
     public ResponseDTO<QuantFactorConfigEntity> update(@Valid @RequestBody QuantFactorConfigForm form) {
-        return ResponseDTO.userErrorParam("因子参数不允许直接覆盖当前启用配置，请先保存为策略版本，完成滚动验证或人工风险确认后再启用");
+        return ResponseDTO.userErrorParam("因子参数不允许直接覆盖当前启用配置，请保存为策略版本并依次完成滚动验证、同版本前向审核和模拟验证登记");
     }
 
     @GetMapping("/recommendations")
@@ -65,6 +67,14 @@ public class QuantFactorConfigController {
     @GetMapping("/version/activate/{versionId}")
     @SaCheckPermission("quant:factor:update")
     public ResponseDTO<String> activateVersion(@PathVariable Long versionId) { return quantStrategyVersionService.activate(versionId); }
+
+    @PostMapping("/version/paper-validation/{versionId}")
+    @SaCheckPermission("quant:factor:update")
+    public ResponseDTO<String> markPaperValidated(@PathVariable Long versionId,
+                                                   @Valid @RequestBody StrategyPaperValidationForm form) {
+        return quantStrategyVersionService.markPaperValidated(
+                AdminRequestUtil.getRequestUserId(), versionId, form.getReviewComment());
+    }
 
     @GetMapping("/version/delete/{versionId}")
     @SaCheckPermission("quant:factor:update")

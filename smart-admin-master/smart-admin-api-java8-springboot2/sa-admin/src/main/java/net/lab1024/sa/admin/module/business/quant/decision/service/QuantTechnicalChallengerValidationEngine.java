@@ -10,9 +10,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
@@ -20,7 +22,7 @@ import java.util.stream.Collectors;
 /** Strict sample-out validation for continuous technical challengers. */
 class QuantTechnicalChallengerValidationEngine {
 
-    static final String METHOD_VERSION = "TECHNICAL_CHALLENGER_WF_V19";
+    static final String METHOD_VERSION = "TECHNICAL_CHALLENGER_WF_V20";
     private static final int FIXED_HOLDOUT_DAYS = 126;
     private static final int MIN_DAILY_SAMPLE = 10;
     private static final int TRAINING_STABILITY_SLICES = 3;
@@ -204,6 +206,8 @@ class QuantTechnicalChallengerValidationEngine {
         Partition partition = partition(dates, embargoDays);
         List<Range> ranges = windows(partition.developmentDates, trainingDays, embargoDays,
                 validationDays, stepDays, maxWindows);
+        result.setPartitionAudit(partitionAudit(partition, ranges, trainingDays,
+                embargoDays, validationDays));
         if (ranges.isEmpty()) {
             result.setCompletedWindowCount(0);
             result.setQualifiedWindowCount(0);
@@ -283,6 +287,21 @@ class QuantTechnicalChallengerValidationEngine {
         FactorLayerValidationResultVO.TechnicalChallengerHoldoutVO holdout =
                 holdout(sources, primaryHoldingDays, primary, partition, form);
         result.setFixedHoldout(holdout);
+        if (holdout != null && holdout.getSelectedCandidateCode() != null) {
+            PortfolioSpec selectedPortfolio = new PortfolioSpec(
+                    value(holdout.getSelectedTopKCount()), value(holdout.getSelectedTopKIndustryCap()));
+            ConfidenceGate selectedGate = new ConfidenceGate(
+                    holdout.getSelectedConfidenceGateCode(), holdout.getSelectedConfidenceGateName(),
+                    value(holdout.getSelectedConfidenceRetainedDatePct()),
+                    holdout.getSelectedConfidenceThreshold(), 0, 0,
+                    value(holdout.getSelectedConfidenceRetainedDatePct()));
+            Map<Integer, List<Observation>> holdoutSources = partition.holdoutDates.isEmpty()
+                    ? Collections.emptyMap() : between(sources, partition.holdoutDates.get(0),
+                    last(partition.holdoutDates));
+            result.setFixedHoldoutComparison(compareChampionAndChallenger(
+                    holdoutSources, primaryHoldingDays, holdout.getSelectedCandidateCode(),
+                    selectedPortfolio, selectedGate, form));
+        }
         result.setCompletedWindowCount(ranges.size());
         result.setQualifiedWindowCount(qualified);
         if (holdout != null) {
@@ -306,6 +325,338 @@ class QuantTechnicalChallengerValidationEngine {
             result.setNote("挑战者要求全部Walk-forward窗口的5/10/20日及固定留出所有周期同时通过；当前结果不写入权重、不替换生产评分。");
         }
         return result;
+    }
+
+    private FactorLayerValidationResultVO.TechnicalChallengerPartitionAuditVO partitionAudit(
+            Partition partition, List<Range> ranges, int trainingDays, int embargoDays, int validationDays) {
+        FactorLayerValidationResultVO.TechnicalChallengerPartitionAuditVO result =
+                new FactorLayerValidationResultVO.TechnicalChallengerPartitionAuditVO();
+        result.setProtocolVersion("TECHNICAL_CHALLENGER_PARTITION_V1");
+        result.setDevelopmentTradingDays(partition.developmentDates.size());
+        result.setRollingWindowCount(ranges.size());
+        result.setTrainingTradingDays(trainingDays);
+        result.setEmbargoTradingDays(embargoDays);
+        result.setValidationTradingDays(validationDays);
+        result.setFinalEmbargoTradingDays(partition.embargoDates.size());
+        result.setFixedHoldoutTradingDays(partition.holdoutDates.size());
+        if (!partition.developmentDates.isEmpty()) {
+            result.setDevelopmentStartDate(partition.developmentDates.get(0));
+            result.setDevelopmentEndDate(last(partition.developmentDates));
+        }
+        if (!partition.embargoDates.isEmpty()) {
+            result.setFinalEmbargoStartDate(partition.embargoDates.get(0));
+            result.setFinalEmbargoEndDate(last(partition.embargoDates));
+        }
+        if (!partition.holdoutDates.isEmpty()) {
+            result.setFixedHoldoutStartDate(partition.holdoutDates.get(0));
+            result.setFixedHoldoutEndDate(last(partition.holdoutDates));
+        }
+        boolean bound = !partition.developmentDates.isEmpty()
+                && partition.embargoDates.size() >= embargoDays
+                && partition.holdoutDates.size() >= FIXED_HOLDOUT_DAYS;
+        result.setStatus(bound ? "BOUND" : "INSUFFICIENT_DATA");
+        result.setHoldoutExcludedFromSelection(bound);
+        result.setNote(bound
+                ? "挑战者只在开发区选公式、Top-N、行业上限和置信门禁；逐窗样本外与最终126日留出区均不参与选型。"
+                : "当前日期不足以同时绑定开发区、标签隔离带和126日固定留出区，禁止进入前向观察。");
+        return result;
+    }
+
+    private FactorLayerValidationResultVO.ChampionChallengerComparisonVO compareChampionAndChallenger(
+            Map<Integer, List<Observation>> sources, int primaryHoldingDays, String candidate,
+            PortfolioSpec portfolioSpec, ConfidenceGate gate, FactorLayerValidationForm form) {
+        FactorLayerValidationResultVO.ChampionChallengerComparisonVO result =
+                new FactorLayerValidationResultVO.ChampionChallengerComparisonVO();
+        result.setChampionName("生产六因子综合分");
+        result.setChallengerName(QuantTechnicalChallengerSignalEngine.name(candidate));
+        result.setTopKCount(portfolioSpec.topKCount);
+        List<Observation> source = sources == null ? Collections.emptyList() : sources.get(primaryHoldingDays);
+        if ((source == null || source.isEmpty()) && sources != null) {
+            source = sources.values().stream().filter(item -> item != null && !item.isEmpty())
+                    .findFirst().orElse(Collections.emptyList());
+        }
+        if (source == null || source.stream().noneMatch(item -> item != null && item.championScore != null)) {
+            result.setComparableDateCount(0);
+            result.setStatus("NO_CHAMPION_SCORE");
+            result.setNote("旧批次未保存同日生产综合分，无法伪造冠军/挑战者排名对照；请重新运行当前协议验证。");
+            return result;
+        }
+        Map<LocalDate, List<Observation>> byDate = filterByConfidence(source, candidate, portfolioSpec, gate)
+                .stream().filter(item -> item.championScore != null && candidateScore(item, candidate) != null)
+                .collect(Collectors.groupingBy(item -> item.scoreDate, TreeMap::new, Collectors.toList()));
+        List<Double> overlaps = new ArrayList<>();
+        List<Double> correlations = new ArrayList<>();
+        List<Double> industryDistances = new ArrayList<>();
+        List<Double> championIndustryCounts = new ArrayList<>();
+        List<Double> challengerIndustryCounts = new ArrayList<>();
+        for (List<Observation> day : byDate.values()) {
+            if (day.size() < MIN_DAILY_SAMPLE) continue;
+            List<Observation> championTop = pickDiversified(day, portfolioSpec, null);
+            List<Observation> challengerTop = pickDiversified(day, portfolioSpec, candidate);
+            if (championTop.isEmpty() || challengerTop.isEmpty()) continue;
+            Set<Long> championIds = championTop.stream().map(item -> item.securityId)
+                    .collect(Collectors.toSet());
+            long overlap = challengerTop.stream().filter(item -> championIds.contains(item.securityId)).count();
+            overlaps.add(overlap * 100D / Math.max(championTop.size(), challengerTop.size()));
+            Double correlation = rankCorrelation(day, candidate);
+            if (correlation != null) correlations.add(correlation);
+            industryDistances.add(industryDistance(championTop, challengerTop));
+            championIndustryCounts.add((double) uniqueIndustryCount(championTop));
+            challengerIndustryCounts.add((double) uniqueIndustryCount(challengerTop));
+        }
+        result.setComparableDateCount(overlaps.size());
+        if (overlaps.isEmpty()) {
+            result.setStatus("INSUFFICIENT_DATA");
+            result.setNote("固定留出区没有足够的同日同池排名，暂不形成冠军/挑战者对照结论。");
+            return result;
+        }
+        result.setAverageTopKOverlapPct(decimal(average(overlaps), 2));
+        result.setAverageRankCorrelation(decimal(average(correlations), 4));
+        result.setAverageIndustryDistributionDistancePct(decimal(average(industryDistances), 2));
+        result.setAverageChampionIndustryCount(decimal(average(championIndustryCounts), 2));
+        result.setAverageChallengerIndustryCount(decimal(average(challengerIndustryCounts), 2));
+        if (sources != null) {
+            BigDecimal cost = form == null || form.getRoundTripCostRate() == null
+                    ? BigDecimal.ZERO : form.getRoundTripCostRate();
+            int layerCount = form == null || form.getLayerCount() == null ? 5 : form.getLayerCount();
+            for (Map.Entry<Integer, List<Observation>> entry : new TreeMap<>(sources).entrySet()) {
+                result.getHorizonResults().add(compareHorizon(entry.getKey(), entry.getValue(), candidate,
+                        portfolioSpec, gate, layerCount, cost));
+            }
+        }
+        result.setStatus("AVAILABLE");
+        result.setNote("只比较固定留出区同日同股票池、同一冻结门禁和组合约束；多周期净收益已扣往返成本，"
+                + "回撤按持有周期非重叠路径计算。对照结果只作研究证据，不触发自动启用。");
+        return result;
+    }
+
+    private FactorLayerValidationResultVO.ChampionChallengerHorizonComparisonVO compareHorizon(
+            int holdingDays, List<Observation> source, String candidate, PortfolioSpec portfolioSpec,
+            ConfidenceGate gate, int layerCount, BigDecimal cost) {
+        FactorLayerValidationResultVO.ChampionChallengerHorizonComparisonVO result =
+                new FactorLayerValidationResultVO.ChampionChallengerHorizonComparisonVO();
+        result.setHoldingDays(holdingDays);
+        List<Observation> comparable = filterByConfidence(source, candidate, portfolioSpec, gate).stream()
+                .filter(item -> item != null && item.championScore != null
+                        && candidateScore(item, candidate) != null && item.relativeReturn != null)
+                .collect(Collectors.toList());
+        PortfolioComparisonMetrics champion = comparisonMetrics(
+                comparable, null, portfolioSpec, layerCount, cost, holdingDays);
+        PortfolioComparisonMetrics challenger = comparisonMetrics(
+                comparable, candidate, portfolioSpec, layerCount, cost, holdingDays);
+        int comparableDates = Math.min(champion.validDateCount, challenger.validDateCount);
+        result.setComparableDateCount(comparableDates);
+        if (comparableDates == 0) {
+            result.setStatus("INSUFFICIENT_DATA");
+            return result;
+        }
+        result.setChampionNetTopKReturnPct(champion.netTopKReturnPct);
+        result.setChallengerNetTopKReturnPct(challenger.netTopKReturnPct);
+        result.setNetTopKReturnDifferencePct(champion.netTopKReturnPct == null
+                || challenger.netTopKReturnPct == null ? null
+                : challenger.netTopKReturnPct.subtract(champion.netTopKReturnPct)
+                .setScale(2, java.math.RoundingMode.HALF_UP));
+        result.setChampionTurnoverPct(champion.turnoverPct);
+        result.setChallengerTurnoverPct(challenger.turnoverPct);
+        result.setChampionMaxDrawdownPct(champion.maxDrawdownPct);
+        result.setChallengerMaxDrawdownPct(challenger.maxDrawdownPct);
+        result.setChampionIndustryConcentrationPct(champion.industryConcentrationPct);
+        result.setChallengerIndustryConcentrationPct(challenger.industryConcentrationPct);
+        result.setStatus("AVAILABLE");
+        return result;
+    }
+
+    private PortfolioComparisonMetrics comparisonMetrics(
+            List<Observation> source, String candidate, PortfolioSpec portfolioSpec,
+            int layerCount, BigDecimal cost, int holdingDays) {
+        List<QuantCrossSectionValidationEngine.Point> points = source.stream()
+                .map(item -> new QuantCrossSectionValidationEngine.Point(
+                        item.scoreDate, item.securityId, item.industryName,
+                        item.industryDiversificationEnabled,
+                        candidate == null ? item.championScore : candidateScore(item, candidate),
+                        item.rawReturn, item.relativeReturn, item.industryExcessReturn,
+                        item.benchmarkExcessReturn))
+                .collect(Collectors.toList());
+        FactorLayerValidationResultVO.FactorLayerItemVO evaluated = crossSectionEngine.evaluate(
+                candidate == null ? "CHAMPION" : candidate,
+                candidate == null ? "生产六因子综合分" : QuantTechnicalChallengerSignalEngine.name(candidate),
+                points, layerCount, MIN_DAILY_SAMPLE, cost,
+                portfolioSpec.topKCount, portfolioSpec.industryCap);
+        Map<LocalDate, List<Observation>> byDate = source.stream()
+                .collect(Collectors.groupingBy(item -> item.scoreDate, TreeMap::new, Collectors.toList()));
+        List<BigDecimal> orderedReturns = new ArrayList<>();
+        BigDecimal concentrationTotal = BigDecimal.ZERO;
+        int concentrationDays = 0;
+        for (List<Observation> day : byDate.values()) {
+            if (day.size() < MIN_DAILY_SAMPLE) continue;
+            List<Observation> top = pickDiversified(day, portfolioSpec, candidate);
+            BigDecimal dailyReturn = averageRelativeReturn(top);
+            if (dailyReturn != null) orderedReturns.add(dailyReturn);
+            concentrationTotal = concentrationTotal.add(maxIndustryShare(top));
+            concentrationDays++;
+        }
+        PortfolioComparisonMetrics result = new PortfolioComparisonMetrics();
+        result.validDateCount = evaluated.getTopKValidDateCount() == null
+                ? 0 : evaluated.getTopKValidDateCount();
+        result.netTopKReturnPct = evaluated.getTopKNetReturnPct();
+        result.turnoverPct = evaluated.getTopKTurnoverPct();
+        result.maxDrawdownPct = nonOverlappingMaxDrawdown(orderedReturns, holdingDays, cost);
+        result.industryConcentrationPct = concentrationDays == 0 ? null
+                : concentrationTotal.divide(BigDecimal.valueOf(concentrationDays), 2,
+                java.math.RoundingMode.HALF_UP);
+        return result;
+    }
+
+    private BigDecimal averageRelativeReturn(List<Observation> source) {
+        BigDecimal total = BigDecimal.ZERO;
+        int count = 0;
+        for (Observation item : source) {
+            if (item.relativeReturn == null) continue;
+            total = total.add(item.relativeReturn);
+            count++;
+        }
+        return count == 0 ? null : total.divide(BigDecimal.valueOf(count), 10,
+                java.math.RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal maxIndustryShare(List<Observation> source) {
+        if (source == null || source.isEmpty()) return BigDecimal.ZERO.setScale(2);
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (Observation item : source) {
+            String industry = item.industryName == null || item.industryName.trim().isEmpty()
+                    ? "行业待补齐" : item.industryName;
+            counts.put(industry, counts.getOrDefault(industry, 0) + 1);
+        }
+        int maximum = counts.values().stream().mapToInt(Integer::intValue).max().orElse(0);
+        return BigDecimal.valueOf(maximum * 100D / source.size())
+                .setScale(2, java.math.RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal nonOverlappingMaxDrawdown(List<BigDecimal> orderedReturns, int holdingDays,
+                                                  BigDecimal roundTripCostRate) {
+        if (orderedReturns == null || orderedReturns.isEmpty()) return BigDecimal.ZERO.setScale(2);
+        int step = Math.max(1, holdingDays);
+        BigDecimal worst = BigDecimal.ZERO;
+        BigDecimal cost = roundTripCostRate == null ? BigDecimal.ZERO : roundTripCostRate;
+        for (int offset = 0; offset < Math.min(step, orderedReturns.size()); offset++) {
+            BigDecimal equity = BigDecimal.ONE;
+            BigDecimal peak = BigDecimal.ONE;
+            for (int index = offset; index < orderedReturns.size(); index += step) {
+                equity = equity.multiply(BigDecimal.ONE.add(orderedReturns.get(index).subtract(cost)));
+                if (equity.compareTo(peak) > 0) peak = equity;
+                if (peak.signum() <= 0) continue;
+                BigDecimal drawdown = equity.divide(peak, 10, java.math.RoundingMode.HALF_UP)
+                        .subtract(BigDecimal.ONE).multiply(BigDecimal.valueOf(100));
+                if (drawdown.compareTo(worst) < 0) worst = drawdown;
+            }
+        }
+        return worst.setScale(2, java.math.RoundingMode.HALF_UP);
+    }
+
+    private List<Observation> pickDiversified(List<Observation> source, PortfolioSpec spec, String candidate) {
+        List<Observation> sorted = source.stream()
+                .filter(item -> candidate == null ? item.championScore != null : candidateScore(item, candidate) != null)
+                .sorted(Comparator.comparingInt((Observation item) -> candidate == null
+                        ? item.championScore : candidateScore(item, candidate)).reversed()
+                        .thenComparing(item -> item.securityId == null ? Long.MAX_VALUE : item.securityId))
+                .collect(Collectors.toList());
+        int limit = Math.min(spec.topKCount, sorted.size());
+        List<Observation> selected = new ArrayList<>();
+        Set<Long> selectedIds = new HashSet<>();
+        Map<String, Integer> industries = new LinkedHashMap<>();
+        for (Observation item : sorted) {
+            if (selected.size() >= limit) break;
+            String industry = item.industryName == null ? "行业待补齐" : item.industryName;
+            if (item.industryDiversificationEnabled
+                    && industries.getOrDefault(industry, 0) >= spec.industryCap) continue;
+            selected.add(item);
+            selectedIds.add(item.securityId);
+            if (item.industryDiversificationEnabled) {
+                industries.put(industry, industries.getOrDefault(industry, 0) + 1);
+            }
+        }
+        for (Observation item : sorted) {
+            if (selected.size() >= limit) break;
+            if (selectedIds.add(item.securityId)) selected.add(item);
+        }
+        return selected;
+    }
+
+    private Double rankCorrelation(List<Observation> source, String candidate) {
+        if (source.size() < 3) return null;
+        double[] championRanks = tiedRanks(source, null);
+        double[] challengerRanks = tiedRanks(source, candidate);
+        double championMean = Arrays.stream(championRanks).average().orElse(Double.NaN);
+        double challengerMean = Arrays.stream(challengerRanks).average().orElse(Double.NaN);
+        double covariance = 0D;
+        double championVariance = 0D;
+        double challengerVariance = 0D;
+        for (int index = 0; index < source.size(); index++) {
+            double championDelta = championRanks[index] - championMean;
+            double challengerDelta = challengerRanks[index] - challengerMean;
+            covariance += championDelta * challengerDelta;
+            championVariance += championDelta * championDelta;
+            challengerVariance += challengerDelta * challengerDelta;
+        }
+        double denominator = Math.sqrt(championVariance * challengerVariance);
+        return denominator == 0D ? null : covariance / denominator;
+    }
+
+    private double[] tiedRanks(List<Observation> source, String candidate) {
+        List<Integer> indexes = new ArrayList<>();
+        for (int index = 0; index < source.size(); index++) indexes.add(index);
+        indexes.sort(Comparator.comparingInt(index -> candidate == null
+                ? source.get(index).championScore : candidateScore(source.get(index), candidate)));
+        double[] ranks = new double[source.size()];
+        int cursor = 0;
+        while (cursor < indexes.size()) {
+            int end = cursor + 1;
+            int score = candidate == null ? source.get(indexes.get(cursor)).championScore
+                    : candidateScore(source.get(indexes.get(cursor)), candidate);
+            while (end < indexes.size()) {
+                int next = candidate == null ? source.get(indexes.get(end)).championScore
+                        : candidateScore(source.get(indexes.get(end)), candidate);
+                if (next != score) break;
+                end++;
+            }
+            double rank = (cursor + end - 1) / 2D;
+            for (int index = cursor; index < end; index++) ranks[indexes.get(index)] = rank;
+            cursor = end;
+        }
+        return ranks;
+    }
+
+    private double industryDistance(List<Observation> champion, List<Observation> challenger) {
+        Map<String, Long> championCounts = champion.stream().collect(Collectors.groupingBy(
+                item -> item.industryName == null ? "行业待补齐" : item.industryName,
+                LinkedHashMap::new, Collectors.counting()));
+        Map<String, Long> challengerCounts = challenger.stream().collect(Collectors.groupingBy(
+                item -> item.industryName == null ? "行业待补齐" : item.industryName,
+                LinkedHashMap::new, Collectors.counting()));
+        Set<String> industries = new HashSet<>(championCounts.keySet());
+        industries.addAll(challengerCounts.keySet());
+        double distance = 0D;
+        for (String industry : industries) {
+            double championWeight = championCounts.getOrDefault(industry, 0L) * 1D / champion.size();
+            double challengerWeight = challengerCounts.getOrDefault(industry, 0L) * 1D / challenger.size();
+            distance += Math.abs(championWeight - challengerWeight);
+        }
+        return distance * 50D;
+    }
+
+    private int uniqueIndustryCount(List<Observation> source) {
+        return (int) source.stream().map(item -> item.industryName == null ? "行业待补齐" : item.industryName)
+                .distinct().count();
+    }
+
+    private BigDecimal decimal(double value, int scale) {
+        return Double.isNaN(value) || Double.isInfinite(value) ? null
+                : BigDecimal.valueOf(value).setScale(scale, java.math.RoundingMode.HALF_UP);
+    }
+
+    private double average(List<Double> values) {
+        return values == null || values.isEmpty() ? Double.NaN
+                : values.stream().mapToDouble(Double::doubleValue).average().orElse(Double.NaN);
     }
 
     private FactorLayerValidationResultVO.TechnicalChallengerHoldoutVO holdout(
@@ -1090,6 +1441,14 @@ class QuantTechnicalChallengerValidationEngine {
         }
     }
 
+    private static final class PortfolioComparisonMetrics {
+        private int validDateCount;
+        private BigDecimal netTopKReturnPct;
+        private BigDecimal turnoverPct;
+        private BigDecimal maxDrawdownPct;
+        private BigDecimal industryConcentrationPct;
+    }
+
     private static final class TrainingStability {
         private final int sliceCount;
         private final int qualifiedSliceCount;
@@ -1135,6 +1494,7 @@ class QuantTechnicalChallengerValidationEngine {
         final Long securityId;
         final String industryName;
         final boolean industryDiversificationEnabled;
+        final Integer championScore;
         final Map<String, Integer> challengerScores;
         final String marketRegime;
         final BigDecimal rawReturn;
@@ -1146,10 +1506,21 @@ class QuantTechnicalChallengerValidationEngine {
                     boolean industryDiversificationEnabled, Map<String, Integer> challengerScores,
                     String marketRegime, BigDecimal rawReturn, BigDecimal relativeReturn,
                     BigDecimal industryExcessReturn, BigDecimal benchmarkExcessReturn) {
+            this(scoreDate, securityId, industryName, industryDiversificationEnabled, null,
+                    challengerScores, marketRegime, rawReturn, relativeReturn,
+                    industryExcessReturn, benchmarkExcessReturn);
+        }
+
+        Observation(LocalDate scoreDate, Long securityId, String industryName,
+                    boolean industryDiversificationEnabled, Integer championScore,
+                    Map<String, Integer> challengerScores,
+                    String marketRegime, BigDecimal rawReturn, BigDecimal relativeReturn,
+                    BigDecimal industryExcessReturn, BigDecimal benchmarkExcessReturn) {
             this.scoreDate = scoreDate;
             this.securityId = securityId;
             this.industryName = industryName;
             this.industryDiversificationEnabled = industryDiversificationEnabled;
+            this.championScore = championScore;
             this.challengerScores = challengerScores == null ? Collections.emptyMap() : challengerScores;
             this.marketRegime = marketRegime;
             this.rawReturn = rawReturn;

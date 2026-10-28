@@ -202,6 +202,17 @@ public class QuantPatternBacktestService {
         result.setMatchedDirection(analysis == null ? null : analysis.getDirection());
         result.setMatchedMarketRegime(analysis == null ? null : analysis.getMarketRegime());
         result.setSourceConclusion(summary == null ? null : summary.getConclusionLabel());
+        if (summary != null) {
+            result.setEvidenceGeneratedTime(summary.getLastRunTime());
+            if (summary.getRecentRuns() != null) {
+                result.setEvidenceStartDate(summary.getRecentRuns().stream()
+                        .map(QuantPatternForwardValidationSummaryVO.RecentRun::getStartDate)
+                        .filter(java.util.Objects::nonNull).min(LocalDate::compareTo).orElse(null));
+                result.setEvidenceEndDate(summary.getRecentRuns().stream()
+                        .map(QuantPatternForwardValidationSummaryVO.RecentRun::getEndDate)
+                        .filter(java.util.Objects::nonNull).max(LocalDate::compareTo).orElse(null));
+            }
+        }
         if (analysis == null || !hasText(analysis.getPatternType()) || !hasText(analysis.getDirection())
                 || "INSUFFICIENT_DATA".equals(analysis.getStatus()) || "REGIME_ONLY".equals(analysis.getStatus())) {
             result.setReliabilityStatus("NO_SAMPLE");

@@ -45,4 +45,9 @@ public interface QuantTradeCalendarDao extends BaseMapper<QuantTradeCalendarEnti
 
     @Select("SELECT MAX(trade_date) FROM t_quant_trade_calendar WHERE market = 'CN' AND trading_day_flag = 1")
     LocalDate selectLatestTradingDate();
+
+    @Select("SELECT COUNT(*) FROM t_quant_trade_calendar WHERE market = 'CN' AND trading_day_flag = 1 " +
+            "AND trade_date > #{afterDate} AND trade_date <= #{throughDate}")
+    Integer countTradingDatesAfter(@Param("afterDate") LocalDate afterDate,
+                                   @Param("throughDate") LocalDate throughDate);
 }

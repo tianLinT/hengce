@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -68,6 +69,11 @@ class QuantPatternBacktestAuditTest {
         QuantPatternBacktestService service = new QuantPatternBacktestService();
         QuantPatternAnalysisVO analysis = analysis("DOUBLE_BOTTOM", "BULLISH", "CONFIRMED");
         QuantPatternForwardValidationSummaryVO summary = new QuantPatternForwardValidationSummaryVO();
+        QuantPatternForwardValidationSummaryVO.RecentRun sourceRun = new QuantPatternForwardValidationSummaryVO.RecentRun();
+        sourceRun.setStartDate(LocalDate.of(2022, 1, 4));
+        sourceRun.setEndDate(LocalDate.of(2026, 8, 28));
+        summary.getRecentRuns().add(sourceRun);
+        summary.setLastRunTime(LocalDateTime.of(2026, 8, 29, 9, 30));
         summary.getPatternRegimeStats().add(patternStat(
                 "DOUBLE_BOTTOM", "双底", "BULLISH", "RANGE", 40, 24, 6, new BigDecimal("1.25")));
 
@@ -77,6 +83,10 @@ class QuantPatternBacktestAuditTest {
         assertEquals("TRUSTED", reliability.getReliabilityStatus());
         assertEquals(40, reliability.getSampleCount());
         assertEquals(new BigDecimal("60.0000"), reliability.getHitRatePct());
+        assertEquals(LocalDate.of(2022, 1, 4), reliability.getEvidenceStartDate());
+        assertEquals(LocalDate.of(2026, 8, 28), reliability.getEvidenceEndDate());
+        assertEquals(LocalDateTime.of(2026, 8, 29, 9, 30), reliability.getEvidenceGeneratedTime());
+        assertTrue(reliability.getDisclaimer().contains("不等于"));
         assertTrue(reliability.getDecisionReasons().stream().anyMatch(item -> item.contains("达到可参考条件")));
         assertTrue(reliability.getNextActions().stream().anyMatch(item -> item.contains("人工复核")));
     }

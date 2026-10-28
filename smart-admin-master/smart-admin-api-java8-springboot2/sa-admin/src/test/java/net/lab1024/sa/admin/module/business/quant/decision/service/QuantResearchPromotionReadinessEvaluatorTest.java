@@ -6,6 +6,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.ResearchPro
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -69,6 +70,36 @@ class QuantResearchPromotionReadinessEvaluatorTest {
                 .count());
     }
 
+    @Test
+    void shouldInvalidatePreviouslyEligibleEvidenceWhenMarketAdvances() {
+        ResearchChampionForwardResultVO source = readySource();
+        ResearchPromotionReadinessVO result = evaluator.evaluate(9L, source);
+
+        evaluator.applyEvidenceFreshness(result, source,
+                LocalDate.of(2026, 10, 30), 3);
+
+        assertFalse(result.getEligibleForReview());
+        assertFalse(result.getEvidenceFresh());
+        assertEquals("EVIDENCE_STALE", result.getReadinessStatus());
+        assertEquals("EVIDENCE_INVALID", result.getGovernanceStage());
+        assertFalse(result.getGates().stream()
+                .filter(item -> "EVIDENCE_FRESHNESS".equals(item.getGateCode()))
+                .findFirst().get().getPassed());
+    }
+
+    @Test
+    void shouldKeepEvidenceEligibleWithinOneTradingDay() {
+        ResearchChampionForwardResultVO source = readySource();
+        ResearchPromotionReadinessVO result = evaluator.evaluate(9L, source);
+
+        evaluator.applyEvidenceFreshness(result, source,
+                LocalDate.of(2026, 10, 28), 1);
+
+        assertTrue(result.getEligibleForReview());
+        assertTrue(result.getEvidenceFresh());
+        assertEquals("PENDING_REVIEW", result.getGovernanceStage());
+    }
+
     private ResearchChampionForwardResultVO readySource() {
         ResearchChampionForwardResultVO source = new ResearchChampionForwardResultVO();
         source.setBaselineValidationRunId(30L);
@@ -78,6 +109,7 @@ class QuantResearchPromotionReadinessEvaluatorTest {
         source.setAllHorizonsQualified(true);
         source.setTopKCount(20);
         source.setTopKIndustryCap(4);
+        source.setObservationEndDate(LocalDate.of(2026, 10, 27));
         ResearchPortfolioObservationVO portfolio = new ResearchPortfolioObservationVO();
         portfolio.setPortfolioDateCount(80);
         portfolio.setFullyMatureSelectionCount(1200);
@@ -87,6 +119,10 @@ class QuantResearchPromotionReadinessEvaluatorTest {
         portfolio.getHorizons().add(horizon(10));
         portfolio.getHorizons().add(horizon(20));
         source.setPortfolioObservation(portfolio);
+        source.setChecksumProtocolVersion(QuantResearchEvidenceChecksum.PROTOCOL_VERSION);
+        source.setBaselineConfigurationChecksum("baseline-configuration-checksum");
+        source.setBaselineEvidenceChecksum("baseline-evidence-checksum");
+        QuantResearchEvidenceChecksum.sealForward(source);
         return source;
     }
 

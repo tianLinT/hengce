@@ -45,7 +45,7 @@ class QuantCandidateDailySnapshotJobTest {
         pool.setFullMarketComparable(true);
         pool.setMultiHorizonEvidenceStatus("UNQUALIFIED");
         pool.setMultiHorizonEvidenceNote("固定留出未通过");
-        when(candidateService.scan(any())).thenReturn(ResponseDTO.ok(pool));
+        when(candidateService.scanForSystem(any())).thenReturn(ResponseDTO.ok(pool));
 
         IllegalStateException exception = assertThrows(IllegalStateException.class, () -> job.run(""));
 

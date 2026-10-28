@@ -121,12 +121,13 @@
     </section>
 
     <section v-if="pool.generatedTime && (pool.horizonEvidences || []).length" class="horizon-evidence-ribbon">
-      <div class="industry-ribbon-head"><strong>多周期验证证据</strong><span>Top-10收益已扣除单组往返成本</span></div>
+      <div class="industry-ribbon-head"><strong>多周期验证证据</strong><span>证据区间 {{ horizonEvidenceRange }} · Top-10收益已扣除单组往返成本</span></div>
       <div class="horizon-evidence-grid">
         <div v-for="item in pool.horizonEvidences" :key="item.holdingDays" :class="['horizon-evidence-item', String(item.evidenceStatus || '').toLowerCase()]">
           <span>{{ item.holdingDays }}日</span>
           <strong :class="priceClass(item.topKNetReturnPct)">{{ signedPct(item.topKNetReturnPct) }}</strong>
           <small>RankIC {{ metricFour(item.rankIcMean) }} · 换手 {{ formatPct(item.topKTurnoverPct) }}</small>
+          <small>截止 {{ item.dataCutoffDate || '--' }} · 样本日 {{ item.validDateCount || 0 }}</small>
         </div>
       </div>
       <div v-if="(pool.groupStabilities || []).length" class="group-stability-row">
@@ -134,6 +135,7 @@
           <a-tag :color="groupStabilityColor(item.stabilityStatus)">{{ item.groupName }} {{ signedPct(item.netSpreadPct) }}</a-tag>
         </a-tooltip>
       </div>
+      <p class="evidence-disclaimer">{{ pool.horizonEvidences[0]?.disclaimer || '历史验证只说明过去样本表现，不代表未来收益。' }}</p>
     </section>
 
     <a-table class="candidate-table" row-key="securityId" :loading="loading" :columns="columns" :data-source="filteredCandidates" :scroll="{ x: 3160 }" :pagination="{ pageSize: 20 }">
@@ -214,6 +216,7 @@
         </template>
         <template v-else-if="column.dataIndex === 'action'">
           <a-space size="small">
+            <a-button type="link" size="small" @click="openCandidateEvidence(record)">证据</a-button>
             <a-button type="link" size="small" @click="emit('analyze', record)"><LineChartOutlined />详细分析</a-button>
             <a-button type="link" size="small" @click="emit('open-kline', record)">K线</a-button>
             <a-button type="link" size="small" @click="emit('add-watchlist', record)">加自选</a-button>
@@ -222,6 +225,135 @@
       </template>
       <template #emptyText><a-empty :description="emptyDescription" /></template>
     </a-table>
+    <a-modal v-model:open="candidateEvidenceVisible" width="820px" title="推荐证据分层" :footer="null"
+      :body-style="{ maxHeight: '72vh', overflowY: 'auto' }">
+      <template v-if="selectedCandidate">
+        <div class="evidence-modal-title">
+          <div><strong>{{ selectedCandidate.securityName }}</strong><span>{{ selectedCandidate.symbol }} · {{ selectedCandidate.industryName || '行业待补充' }} · {{ selectedCandidate.quoteDate }}</span></div>
+          <a-tag :color="actionStatusColor(selectedCandidate.recommendationActionStatus)">{{ selectedCandidate.recommendationActionLabel || actionStatusText(selectedCandidate.recommendationActionStatus) }}</a-tag>
+        </div>
+        <section class="layered-evidence">
+          <div><b>市场</b><p>{{ selectedCandidate.marketLayerConclusion || '等待市场层证据生成' }}</p></div>
+          <div><b>行业</b><p>{{ selectedCandidate.industryLayerConclusion || '等待行业排名和资金证据生成' }}</p></div>
+          <div><b>个股</b><p>{{ selectedCandidate.securityLayerConclusion || selectedCandidate.recommendationSummary || '等待个股证据生成' }}</p></div>
+        </section>
+        <section class="champion-comparison">
+          <header>
+            <div><strong>正式冠军与挑战者同期对照</strong><span>挑战者只旁路观察，不覆盖正式规则</span></div>
+            <a-tag :color="relationColor(selectedCandidate.championChallengerRelation)">{{ selectedCandidate.championChallengerRelationLabel || '挑战者不可用' }}</a-tag>
+          </header>
+          <p>{{ selectedCandidate.championChallengerComparison || selectedCandidate.challengerNote || '当前没有可用的挑战者预测。' }}</p>
+          <div class="comparison-metrics">
+            <span>正式推荐分 <b>{{ metricNumber(selectedCandidate.recommendationScore) }}</b></span>
+            <span>正式状态 <b>{{ selectedCandidate.recommendationActionLabel || actionStatusText(selectedCandidate.recommendationActionStatus) }}</b></span>
+            <span>挑战者20日超额 <b :class="priceClass(selectedCandidate.challengerPredictionPct)">{{ signedPct(selectedCandidate.challengerPredictionPct) }}</b></span>
+            <span>挑战者置信 <b>{{ metricNumber(selectedCandidate.challengerConfidence) }}%</b></span>
+          </div>
+        </section>
+        <section v-if="(pool.horizonEvidences || []).length" class="audit-section candidate-history-evidence">
+          <header><strong>历史多周期证据</strong><span>{{ horizonEvidenceRange }}</span></header>
+          <div class="audit-detail-grid">
+            <span v-for="item in pool.horizonEvidences" :key="item.holdingDays">T+{{ item.holdingDays }}<b :class="priceClass(item.topKNetReturnPct)">{{ signedPct(item.topKNetReturnPct) }}</b><small>样本日{{ item.validDateCount || 0 }} · 截止{{ item.dataCutoffDate || '--' }}</small></span>
+          </div>
+          <p>{{ pool.horizonEvidences[0]?.disclaimer || '历史验证只说明过去样本表现，不代表未来收益或确定性价格预测。' }}</p>
+        </section>
+        <section class="evidence-followups">
+          <strong>人工复核重点</strong>
+          <p>{{ selectedCandidate.primaryPositiveSignal || '暂无明确正向信号' }}</p>
+          <p>{{ selectedCandidate.primaryWatchPoint || '暂无额外观察项' }}</p>
+          <ol v-if="(selectedCandidate.recommendationNextSteps || []).length">
+            <li v-for="item in selectedCandidate.recommendationNextSteps" :key="item">{{ item }}</li>
+          </ol>
+        </section>
+        <a-divider orientation="left">推荐计算审计</a-divider>
+        <a-spin :spinning="candidateAuditLoading">
+          <a-alert v-if="candidateAuditNote" :type="candidateAudit ? (candidateAudit.auditComplete ? 'success' : 'warning') : 'info'"
+            show-icon :message="candidateAudit ? (candidateAudit.auditComplete ? '审计证据完整' : '审计证据存在缺口') : '尚无同日审计快照'"
+            :description="candidateAuditNote">
+            <template #action>
+              <a-space>
+                <a-button size="small" @click="loadCandidateAudit(selectedCandidate)">重新读取</a-button>
+                <a-button v-if="candidateAudit" size="small" type="primary" @click="exportCandidateAudit"><DownloadOutlined />导出证据</a-button>
+              </a-space>
+            </template>
+          </a-alert>
+          <template v-if="candidateAudit">
+            <div class="audit-meta-grid">
+              <span>快照 <b>#{{ candidateAudit.snapshotId }}</b></span>
+              <span>评分日 <b>{{ candidateAudit.scoreDate || '--' }}</b></span>
+              <span>数据截止 <b>{{ candidateAudit.dataCutoffDate || '--' }}</b></span>
+              <span>有效期 <b>{{ candidateAudit.recommendationValidThrough || '--' }}</b></span>
+              <span>策略版本 <b>{{ candidateAudit.strategyVersionName || candidateAudit.strategyVersionId || '--' }}</b></span>
+              <span>复权方式 <b>{{ candidateAudit.adjustType || '--' }}</b></span>
+            </div>
+            <section class="audit-section">
+              <header><strong>六因子贡献</strong><span>实际得分 / 实际满分 · 有效权重</span></header>
+              <div class="audit-factor-grid">
+                <div v-for="item in candidateAudit.factorContributions || []" :key="item.factorCode">
+                  <header><b>{{ item.factorName }}</b><a-tag :color="item.evidenceAvailable ? 'blue' : 'default'">{{ item.evidenceAvailable ? '有证据' : '不可用' }}</a-tag></header>
+                  <strong>{{ item.score ?? 0 }} / {{ item.actualMaxScore ?? 0 }}</strong>
+                  <small>权重 {{ formatPct(item.effectiveWeightPct) }} · 市场分位 {{ formatPercentile(item.standardizedValue) }}</small>
+                  <p>{{ item.description || '暂无说明' }}</p>
+                </div>
+              </div>
+            </section>
+            <section class="audit-section" v-if="candidateAudit.rankingAudit">
+              <header><strong>排名与行业分散审计</strong><a-tag :color="auditFlagColor(candidateAudit.rankingAudit.evidenceAvailable)">{{ auditFlagText(candidateAudit.rankingAudit.evidenceAvailable) }}</a-tag></header>
+              <div class="audit-detail-grid">
+                <span>全市场排名 <b>{{ auditRank(candidateAudit.rankingAudit.marketRank, candidateAudit.rankingAudit.qualifiedCandidateCount) }}</b></span>
+                <span>行业排名 <b>{{ auditRank(candidateAudit.rankingAudit.industryRank, candidateAudit.rankingAudit.industryCandidateCount) }}</b></span>
+                <span>行业中性分位 <b>{{ formatPercentile(candidateAudit.rankingAudit.industryNeutralPercentile) }}</b></span>
+                <span>行业分散后入选 <b>{{ yesNo(candidateAudit.rankingAudit.selectedAfterDiversification) }}</b></span>
+                <span>展示排名 <b>{{ candidateAudit.rankingAudit.diversifiedDisplayRank || '--' }}</b></span>
+                <span>行业软上限 <b>{{ candidateAudit.rankingAudit.industryDiversifyCap || '未限制' }}</b></span>
+              </div>
+              <p>{{ candidateAudit.rankingAudit.rankingNote || candidateAudit.rankingAudit.diversificationNote || '暂无补充说明' }}</p>
+            </section>
+            <section class="audit-section" v-if="candidateAudit.admissionAudit">
+              <header><strong>候选准入审计</strong><a-tag :color="auditFlagColor(candidateAudit.admissionAudit.newBuyEligible)">{{ candidateAudit.admissionAudit.newBuyEligible ? '准入通过' : '仅观察/未通过' }}</a-tag></header>
+              <div class="audit-check-list">
+                <a-tag :color="auditFlagColor(candidateAudit.admissionAudit.listingAgePassed)">上市时长 {{ auditFlagText(candidateAudit.admissionAudit.listingAgePassed) }}</a-tag>
+                <a-tag :color="auditFlagColor(candidateAudit.admissionAudit.stDelistingNamePassed)">ST/退市过滤 {{ auditFlagText(candidateAudit.admissionAudit.stDelistingNamePassed) }}</a-tag>
+                <a-tag :color="auditFlagColor(candidateAudit.admissionAudit.latestQuotePassed)">行情新鲜度 {{ auditFlagText(candidateAudit.admissionAudit.latestQuotePassed) }}</a-tag>
+                <a-tag :color="auditFlagColor(candidateAudit.admissionAudit.historyLengthPassed)">历史长度 {{ auditFlagText(candidateAudit.admissionAudit.historyLengthPassed) }}</a-tag>
+                <a-tag :color="auditFlagColor(candidateAudit.admissionAudit.liquidityPassed)">流动性 {{ auditFlagText(candidateAudit.admissionAudit.liquidityPassed) }}</a-tag>
+                <a-tag :color="auditFlagColor(candidateAudit.admissionAudit.dataQualityPassed)">数据质量 {{ auditFlagText(candidateAudit.admissionAudit.dataQualityPassed) }}</a-tag>
+              </div>
+              <p>{{ candidateAudit.admissionAudit.admissionNote || '暂无补充说明' }}</p>
+              <small v-if="(candidateAudit.admissionAudit.bypassReasons || []).length">持仓绕过：{{ candidateAudit.admissionAudit.bypassReasons.join('；') }}</small>
+            </section>
+            <section class="audit-section" v-if="candidateAudit.dispositionAudit">
+              <header><strong>推荐处置链</strong><a-tag :color="auditFlagColor(candidateAudit.dispositionAudit.evidenceAvailable)">{{ auditFlagText(candidateAudit.dispositionAudit.evidenceAvailable) }}</a-tag></header>
+              <div class="disposition-flow">
+                <span>模型原始动作<b>{{ candidateAudit.dispositionAudit.modelAction || '--' }}</b></span>
+                <i>→</i>
+                <span>风险门禁<b>{{ candidateAudit.dispositionAudit.riskGateStatus || '--' }}</b></span>
+                <i>→</i>
+                <span>最终动作<b>{{ candidateAudit.dispositionAudit.finalAction || '--' }}</b></span>
+              </div>
+              <div class="audit-reasons">
+                <span v-for="item in auditDispositionReasons(candidateAudit.dispositionAudit)" :key="item">{{ item }}</span>
+                <span v-if="!auditDispositionReasons(candidateAudit.dispositionAudit).length">未记录额外阻断或降级原因</span>
+              </div>
+              <p>{{ candidateAudit.dispositionAudit.validityRule || '推荐只在记录的有效期内成立。' }}</p>
+            </section>
+            <section class="audit-section" v-if="candidateAudit.scoringConsistencyAudit">
+              <header><strong>正式候选与个股评分一致性</strong><a-tag :color="candidateAudit.scoringConsistencyAudit.consistent ? 'green' : 'red'">{{ candidateAudit.scoringConsistencyAudit.consistent ? '口径一致' : '存在差异' }}</a-tag></header>
+              <div class="audit-check-list">
+                <a-tag :color="auditFlagColor(candidateAudit.scoringConsistencyAudit.scoreDateMatched)">评分日</a-tag>
+                <a-tag :color="auditFlagColor(candidateAudit.scoringConsistencyAudit.strategyVersionMatched)">策略版本</a-tag>
+                <a-tag :color="auditFlagColor(candidateAudit.scoringConsistencyAudit.factorConfigMatched)">配置指纹</a-tag>
+                <a-tag :color="auditFlagColor(candidateAudit.scoringConsistencyAudit.totalScoreMatched)">总分</a-tag>
+                <a-tag :color="auditFlagColor(candidateAudit.scoringConsistencyAudit.factorScoresMatched)">六因子</a-tag>
+              </div>
+              <p v-if="(candidateAudit.scoringConsistencyAudit.mismatchReasons || []).length">{{ candidateAudit.scoringConsistencyAudit.mismatchReasons.join('；') }}</p>
+            </section>
+            <a-alert v-if="(candidateAudit.auditWarnings || []).length" type="warning" show-icon message="审计警告"
+              :description="candidateAudit.auditWarnings.join('；')" />
+          </template>
+        </a-spin>
+      </template>
+    </a-modal>
     <a-modal v-model:open="forwardVisible" width="1000px" title="正式候选前向验证" :footer="null">
       <a-spin :spinning="forwardLoading">
         <a-alert v-if="forwardError" class="diagnostic-alert" type="error" show-icon :message="forwardError">
@@ -299,6 +431,51 @@
             </div>
           </div>
           <a-empty v-if="!(forwardSummary.manualReviewOutcome.statuses || []).length" class="review-outcome-empty" description="暂无可匹配的人工复核前向样本" />
+        </section>
+        <section v-if="forwardSummary.attribution" class="attribution-panel">
+          <header>
+            <div>
+              <strong>推荐结果自动归因</strong>
+              <span>{{ forwardSummary.attribution.note || '按周或按月复盘有效推荐、弱势推荐和人工漏选' }}</span>
+            </div>
+            <a-segmented v-model:value="attributionPeriod" size="small" :options="attributionPeriodOptions" />
+          </header>
+          <a-table size="small" row-key="periodKey" :columns="attributionColumns" :data-source="attributionRows"
+            :pagination="{ pageSize: 6, showSizeChanger: false }" :scroll="{ x: 980 }">
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.dataIndex === 'periodLabel'">
+                <strong>{{ record.periodLabel }}</strong>
+                <small class="period-date">{{ record.startDate }} 至 {{ record.endDate }}</small>
+              </template>
+              <template v-else-if="column.dataIndex === 'evaluationHorizonDays'">
+                <a-tag v-if="record.evaluationHorizonDays" color="blue">T+{{ record.evaluationHorizonDays }}</a-tag>
+                <span v-else>待成熟</span>
+              </template>
+              <template v-else-if="column.dataIndex === 'maturedCount'">
+                <span>{{ record.maturedCount || 0 }}/{{ record.selectedCount || 0 }}</span>
+                <small class="period-date">{{ formatPct(record.maturityPct) }}</small>
+              </template>
+              <template v-else-if="column.dataIndex === 'averageExcessPct'">
+                <span :class="priceClass(record.averageExcessPct)">{{ signedPct(record.averageExcessPct) }}</span>
+                <small class="period-date">命中 {{ formatPct(record.hitRatePct) }}</small>
+              </template>
+              <template v-else-if="column.dataIndex === 'resultCounts'">
+                <div class="attribution-counts">
+                  <a-tag color="green">有效 {{ record.effectiveCount || 0 }}</a-tag>
+                  <a-tag color="orange">弱势 {{ record.weakSelectedCount || 0 }}</a-tag>
+                  <a-tag :color="record.missedStrongCount ? 'red' : 'default'">人工漏选 {{ record.missedStrongCount || 0 }}</a-tag>
+                </div>
+              </template>
+              <template v-else-if="column.dataIndex === 'drivers'">
+                <div class="attribution-drivers">
+                  <span v-if="(record.effectiveIndustries || []).length">有效：{{ attributionNames(record.effectiveIndustries) }}</span>
+                  <span v-if="(record.weakIndustries || []).length">弱势：{{ attributionNames(record.weakIndustries) }}</span>
+                  <span v-if="(record.weakReasons || []).length">原因：{{ attributionNames(record.weakReasons) }}</span>
+                  <span v-if="!(record.effectiveIndustries || []).length && !(record.weakIndustries || []).length">等待成熟样本</span>
+                </div>
+              </template>
+            </template>
+          </a-table>
         </section>
         <section v-if="(forwardSummary.twoWeekTrial?.positions || []).length" class="two-week-trial">
           <header>
@@ -384,6 +561,7 @@
   import { computed, reactive, ref } from 'vue';
   import { BarChartOutlined, DownloadOutlined, LineChartOutlined, ReloadOutlined, ScanOutlined } from '@ant-design/icons-vue';
   import { quantCandidateApi } from '/@/api/business/quant/quant-candidate-api';
+  import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
   import { smartSentry } from '/@/lib/smart-sentry';
   import { message } from 'ant-design-vue';
 
@@ -398,10 +576,17 @@
   const form = reactive({ mode: 'CLOSE', securityType: 'STOCK', minScore: 50, limit: 20 });
   const pool = reactive({ mode: 'CLOSE', quoteDate: '', realtimeQuoteTime: '', generatedTime: '', totalUniverseCount: 0, localDataSecurityCount: 0, coveragePct: 0, fullMarketComparable: false, scannedCount: 0, qualifiedCount: 0, closeQualifiedCount: 0, realtimeRequestedCount: 0, realtimeAvailableCount: 0, realtimeDelayedCount: 0, intradayAvailable: false, insufficientHistoryCount: 0, staleQuoteCount: 0, excludedNameCount: 0, lowLiquidityCount: 0, insufficientMetricCount: 0, belowScoreCount: 0, highestScore: undefined, fundFlowAvailable: false, scanScope: '', dataNote: '', diagnostics: [], multiHorizonEvidenceStatus: 'MISSING', multiHorizonEvidenceMethodVersion: '', multiHorizonEvidenceNote: '', buyAllowed: true, buyBlockReason: '', researchReadyCount: undefined, watchWaitCount: undefined, evidenceBlockedCount: undefined, riskBlockedCount: undefined, dataBlockedCount: undefined, actionableCount: undefined, recommendationActionNote: '', topWatchPoints: [], candidates: [] });
   const forwardVisible = ref(false);
+  const candidateEvidenceVisible = ref(false);
+  const selectedCandidate = ref(null);
+  const candidateAuditLoading = ref(false);
+  const candidateAudit = ref(null);
+  const candidateAuditNote = ref('');
   const forwardLoading = ref(false);
   const forwardFillLoading = ref(false);
   const forwardError = ref('');
   const forwardSummary = ref({ horizons: [], dailyTrends: [], topIndustries: [], invalidationReasons: [], challenger: {} });
+  const attributionPeriod = ref('WEEK');
+  const attributionPeriodOptions = [{ label: '周度', value: 'WEEK' }, { label: '月度', value: 'MONTH' }];
   let scanRequestVersion = 0;
   let forwardRequestVersion = 0;
   const forwardColumns = [
@@ -418,6 +603,18 @@
   const forwardAlertType = computed(() => forwardSummary.value.storageAvailable === false ? 'error'
     : forwardSummary.value.conclusion === '阶段表现为正' ? 'success'
       : ['阶段表现偏弱', '漂移预警'].includes(forwardSummary.value.conclusion) ? 'warning' : 'info');
+  const attributionRows = computed(() => attributionPeriod.value === 'MONTH'
+    ? (forwardSummary.value.attribution?.monthly || [])
+    : (forwardSummary.value.attribution?.weekly || []));
+  const attributionColumns = [
+    { title: '周期', dataIndex: 'periodLabel', width: 160, fixed: 'left' },
+    { title: '口径', dataIndex: 'evaluationHorizonDays', width: 85, align: 'center' },
+    { title: '成熟', dataIndex: 'maturedCount', width: 90, align: 'right' },
+    { title: '平均超额', dataIndex: 'averageExcessPct', width: 105, align: 'right' },
+    { title: '结果分类', dataIndex: 'resultCounts', width: 235 },
+    { title: '主要归因', dataIndex: 'drivers', width: 300 },
+    { title: '结论', dataIndex: 'conclusion', width: 120 },
+  ];
   const modeOptions = [{ label: '收盘筛选', value: 'CLOSE' }, { label: '盘中判断', value: 'INTRADAY' }];
   const typeOptions = [{ label: 'A股', value: 'STOCK' }, { label: 'ETF', value: 'ETF' }, { label: '全部', value: 'ALL' }];
   const columns = [
@@ -433,7 +630,7 @@
     { title: '参考买入区间', dataIndex: 'entryRange', width: 150, align: 'right' }, { title: '止损', dataIndex: 'stopLoss', width: 90, align: 'right' },
     { title: '目标', dataIndex: 'targetPrice', width: 90, align: 'right' }, { title: '20日日均额', dataIndex: 'averageAmount20', width: 115, align: 'right' },
     { title: '资金板块共振', dataIndex: 'capitalFlowStatus', width: 140 }, { title: '波动风险', dataIndex: 'riskLevel', width: 90 },
-    { title: '买入状态', dataIndex: 'buyAllowed', width: 110 }, { title: '操作', dataIndex: 'action', width: 210, fixed: 'right' },
+    { title: '买入状态', dataIndex: 'buyAllowed', width: 110 }, { title: '操作', dataIndex: 'action', width: 260, fixed: 'right' },
   ];
   const diagnosticMessage = computed(() => (pool.diagnostics || []).join('；'));
   const challengerPoolText = computed(() => {
@@ -495,6 +692,12 @@
       .map(([industryName, count]) => ({ industryName, qualifiedCount: count, selectedCount: count }));
   });
   const topIndustryStats = computed(() => industryStats.value.slice(0, 6));
+  const horizonEvidenceRange = computed(() => {
+    const rows = pool.horizonEvidences || [];
+    const starts = rows.map((item) => item.evidenceStartDate).filter(Boolean).sort();
+    const ends = rows.map((item) => item.evidenceEndDate || item.dataCutoffDate).filter(Boolean).sort();
+    return starts.length && ends.length ? `${starts[0]} 至 ${ends[ends.length - 1]}` : '日期待补充';
+  });
   const industryDistributionMessage = computed(() => {
     if (!industryStats.value.length) return '';
     const top = industryStats.value.slice(0, 5).map((item) => `${industryNameOf(item)}${industryCount(item)}只`).join('、');
@@ -628,6 +831,57 @@
   }
   function reviewStatusText(status) { return ({ REVIEWED: '已复核', WATCH: '继续观察', SKIP: '暂不考虑', UNREVIEWED: '待复核' })[status] || '待复核'; }
   function reviewStatusColor(status) { return ({ REVIEWED: 'green', WATCH: 'orange', SKIP: 'default', UNREVIEWED: 'blue' })[status] || 'blue'; }
+  function attributionNames(items) { return (items || []).map((item) => `${item.name}(${item.count})`).join('、'); }
+  function openCandidateEvidence(record) {
+    selectedCandidate.value = record;
+    candidateEvidenceVisible.value = true;
+    candidateAudit.value = null;
+    candidateAuditNote.value = '';
+    loadCandidateAudit(record);
+  }
+  function relationColor(relation) { return ({ CONSENSUS_POSITIVE: 'green', CONSENSUS_CAUTION: 'orange', DIVERGED: 'red', NEUTRAL: 'blue' })[relation] || 'default'; }
+  async function loadCandidateAudit(record) {
+    if (!record?.securityId || candidateAuditLoading.value) return;
+    candidateAuditLoading.value = true;
+    candidateAudit.value = null;
+    candidateAuditNote.value = '';
+    try {
+      const snapshotsResponse = await quantDecisionApi.getFactorSnapshots(record.securityId, 20);
+      const snapshots = snapshotsResponse.data || [];
+      const snapshot = snapshots.find((item) => String(item.scoreDate || '') === String(record.quoteDate || ''));
+      if (!snapshot?.snapshotId) {
+        candidateAuditNote.value = `${record.quoteDate || '当前评分日'}没有同日个股审计快照。请先点击“详细分析”生成快照，再返回读取；系统不会用旧日期证据替代。`;
+        return;
+      }
+      const auditResponse = await quantDecisionApi.getRecommendationAudit(snapshot.snapshotId);
+      candidateAudit.value = auditResponse.data || null;
+      candidateAuditNote.value = candidateAudit.value?.auditComplete
+        ? '评分日期、数据截止日、策略版本、排名、准入、处置链和评分一致性证据均已读取。'
+        : `已读取同日快照，但仍有 ${(candidateAudit.value?.auditWarnings || []).length} 项证据缺口；导出后可用于人工复盘。`;
+    } catch (error) {
+      smartSentry.captureError(error);
+      candidateAuditNote.value = '审计证据读取失败，请确认登录状态、查询权限及后端服务。';
+    } finally {
+      candidateAuditLoading.value = false;
+    }
+  }
+  function auditFlagColor(value) { return value === true ? 'green' : value === false ? 'red' : 'default'; }
+  function auditFlagText(value) { return value === true ? '通过' : value === false ? '未通过' : '未知'; }
+  function yesNo(value) { return value === true ? '是' : value === false ? '否' : '--'; }
+  function auditRank(rank, count) { return rank == null ? '--' : `${rank}/${count || '--'}`; }
+  function auditDispositionReasons(audit) {
+    return [...(audit?.riskGateReasons || []), ...(audit?.exclusionReasons || []), ...(audit?.degradationReasons || [])];
+  }
+  function exportCandidateAudit() {
+    if (!candidateAudit.value) return message.warning('当前没有可导出的审计证据');
+    const json = JSON.stringify(candidateAudit.value, null, 2);
+    const blob = new Blob(['\ufeff', json], { type: 'application/json;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `推荐审计_${selectedCandidate.value?.symbol || selectedCandidate.value?.securityId}_${candidateAudit.value.scoreDate || 'unknown'}.json`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+  }
 
 
   async function openForwardValidation() {
@@ -879,6 +1133,7 @@
   .horizon-evidence-item span { color: #66717e; font-size: 12px; }
   .horizon-evidence-item strong { text-align: right; font-size: 17px; }
   .horizon-evidence-item small { grid-column: 1 / -1; color: #8a929c; }
+  .evidence-disclaimer { margin: 9px 0 0; color: #7b8490; font-size: 11px; line-height: 1.55; }
   .group-stability-row { margin-top: 9px; display: flex; flex-wrap: wrap; gap: 5px; }
   .group-stability-row :deep(.ant-tag) { margin: 0; }
   .stability-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; color: #59636f; font-size: 12px; }
@@ -927,6 +1182,50 @@
   }
 
   .forward-overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 16px 0; }
+  .evidence-modal-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid #e4e9ef; }
+  .evidence-modal-title > div { display: flex; flex-direction: column; gap: 3px; }
+  .evidence-modal-title strong { color: #1f2937; font-size: 18px; }
+  .evidence-modal-title span, .champion-comparison header span { color: #7b8490; font-size: 11px; }
+  .layered-evidence { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 14px 0; border-top: 1px solid #e4e9ef; border-bottom: 1px solid #e4e9ef; }
+  .layered-evidence > div { min-width: 0; padding: 13px; border-right: 1px solid #e4e9ef; }
+  .layered-evidence > div:last-child { border-right: 0; }
+  .layered-evidence b { color: #1677ff; }
+  .layered-evidence p, .champion-comparison p, .evidence-followups p { margin: 7px 0 0; color: #566171; font-size: 12px; line-height: 1.65; }
+  .champion-comparison { padding: 14px; border-left: 3px solid #722ed1; background: #fcfaff; }
+  .champion-comparison header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .champion-comparison header > div { display: flex; flex-direction: column; gap: 3px; }
+  .comparison-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 11px; }
+  .comparison-metrics span { padding: 8px; background: #fff; color: #7b8490; font-size: 11px; }
+  .comparison-metrics b { display: block; margin-top: 3px; color: #263142; font-size: 14px; }
+  .evidence-followups { margin-top: 14px; padding-top: 12px; border-top: 1px dashed #d9e2ec; }
+  .evidence-followups p::before { content: '·'; margin-right: 6px; color: #1677ff; }
+  .evidence-followups ol { margin: 8px 0 0; padding-left: 20px; color: #66717e; font-size: 12px; line-height: 1.8; }
+  .audit-meta-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+  .audit-meta-grid span { padding: 8px 10px; background: #f7f9fc; color: #7b8490; font-size: 11px; }
+  .audit-meta-grid b { display: block; margin-top: 3px; color: #263142; font-size: 13px; overflow-wrap: anywhere; }
+  .audit-section { margin-top: 12px; padding: 12px; border: 1px solid #e4e9ef; background: #fff; }
+  .audit-section > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 9px; }
+  .audit-section > header span, .audit-section > p, .audit-section > small { color: #66717e; font-size: 11px; line-height: 1.55; }
+  .audit-section > p { margin: 9px 0 0; }
+  .audit-factor-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+  .audit-factor-grid > div { min-width: 0; padding: 9px; background: #f7f9fc; }
+  .audit-factor-grid header { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .audit-factor-grid > div > strong { display: block; margin: 5px 0 2px; font-size: 16px; }
+  .audit-factor-grid small, .audit-factor-grid p { color: #7b8490; font-size: 10px; line-height: 1.45; }
+  .audit-factor-grid p { margin: 5px 0 0; }
+  .audit-detail-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+  .audit-detail-grid span { padding: 8px; background: #f7f9fc; color: #7b8490; font-size: 10px; }
+  .audit-detail-grid b { display: block; margin-top: 3px; color: #263142; font-size: 13px; }
+  .audit-detail-grid small { display: block; margin-top: 2px; color: #7b8490; font-size: 10px; }
+  .candidate-history-evidence { background: #fbfdff; }
+  .audit-check-list { display: flex; flex-wrap: wrap; gap: 5px; }
+  .audit-check-list :deep(.ant-tag) { margin: 0; }
+  .disposition-flow { display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; align-items: center; gap: 7px; }
+  .disposition-flow span { padding: 8px; background: #f7f9fc; color: #7b8490; font-size: 10px; text-align: center; }
+  .disposition-flow b { display: block; margin-top: 3px; color: #263142; font-size: 13px; }
+  .disposition-flow i { color: #1677ff; font-style: normal; }
+  .audit-reasons { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+  .audit-reasons span { padding: 3px 7px; background: #fff7e6; color: #ad6800; font-size: 10px; }
   .forward-actions { display: flex; align-items: center; gap: 10px; margin: 12px 0; color: #7b8490; font-size: 12px; }
   .forward-overview > div { min-width: 0; padding: 11px; border-left: 3px solid #1677ff; background: #f7f9fc; }
   .forward-overview span, .forward-overview small { display: block; color: #7b8490; font-size: 12px; }
@@ -964,6 +1263,13 @@
   .manual-review-exceptions footer { display: flex; justify-content: flex-end; gap: 4px; margin-top: 6px; }
   .manual-review-exceptions footer :deep(.ant-btn-link) { height: 22px; padding: 0 2px; font-size: 11px; }
   .review-outcome-empty { margin: 6px 0 0; }
+  .attribution-panel { margin: 0 0 16px; padding: 14px; border: 1px solid #e4e9ef; border-left: 3px solid #168f63; background: #fbfefc; }
+  .attribution-panel > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+  .attribution-panel > header > div { display: flex; flex-direction: column; gap: 3px; }
+  .attribution-panel > header span, .period-date { display: block; color: #7b8490; font-size: 11px; line-height: 1.45; }
+  .attribution-counts { display: flex; flex-wrap: wrap; gap: 3px; }
+  .attribution-counts :deep(.ant-tag) { margin: 0; }
+  .attribution-drivers { display: flex; flex-direction: column; gap: 2px; color: #66717e; font-size: 11px; line-height: 1.45; }
   .two-week-trial { margin: 0 0 16px; padding: 14px 0; border-top: 1px solid #e4e9ef; border-bottom: 1px solid #e4e9ef; }
   .completed-trial { border-top: 0; padding-top: 0; }
   .two-week-trial > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
@@ -1005,9 +1311,15 @@
   .challenger-note { margin-top: 14px; }
   @media (max-width: 760px) {
     .drift-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .layered-evidence, .comparison-metrics { grid-template-columns: 1fr; }
+    .audit-meta-grid, .audit-factor-grid, .audit-detail-grid { grid-template-columns: 1fr; }
+    .disposition-flow { grid-template-columns: 1fr; }
+    .disposition-flow i { text-align: center; transform: rotate(90deg); }
+    .layered-evidence > div { border-right: 0; border-bottom: 1px solid #e4e9ef; }
     .factor-drift-grid { grid-template-columns: 1fr; }
     .manual-review-grid { grid-template-columns: 1fr; }
     .manual-review-exceptions > div { grid-template-columns: 1fr; }
+    .attribution-panel > header { flex-direction: column; }
     .trial-summary, .trial-position-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 </style>

@@ -28,6 +28,8 @@ class QuantStrategyVersionServiceTest {
     private QuantStrategyVersionDao strategyVersionDao;
     @Mock
     private QuantFactorConfigService factorConfigService;
+    @Mock
+    private QuantResearchPromotionReviewService researchPromotionReviewService;
     @InjectMocks
     private QuantStrategyVersionService service;
 
@@ -36,7 +38,8 @@ class QuantStrategyVersionServiceTest {
         QuantStrategyVersionEntity unvalidated = version(1L, false, QuantStrategyVersionService.VALIDATION_UNVALIDATED);
         QuantStrategyVersionEntity failed = version(2L, false, QuantStrategyVersionService.VALIDATION_FAILED);
         QuantStrategyVersionEntity ready = version(3L, false, QuantStrategyVersionService.VALIDATION_READY_FOR_PAPER);
-        when(strategyVersionDao.selectList(any())).thenReturn(Arrays.asList(unvalidated, failed, ready));
+        QuantStrategyVersionEntity paperValidated = version(4L, false, QuantStrategyVersionService.VALIDATION_PAPER_VALIDATED);
+        when(strategyVersionDao.selectList(any())).thenReturn(Arrays.asList(unvalidated, failed, ready, paperValidated));
 
         List<QuantStrategyVersionEntity> result = service.list();
 
@@ -44,7 +47,9 @@ class QuantStrategyVersionServiceTest {
         assertTrue(result.get(0).getActivationBlockReason().contains("尚未通过"));
         assertFalse(result.get(1).getActivationAllowed());
         assertTrue(result.get(1).getActivationBlockReason().contains("禁止启用"));
-        assertTrue(result.get(2).getActivationAllowed());
+        assertFalse(result.get(2).getActivationAllowed());
+        assertTrue(result.get(2).getActivationBlockReason().contains("模拟验证"));
+        assertTrue(result.get(3).getActivationAllowed());
     }
 
     @Test
@@ -72,8 +77,20 @@ class QuantStrategyVersionServiceTest {
     }
 
     @Test
-    void activateShouldAllowVersionThatPassedRollingValidation() {
+    void activateShouldRejectVersionThatOnlyPassedRollingValidation() {
         QuantStrategyVersionEntity ready = version(2L, false, QuantStrategyVersionService.VALIDATION_READY_FOR_PAPER);
+        when(strategyVersionDao.selectById(2L)).thenReturn(ready);
+
+        ResponseDTO<String> response = service.activate(2L);
+
+        assertFalse(response.getOk());
+        verify(strategyVersionDao, never()).updateById(any());
+        verify(factorConfigService, never()).applyVersion(any());
+    }
+
+    @Test
+    void activateShouldAllowOnlyPaperValidatedVersion() {
+        QuantStrategyVersionEntity ready = version(2L, false, QuantStrategyVersionService.VALIDATION_PAPER_VALIDATED);
         QuantStrategyVersionEntity oldActive = version(1L, true, QuantStrategyVersionService.VALIDATION_LEGACY_ACTIVE);
         when(strategyVersionDao.selectById(2L)).thenReturn(ready);
         when(strategyVersionDao.selectList(any())).thenReturn(Collections.singletonList(oldActive));
@@ -83,6 +100,35 @@ class QuantStrategyVersionServiceTest {
         assertTrue(response.getOk());
         verify(strategyVersionDao, times(2)).updateById(any());
         verify(factorConfigService).applyVersion(ready);
+    }
+
+    @Test
+    void markPaperValidatedShouldRequireSameVersionApproval() {
+        QuantStrategyVersionEntity ready = version(2L, false, QuantStrategyVersionService.VALIDATION_READY_FOR_PAPER);
+        when(strategyVersionDao.selectById(2L)).thenReturn(ready);
+        when(researchPromotionReviewService.verifyApprovedLimitedTrialForVersion(7L, 2L))
+                .thenReturn(ResponseDTO.userErrorParam("最新冻结前向结果不属于该策略版本"));
+
+        ResponseDTO<String> response = service.markPaperValidated(7L, 2L, "模拟观察期表现稳定，风险指标符合要求");
+
+        assertFalse(response.getOk());
+        verify(strategyVersionDao, never()).updateById(any());
+    }
+
+    @Test
+    void markPaperValidatedShouldPersistAuditedState() {
+        QuantStrategyVersionEntity ready = version(2L, false, QuantStrategyVersionService.VALIDATION_READY_FOR_PAPER);
+        when(strategyVersionDao.selectById(2L)).thenReturn(ready);
+        when(researchPromotionReviewService.verifyApprovedLimitedTrialForVersion(7L, 2L))
+                .thenReturn(ResponseDTO.ok());
+        when(strategyVersionDao.updateById(ready)).thenReturn(1);
+
+        ResponseDTO<String> response = service.markPaperValidated(7L, 2L, "模拟观察期表现稳定，风险指标符合要求");
+
+        assertTrue(response.getOk());
+        assertTrue(QuantStrategyVersionService.VALIDATION_PAPER_VALIDATED.equals(ready.getValidationStatus()));
+        assertTrue(ready.getValidationNote().contains("模拟观察期表现稳定"));
+        verify(strategyVersionDao).updateById(ready);
     }
 
     private QuantStrategyVersionEntity version(Long id, boolean active, String validationStatus) {

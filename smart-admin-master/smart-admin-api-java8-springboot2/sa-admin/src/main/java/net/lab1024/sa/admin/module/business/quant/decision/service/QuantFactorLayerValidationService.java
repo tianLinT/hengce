@@ -68,7 +68,7 @@ import java.util.stream.Collectors;
 @Slf4j
 public class QuantFactorLayerValidationService {
 
-    public static final String METHOD_VERSION = "CROSS_SECTION_V31";
+    public static final String METHOD_VERSION = "CROSS_SECTION_V32";
     private static final int MIN_OBSERVATIONS = 100;
     private static final int MIN_DAILY_CROSS_SECTION = 10;
     private static final int WARMUP_CALENDAR_DAYS = 180;
@@ -203,6 +203,8 @@ public class QuantFactorLayerValidationService {
         result.setSecurityType(normalized.getSecurityType());
         result.setStrategyVersionId(normalized.getStrategyVersionId());
         result.setStrategyVersionName(strategyVersionService.getVersionName(normalized.getStrategyVersionId()));
+        result.setStrategyConfigurationChecksum(
+                QuantResearchEvidenceChecksum.strategyConfigurationChecksum(config));
         result.setStartDate(normalized.getStartDate());
         result.setEndDate(normalized.getEndDate());
         result.setAdjustType(normalized.getAdjustType());
@@ -271,7 +273,12 @@ public class QuantFactorLayerValidationService {
                     + "% ，低于70%，全部多因子权重搜索继续冻结。");
         }
         result.setCorrelations(buildCorrelationsByDate(correlationRowsByDate));
-        result.setGroupStabilities(buildGroupStabilitiesFromPoints(primary.groupPoints, normalized.getLayerCount()));
+        List<FactorLayerValidationResultVO.GroupStabilityVO> groupStabilities =
+                buildGroupStabilitiesFromPoints(primary.groupPoints, normalized.getLayerCount());
+        result.setGroupStabilities(groupStabilities.stream()
+                .filter(item -> "TOTAL".equals(item.getFactorCode())).collect(Collectors.toList()));
+        result.setFactorGroupStabilities(groupStabilities.stream()
+                .filter(item -> !"TOTAL".equals(item.getFactorCode())).collect(Collectors.toList()));
         result.setParameterSensitivities(buildParameterSensitivities(normalized, snapshots, benchmarkCloses));
         result.setParameterSensitivityRisk(result.getParameterSensitivities().stream().anyMatch(item -> Boolean.FALSE.equals(item.getStableFlag())
                 && item.getObservationCount() != null && item.getObservationCount() >= MIN_OBSERVATIONS));
@@ -317,7 +324,7 @@ public class QuantFactorLayerValidationService {
                 + "开发区全部挑战者配置逐项输出T+5/T+10/T+20的净高低差、Top-N净超额、RankIC、换手和失败原因，且不混入固定留出标签。"
                 + "每个训练区另按时间顺序切为3个连续子区间，候选必须在全部子区间的T+5/T+10/T+20同时通过，才可标记为训练合格；每段日期、逐周期指标和失败原因均单独留痕。"
                 + "同时输出六因子在5/10/20日及60/120/252日窗口的方向一致性审计，以及标准化分数覆盖、区分度、边界饱和与越界审计；股票历史评分观察的基本面覆盖低于70%时冻结全部权重搜索。"
-                + "CROSS_SECTION_V3以前的批次未采用相同缩尾口径，CROSS_SECTION_V4及以前的参数敏感性仍使用原始收益旧口径，CROSS_SECTION_V5及以前未统一市场T+n标签，CROSS_SECTION_V6及以前未执行可靠退市零值标签，CROSS_SECTION_V7及以前仍存在RSI边界跳变且没有跨周期方向审计，CROSS_SECTION_V8及以前未用财务与历史状态双门禁冻结全部多因子搜索，CROSS_SECTION_V9及以前没有因子标准化分布审计，CROSS_SECTION_V10及以前没有用历史评分日基本面覆盖冻结权重搜索，CROSS_SECTION_V11及以前没有独立连续值挑战者的全窗口和固定留出门禁，CROSS_SECTION_V23及以前的五类技术因子分层仍受生产权重及取整影响且零权重因子缺失，CROSS_SECTION_V24及以前没有行业中性防御质量挑战者，CROSS_SECTION_V25及以前没有逐候选训练周期证据，CROSS_SECTION_V26及以前没有回归核心稳健组合，CROSS_SECTION_V27及以前没有训练子区间稳定性门禁，CROSS_SECTION_V28及以前没有训练子区间逐周期明细，CROSS_SECTION_V29及以前固定使用Top-10而未联合验证组合宽度，CROSS_SECTION_V30及以前没有训练冻结的评分置信度日期门禁，不应与本结果直接混算。");
+                + "CROSS_SECTION_V3以前的批次未采用相同缩尾口径，CROSS_SECTION_V4及以前的参数敏感性仍使用原始收益旧口径，CROSS_SECTION_V5及以前未统一市场T+n标签，CROSS_SECTION_V6及以前未执行可靠退市零值标签，CROSS_SECTION_V7及以前仍存在RSI边界跳变且没有跨周期方向审计，CROSS_SECTION_V8及以前未用财务与历史状态双门禁冻结全部多因子搜索，CROSS_SECTION_V9及以前没有因子标准化分布审计，CROSS_SECTION_V10及以前没有用历史评分日基本面覆盖冻结权重搜索，CROSS_SECTION_V11及以前没有独立连续值挑战者的全窗口和固定留出门禁，CROSS_SECTION_V23及以前的五类技术因子分层仍受生产权重及取整影响且零权重因子缺失，CROSS_SECTION_V24及以前没有行业中性防御质量挑战者，CROSS_SECTION_V25及以前没有逐候选训练周期证据，CROSS_SECTION_V26及以前没有回归核心稳健组合，CROSS_SECTION_V27及以前没有训练子区间稳定性门禁，CROSS_SECTION_V28及以前没有训练子区间逐周期明细，CROSS_SECTION_V29及以前固定使用Top-10而未联合验证组合宽度，CROSS_SECTION_V30及以前没有训练冻结的评分置信度日期门禁，CROSS_SECTION_V31及以前没有不可变checksum、统一数据分区绑定和冠军/挑战者同期排名对照，不应与本结果直接混算。");
         persistRun(normalized, result, employeeId);
         return ResponseDTO.ok(result);
     }
@@ -363,6 +370,7 @@ public class QuantFactorLayerValidationService {
     private void persistRun(FactorLayerValidationForm form, FactorLayerValidationResultVO result, Long employeeId) {
         QuantFactorLayerValidationRunEntity entity = new QuantFactorLayerValidationRunEntity();
         try {
+            QuantResearchEvidenceChecksum.sealBaseline(form, result);
             entity.setEmployeeId(employeeId);
             entity.setStrategyVersionId(result.getStrategyVersionId());
             entity.setStrategyVersionName(result.getStrategyVersionName());
@@ -411,6 +419,11 @@ public class QuantFactorLayerValidationService {
         } catch (RuntimeException exception) {
             return ResponseDTO.userErrorParam("研究验证基线无法读取，请重新执行当前协议验证");
         }
+        QuantResearchEvidenceChecksum.Verification baselineVerification =
+                QuantResearchEvidenceChecksum.verifyBaseline(form, baseline);
+        if (!baselineVerification.valid) {
+            return ResponseDTO.userErrorParam(baselineVerification.message);
+        }
         FactorLayerValidationResultVO.TechnicalChallengerValidationVO challenger =
                 baseline == null ? null : baseline.getTechnicalChallengerValidation();
         FactorLayerValidationResultVO.TechnicalChallengerHoldoutVO frozen =
@@ -425,6 +438,11 @@ public class QuantFactorLayerValidationService {
         FactorLayerValidationForm normalized = normalize(form);
         QuantFactorConfigEntity config = strategyVersionService.getConfig(normalized.getStrategyVersionId());
         if (config == null) return ResponseDTO.userErrorParam("基线对应的策略版本不存在");
+        QuantResearchEvidenceChecksum.Verification strategyVerification =
+                QuantResearchEvidenceChecksum.verifyStrategyConfiguration(config, baseline);
+        if (!strategyVerification.valid) {
+            return ResponseDTO.userErrorParam(strategyVerification.message);
+        }
         LocalDate scoringStartDate = baselineEndDate.plusDays(1);
         LocalDate queryStart = scoringStartDate.minusDays(WARMUP_CALENDAR_DAYS);
         normalized.setStartDate(scoringStartDate);
@@ -482,7 +500,11 @@ public class QuantFactorLayerValidationService {
                 frozen.getSelectedConfidenceGateName(), frozen.getSelectedConfidenceThreshold());
         result.setProtocolVersion("FROZEN_RESEARCH_FORWARD_V1");
         result.setBaselineValidationRunId(baselineEntity.getRunId());
+        result.setStrategyVersionId(normalized.getStrategyVersionId());
         result.setBaselineMethodVersion(baseline.getMethodVersion());
+        result.setChecksumProtocolVersion(QuantResearchEvidenceChecksum.PROTOCOL_VERSION);
+        result.setBaselineConfigurationChecksum(baseline.getConfigurationChecksum());
+        result.setBaselineEvidenceChecksum(baseline.getEvidenceChecksum());
         result.setSecurityType(normalized.getSecurityType());
         result.setBaselineEndDate(baselineEndDate);
         result.setSampleSecurityCount(sampled.size());
@@ -502,6 +524,7 @@ public class QuantFactorLayerValidationService {
                 + result.getObservedTradingDayCount()
                 + "个交易日，最长T+" + result.getLabelMaturityTradingDays()
                 + "标签成熟后才计入新增成熟日期。");
+        QuantResearchEvidenceChecksum.sealForward(result);
         persistResearchForward(result, employeeId);
         return ResponseDTO.ok(result);
     }
@@ -1301,6 +1324,7 @@ public class QuantFactorLayerValidationService {
                         snapshot.factorMaxScores, horizonReturn.value, relative, industryExcess, benchmarkExcess));
                 technicalChallengerObservations.add(new QuantTechnicalChallengerValidationEngine.Observation(
                         snapshot.quote.getTradeDate(), snapshot.securityId, industryKey(snapshot), stock,
+                        snapshot.factorScores.get("TOTAL"),
                         snapshot.technicalChallengerScores,
                         marketRegime(marketTrendMap.get(snapshot.quote.getTradeDate())),
                         horizonReturn.value, relative, industryExcess, benchmarkExcess));
@@ -1315,10 +1339,9 @@ public class QuantFactorLayerValidationService {
                             fundamentalSegmentPoints.computeIfAbsent(segmentCode, key -> new ArrayList<>()).add(point);
                         }
                     }
-                    if ("TOTAL".equals(factor.getKey())) {
-                        collectGroupPoints(groupPoints, snapshot, point,
-                                marketEnvironment(marketTrendMap.get(snapshot.quote.getTradeDate())));
-                    }
+                    collectGroupPoints(groupPoints, snapshot, point,
+                            marketEnvironment(marketTrendMap.get(snapshot.quote.getTradeDate())),
+                            factor.getKey());
                 }
             }
         }
@@ -1510,17 +1533,25 @@ public class QuantFactorLayerValidationService {
     private void collectGroupPoints(Map<GroupKey, List<QuantCrossSectionValidationEngine.Point>> target,
                                     ScoreSnapshot snapshot,
                                     QuantCrossSectionValidationEngine.Point point,
-                                    String marketEnvironment) {
+                                    String marketEnvironment,
+                                    String factorCode) {
         if (snapshot == null || snapshot.security == null) return;
+        String factorName = factorName(factorCode);
         String env = trimToDefault(marketEnvironment, "行情环境待判断");
-        addGroupPoint(target, new GroupKey("MARKET_ENV", "市场环境", env, env), point);
+        addGroupPoint(target, new GroupKey(factorCode, factorName,
+                "MARKET_ENV", "市场环境", env, env), point);
         String industry = industryKey(snapshot);
-        addGroupPoint(target, new GroupKey("INDUSTRY", "行业", industry, industry), point);
+        addGroupPoint(target, new GroupKey(factorCode, factorName,
+                "INDUSTRY", "行业", industry, industry), point);
         String style = trimToDefault(snapshot.security.getStyleTag(), "UNKNOWN_STYLE");
-        addGroupPoint(target, new GroupKey("STYLE", "风格", style, styleName(style)), point);
+        addGroupPoint(target, new GroupKey(factorCode, factorName,
+                "STYLE", "风格", style, styleName(style)), point);
         String liquidity = liquidityBucketCode(snapshot.quote.getAmount());
-        addGroupPoint(target, new GroupKey("LIQUIDITY_PROXY", "市值/流动性代理",
-                liquidity, liquidityBucketName(liquidity)), point);
+        addGroupPoint(target, new GroupKey(factorCode, factorName,
+                "LIQUIDITY_PROXY", "成交额/市值代理", liquidity, liquidityBucketName(liquidity)), point);
+        String securityType = trimToDefault(snapshot.security.getSecurityType(), "UNKNOWN").toUpperCase();
+        addGroupPoint(target, new GroupKey(factorCode, factorName,
+                "SECURITY_TYPE", "标的类型", securityType, securityTypeName(securityType)), point);
     }
 
     private void addGroupPoint(Map<GroupKey, List<QuantCrossSectionValidationEngine.Point>> target,
@@ -1528,14 +1559,17 @@ public class QuantFactorLayerValidationService {
         target.computeIfAbsent(key, ignored -> new ArrayList<>()).add(point);
     }
 
-    private List<FactorLayerValidationResultVO.GroupStabilityVO> buildGroupStabilitiesFromPoints(
+    List<FactorLayerValidationResultVO.GroupStabilityVO> buildGroupStabilitiesFromPoints(
             Map<GroupKey, List<QuantCrossSectionValidationEngine.Point>> groupMap, int layerCount) {
         List<FactorLayerValidationResultVO.GroupStabilityVO> result = new ArrayList<>();
         for (Map.Entry<GroupKey, List<QuantCrossSectionValidationEngine.Point>> entry : groupMap.entrySet()) {
             FactorLayerValidationResultVO.FactorLayerItemVO item = crossSectionEngine.evaluate(
-                    "TOTAL", "综合评分", entry.getValue(), layerCount, layerCount);
+                    entry.getKey().factorCode, entry.getKey().factorName,
+                    entry.getValue(), layerCount, layerCount);
             if (item.getObservationCount() == null || item.getObservationCount() <= 0) continue;
             FactorLayerValidationResultVO.GroupStabilityVO vo = new FactorLayerValidationResultVO.GroupStabilityVO();
+            vo.setFactorCode(entry.getKey().factorCode);
+            vo.setFactorName(entry.getKey().factorName);
             vo.setDimensionType(entry.getKey().dimensionType);
             vo.setDimensionName(entry.getKey().dimensionName);
             vo.setGroupCode(entry.getKey().groupCode);
@@ -1547,16 +1581,28 @@ public class QuantFactorLayerValidationService {
             vo.setConclusion(item.getConclusion());
             result.add(vo);
         }
-        result.sort(Comparator.comparing((FactorLayerValidationResultVO.GroupStabilityVO item) ->
-                        dimensionOrder(item.getDimensionType()))
+        result.sort(Comparator.comparingInt((FactorLayerValidationResultVO.GroupStabilityVO item) ->
+                        factorOrder(item.getFactorCode()))
+                .thenComparing(item -> dimensionOrder(item.getDimensionType()))
                 .thenComparing(item -> item.getObservationCount() == null ? 0 : -item.getObservationCount()));
-        return result.size() > 36 ? new ArrayList<>(result.subList(0, 36)) : result;
+        Map<String, Integer> groupCounts = new HashMap<>();
+        List<FactorLayerValidationResultVO.GroupStabilityVO> limited = new ArrayList<>();
+        for (FactorLayerValidationResultVO.GroupStabilityVO item : result) {
+            String key = item.getFactorCode() + "|" + item.getDimensionType();
+            int count = groupCounts.getOrDefault(key, 0);
+            int limit = "INDUSTRY".equals(item.getDimensionType()) ? 8 : 6;
+            if (count >= limit) continue;
+            groupCounts.put(key, count + 1);
+            limited.add(item);
+        }
+        return limited;
     }
     private int dimensionOrder(String type) {
         if ("MARKET_ENV".equals(type)) return 1;
         if ("INDUSTRY".equals(type)) return 2;
         if ("STYLE".equals(type)) return 3;
         if ("LIQUIDITY_PROXY".equals(type)) return 4;
+        if ("SECURITY_TYPE".equals(type)) return 5;
         return 9;
     }
 
@@ -2002,6 +2048,15 @@ public class QuantFactorLayerValidationService {
         return styleTag;
     }
 
+    private String securityTypeName(String securityType) {
+        if ("STOCK".equalsIgnoreCase(securityType)) return "股票";
+        if ("ETF".equalsIgnoreCase(securityType)) return "ETF";
+        if ("INDEX".equalsIgnoreCase(securityType)) return "指数";
+        if ("CONVERTIBLE_BOND".equalsIgnoreCase(securityType)) return "可转债";
+        if ("CONCEPT".equalsIgnoreCase(securityType)) return "概念板块";
+        return "类型待补齐";
+    }
+
     String fundamentalSegmentCode(String modelCode) {
         if (QuantFundamentalFactorScorer.MODEL_FINANCIAL.equals(modelCode)) {
             return "FUNDAMENTAL_FINANCIAL";
@@ -2258,13 +2313,20 @@ public class QuantFactorLayerValidationService {
             this.layerCount = layerCount;
             this.sampleLimit = sampleLimit;
         }
-    }    private static class GroupKey {
+    }
+
+    static class GroupKey {
+        private final String factorCode;
+        private final String factorName;
         private final String dimensionType;
         private final String dimensionName;
         private final String groupCode;
         private final String groupName;
 
-        private GroupKey(String dimensionType, String dimensionName, String groupCode, String groupName) {
+        GroupKey(String factorCode, String factorName,
+                 String dimensionType, String dimensionName, String groupCode, String groupName) {
+            this.factorCode = factorCode;
+            this.factorName = factorName;
             this.dimensionType = dimensionType;
             this.dimensionName = dimensionName;
             this.groupCode = groupCode;
@@ -2276,13 +2338,14 @@ public class QuantFactorLayerValidationService {
             if (this == o) return true;
             if (!(o instanceof GroupKey)) return false;
             GroupKey groupKey = (GroupKey) o;
-            return java.util.Objects.equals(dimensionType, groupKey.dimensionType)
+            return java.util.Objects.equals(factorCode, groupKey.factorCode)
+                    && java.util.Objects.equals(dimensionType, groupKey.dimensionType)
                     && java.util.Objects.equals(groupCode, groupKey.groupCode);
         }
 
         @Override
         public int hashCode() {
-            return java.util.Objects.hash(dimensionType, groupCode);
+            return java.util.Objects.hash(factorCode, dimensionType, groupCode);
         }
     }
     private static class ScorePair {

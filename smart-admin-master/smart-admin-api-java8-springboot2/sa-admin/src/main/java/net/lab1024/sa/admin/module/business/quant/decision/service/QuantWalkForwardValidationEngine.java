@@ -112,6 +112,7 @@ class QuantWalkForwardValidationEngine {
         HoldoutPartition partition = holdoutPartition(dates, embargoDays);
         List<Observation> developmentObservations = partition.developmentObservations(observations);
         Map<String, Integer> baseWeights = weights(config);
+        result.setFactorAblations(buildFactorAblations(developmentObservations, baseWeights, form));
         List<ParameterCandidate> coarseCandidates = weightSearchEnabled
                 ? coarseCandidates(baseWeights, weightStep, fundamentalWeightSearchEnabled)
                 : Collections.singletonList(new ParameterCandidate("BASE", "当前权重（覆盖门禁冻结）", baseWeights));
@@ -481,6 +482,135 @@ class QuantWalkForwardValidationEngine {
         result.factorCorrelationPenalty = correlationPenalty(correlationProfile, candidate.weights);
         result.objective = objective(result);
         return result;
+    }
+
+    List<FactorLayerValidationResultVO.FactorAblationVO> buildFactorAblations(
+            List<Observation> developmentObservations,
+            Map<String, Integer> baseWeights,
+            FactorLayerValidationForm form) {
+        List<FactorLayerValidationResultVO.FactorAblationVO> result = new ArrayList<>();
+        if (developmentObservations == null || developmentObservations.isEmpty()
+                || baseWeights == null || baseWeights.isEmpty() || form == null) return result;
+        int holdingDays = form.getHoldingDays() == null ? 5 : form.getHoldingDays();
+        ParameterCandidate baseline = new ParameterCandidate("BASE", "完整六因子基线", baseWeights);
+        FactorCorrelationProfile correlationProfile = correlationProfile(developmentObservations);
+        Metrics baselineMetrics = metrics(developmentObservations, baseline, form,
+                holdingDays, correlationProfile);
+        LocalDate startDate = developmentObservations.stream().map(item -> item.scoreDate)
+                .filter(item -> item != null).min(LocalDate::compareTo).orElse(null);
+        LocalDate endDate = developmentObservations.stream().map(item -> item.scoreDate)
+                .filter(item -> item != null).max(LocalDate::compareTo).orElse(null);
+        for (String factorCode : FACTOR_CODES) {
+            Map<String, Integer> ablatedWeights = ablatedWeights(baseWeights, factorCode);
+            ParameterCandidate ablated = new ParameterCandidate(
+                    "ABLATE_" + factorCode, "移除" + factorName(factorCode), ablatedWeights);
+            Metrics ablatedMetrics = metrics(developmentObservations, ablated, form,
+                    holdingDays, correlationProfile);
+            FactorLayerValidationResultVO.FactorAblationVO item =
+                    new FactorLayerValidationResultVO.FactorAblationVO();
+            item.setFactorCode(factorCode);
+            item.setFactorName(factorName(factorCode));
+            item.setRemovedWeight(baseWeights.getOrDefault(factorCode, 0));
+            item.setEvaluationStartDate(startDate);
+            item.setEvaluationEndDate(endDate);
+            item.setValidDateCount(Math.min(baselineMetrics.validDateCount, ablatedMetrics.validDateCount));
+            item.setBaselineNetSpreadPct(baselineMetrics.netSpreadPct);
+            item.setAblationNetSpreadPct(ablatedMetrics.netSpreadPct);
+            item.setBaselineNetTopKReturnPct(baselineMetrics.netTopKReturnPct);
+            item.setAblationNetTopKReturnPct(ablatedMetrics.netTopKReturnPct);
+            item.setBaselineRankIc(baselineMetrics.rankIc);
+            item.setAblationRankIc(ablatedMetrics.rankIc);
+            item.setBaselineTurnoverPct(baselineMetrics.turnoverPct);
+            item.setAblationTurnoverPct(ablatedMetrics.turnoverPct);
+            item.setBaselineMaxDrawdownPct(baselineMetrics.maxDrawdownPct);
+            item.setAblationMaxDrawdownPct(ablatedMetrics.maxDrawdownPct);
+            item.setBaselineIndustryConcentrationPct(baselineMetrics.industryConcentrationPct);
+            item.setAblationIndustryConcentrationPct(ablatedMetrics.industryConcentrationPct);
+            item.setObjectiveDelta(delta(ablatedMetrics.objective, baselineMetrics.objective, 4));
+            item.setTopKOverlapPct(topKOverlapPct(developmentObservations, baseline, ablated));
+            decorateAblationConclusion(item);
+            result.add(item);
+        }
+        return result;
+    }
+
+    private void decorateAblationConclusion(FactorLayerValidationResultVO.FactorAblationVO item) {
+        if (value(item.getValidDateCount()) < 60 || item.getObjectiveDelta() == null) {
+            item.setStatus("INSUFFICIENT");
+            item.setConclusion("开发区有效交易日少于60日，只记录结果，不据此调整权重。");
+        } else if (item.getObjectiveDelta().compareTo(new BigDecimal("0.1000")) > 0) {
+            item.setStatus("REMOVAL_IMPROVES");
+            item.setConclusion("移除后综合目标改善，当前因子可能无效或拖累；需进入独立挑战者和样本外验证，不能直接删权重。");
+        } else if (item.getObjectiveDelta().compareTo(new BigDecimal("-0.1000")) < 0) {
+            item.setStatus("REMOVAL_HURTS");
+            item.setConclusion("移除后综合目标变差，当前因子对完整基线有正向贡献。");
+        } else {
+            item.setStatus("NEUTRAL");
+            item.setConclusion("移除前后综合目标接近，当前样本无法证明该因子提供独立增益。");
+        }
+    }
+
+    private Map<String, Integer> ablatedWeights(Map<String, Integer> baseWeights, String removedFactor) {
+        Map<String, Integer> result = new LinkedHashMap<>();
+        int remainingWeight = 0;
+        for (String code : FACTOR_CODES) {
+            if (!code.equals(removedFactor)) remainingWeight += baseWeights.getOrDefault(code, 0);
+        }
+        if (remainingWeight <= 0) return new LinkedHashMap<>(baseWeights);
+        int assigned = 0;
+        String adjustmentFactor = null;
+        int adjustmentBaseWeight = -1;
+        for (String code : FACTOR_CODES) {
+            if (code.equals(removedFactor)) {
+                result.put(code, 0);
+                continue;
+            }
+            int baseWeight = baseWeights.getOrDefault(code, 0);
+            int normalized = baseWeight * 100 / remainingWeight;
+            result.put(code, normalized);
+            assigned += normalized;
+            if (baseWeight > adjustmentBaseWeight) {
+                adjustmentBaseWeight = baseWeight;
+                adjustmentFactor = code;
+            }
+        }
+        if (adjustmentFactor != null) result.put(adjustmentFactor,
+                result.get(adjustmentFactor) + 100 - assigned);
+        return result;
+    }
+
+    private BigDecimal topKOverlapPct(List<Observation> observations,
+                                      ParameterCandidate baseline,
+                                      ParameterCandidate ablated) {
+        Map<LocalDate, List<Observation>> byDate = observations.stream()
+                .collect(Collectors.groupingBy(item -> item.scoreDate, TreeMap::new, Collectors.toList()));
+        BigDecimal total = BigDecimal.ZERO;
+        int validDates = 0;
+        for (List<Observation> daily : byDate.values()) {
+            if (daily.size() < MIN_DAILY_SAMPLE) continue;
+            Set<Long> baselineTop = topSecurityIds(daily, baseline);
+            Set<Long> ablatedTop = topSecurityIds(daily, ablated);
+            if (baselineTop.isEmpty()) continue;
+            int overlap = 0;
+            for (Long securityId : baselineTop) if (ablatedTop.contains(securityId)) overlap++;
+            total = total.add(BigDecimal.valueOf(overlap * 100D / baselineTop.size()));
+            validDates++;
+        }
+        return validDates == 0 ? null
+                : total.divide(BigDecimal.valueOf(validDates), 2, RoundingMode.HALF_UP);
+    }
+
+    private Set<Long> topSecurityIds(List<Observation> daily, ParameterCandidate candidate) {
+        List<Observation> sorted = new ArrayList<>(daily);
+        sorted.sort(Comparator.comparingInt((Observation item) -> score(item, candidate)).reversed()
+                .thenComparing(item -> item.securityId == null ? Long.MAX_VALUE : item.securityId));
+        return pickDiversifiedTopK(sorted).stream().map(item -> item.securityId)
+                .filter(item -> item != null).collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    private BigDecimal delta(BigDecimal value, BigDecimal baseline, int scale) {
+        return value == null || baseline == null ? null
+                : value.subtract(baseline).setScale(scale, RoundingMode.HALF_UP);
     }
 
     BigDecimal nonOverlappingMaxDrawdown(List<BigDecimal> orderedReturns, int holdingDays,

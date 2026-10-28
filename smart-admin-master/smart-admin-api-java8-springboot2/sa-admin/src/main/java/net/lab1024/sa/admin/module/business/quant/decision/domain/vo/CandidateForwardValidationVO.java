@@ -34,6 +34,7 @@ public class CandidateForwardValidationVO {
     private ChallengerSummaryVO challenger = new ChallengerSummaryVO();
     private DriftSummaryVO drift = new DriftSummaryVO();
     private ManualReviewOutcomeVO manualReviewOutcome = new ManualReviewOutcomeVO();
+    private RecommendationAttributionVO attribution = new RecommendationAttributionVO();
 
     @Data
     public static class HorizonSummaryVO {
@@ -118,6 +119,42 @@ public class CandidateForwardValidationVO {
         private BigDecimal excessPct;
         private String exceptionType;
         private String note;
+    }
+
+    /** 按自然周、自然月自动汇总正式推荐结果，复盘统计不反向修改历史推荐。 */
+    @Data
+    public static class RecommendationAttributionVO {
+        private Boolean manualReviewAvailable = true;
+        private String note;
+        private List<AttributionPeriodVO> weekly = new ArrayList<>();
+        private List<AttributionPeriodVO> monthly = new ArrayList<>();
+    }
+
+    @Data
+    public static class AttributionPeriodVO {
+        /** WEEK / MONTH。 */
+        private String periodType;
+        private String periodKey;
+        private String periodLabel;
+        private LocalDate startDate;
+        private LocalDate endDate;
+        /** 同一周期统一采用可用的最长成熟周期，避免混用T+5/T+10/T+20。 */
+        private Integer evaluationHorizonDays;
+        private Integer selectedCount = 0;
+        private Integer maturedCount = 0;
+        private BigDecimal maturityPct;
+        /** 超额收益大于0.5%的正式推荐。 */
+        private Integer effectiveCount = 0;
+        /** 超额收益小于等于-0.5%的正式推荐。 */
+        private Integer weakSelectedCount = 0;
+        /** 人工标为暂不考虑或继续观察，随后超额收益大于0.5%的候选。 */
+        private Integer missedStrongCount = 0;
+        private BigDecimal hitRatePct;
+        private BigDecimal averageExcessPct;
+        private String conclusion;
+        private List<NamedCountVO> effectiveIndustries = new ArrayList<>();
+        private List<NamedCountVO> weakIndustries = new ArrayList<>();
+        private List<NamedCountVO> weakReasons = new ArrayList<>();
     }
 
     @Data

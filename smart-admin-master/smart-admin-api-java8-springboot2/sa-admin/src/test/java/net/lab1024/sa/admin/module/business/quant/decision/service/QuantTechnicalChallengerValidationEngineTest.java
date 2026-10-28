@@ -106,6 +106,29 @@ class QuantTechnicalChallengerValidationEngineTest {
         assertEquals(3, result.getFixedHoldout().getHorizonResults().size());
         assertEquals(3, result.getFixedHoldout().getMarketRegimeResults().size());
         assertTrue(result.getFixedHoldout().getHorizonResults().stream().allMatch(item -> item.getQualified()));
+        assertNotNull(result.getPartitionAudit());
+        assertEquals("BOUND", result.getPartitionAudit().getStatus());
+        assertTrue(result.getPartitionAudit().getHoldoutExcludedFromSelection());
+        assertEquals(Integer.valueOf(126), result.getPartitionAudit().getFixedHoldoutTradingDays());
+        assertNotNull(result.getFixedHoldoutComparison());
+        assertEquals("AVAILABLE", result.getFixedHoldoutComparison().getStatus());
+        assertTrue(result.getFixedHoldoutComparison().getComparableDateCount() > 0);
+        assertNotNull(result.getFixedHoldoutComparison().getAverageTopKOverlapPct());
+        assertNotNull(result.getFixedHoldoutComparison().getAverageRankCorrelation());
+        assertNotNull(result.getFixedHoldoutComparison().getAverageIndustryDistributionDistancePct());
+        assertEquals(3, result.getFixedHoldoutComparison().getHorizonResults().size());
+        assertTrue(result.getFixedHoldoutComparison().getHorizonResults().stream()
+                .allMatch(item -> "AVAILABLE".equals(item.getStatus())
+                        && item.getComparableDateCount() > 0
+                        && item.getChampionNetTopKReturnPct() != null
+                        && item.getChallengerNetTopKReturnPct() != null
+                        && item.getNetTopKReturnDifferencePct() != null
+                        && item.getChampionTurnoverPct() != null
+                        && item.getChallengerTurnoverPct() != null
+                        && item.getChampionMaxDrawdownPct() != null
+                        && item.getChallengerMaxDrawdownPct() != null
+                        && item.getChampionIndustryConcentrationPct() != null
+                        && item.getChallengerIndustryConcentrationPct() != null));
         assertTrue(result.getResearchOnly());
         assertFalse(result.getProductionScoreChanged());
     }
@@ -341,6 +364,7 @@ class QuantTechnicalChallengerValidationEngineTest {
                 BigDecimal relativeReturn = BigDecimal.valueOf((positive ? preferredScore : -preferredScore) / 5000D);
                 result.add(new QuantTechnicalChallengerValidationEngine.Observation(
                         start.plusDays(day), (long) security, "行业" + security % 10, true,
+                        preferredScore,
                         scores, regime, relativeReturn, relativeReturn, relativeReturn, relativeReturn));
             }
         }

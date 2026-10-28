@@ -60,7 +60,8 @@ function Test-ReleaseInputs {
         'sql\20260922_quant_pattern_manual_review_forward.sql',
         'sql\20261010_quant_pattern_sample_task.sql',
         'sql\20261010_quant_pattern_sample_menu.sql',
-        'sql\quant_concept_constituent_sync_upgrade.sql'
+        'sql\quant_concept_constituent_sync_upgrade.sql',
+        'sql\20261028_quant_concept_sync_recovery_upgrade.sql'
     )
     $missing = @($requiredFiles | Where-Object { -not (Test-Path (Join-Path $root $_)) })
     if ($missing.Count -gt 0) {
@@ -88,6 +89,9 @@ if ($Mode -eq 'Full') {
         & $maven '-pl' 'sa-admin' '-am' 'test'
     }
 } else {
+    Invoke-NativeStep 'SmartJob distributed lock regression' $backendDir {
+        & $maven '-pl' 'sa-base' '-Dtest=SmartJobExecutorTest' 'test'
+    }
     $quickTests = @(
         'QuantCandidateServiceTest',
         'QuantCandidateRankSnapshotServiceTest',
@@ -97,7 +101,8 @@ if ($Mode -eq 'Full') {
         'QuantFactorLayerValidationServiceTest',
         'QuantStrategyVersionServiceTest',
         'QuantPatternAnalysisEngineTest',
-        'QuantOpsHealthServiceTest'
+        'QuantOpsHealthServiceTest',
+        'QuantSecurityConceptSyncServiceTest'
     ) -join ','
     Invoke-NativeStep 'Backend recommendation quick regression' $backendDir {
         & $maven '-pl' 'sa-admin' "-Dtest=$quickTests" 'test'

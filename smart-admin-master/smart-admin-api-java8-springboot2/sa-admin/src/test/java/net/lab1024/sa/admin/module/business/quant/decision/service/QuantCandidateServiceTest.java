@@ -14,6 +14,8 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeQuote
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityStatusHistoryService;
+import net.lab1024.sa.admin.module.business.quant.monitor.domain.vo.QuantRiskGateResult;
+import net.lab1024.sa.admin.module.business.quant.monitor.service.QuantRiskGateService;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
@@ -40,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -115,6 +118,23 @@ class QuantCandidateServiceTest {
         assertEquals(1, result.getBelowScoreCount());
         assertTrue(result.getHighestScore() < 95);
         assertTrue(result.getDiagnostics().stream().anyMatch(item -> item.contains("低于最低评分95分")));
+    }
+
+    @Test
+    void systemCloseScanMustUseSystemOwnerWithoutHttpLoginContext() {
+        mockCandidateRows(uptrendRows(80));
+        when(quantFundFlowService.topInflowSectors(8)).thenReturn(Collections.emptyList());
+        QuantRiskGateService riskGateService = mock(QuantRiskGateService.class);
+        QuantRiskGateService.EvaluationSnapshot snapshot = new QuantRiskGateService.EvaluationSnapshot();
+        snapshot.setResult(new QuantRiskGateResult());
+        when(riskGateService.evaluate(eq(0L), eq("FACTOR_VERSION"), isNull(), eq(false))).thenReturn(snapshot);
+        ReflectionTestUtils.setField(service, "riskGateService", riskGateService);
+
+        CandidatePoolVO result = service.scanForSystem(new CandidateQueryForm()).getData();
+
+        assertEquals(1, result.getScannedCount());
+        verify(riskGateService).evaluate(eq(0L), eq("FACTOR_VERSION"), isNull(), eq(false));
+        verify(riskGateService, never()).evaluateCurrent(any(), any());
     }
 
     @Test
@@ -199,6 +219,25 @@ class QuantCandidateServiceTest {
         candidate.setStabilityStatus("RANK_JUMP");
         assertFalse(QuantCandidateService.eligibleForResearchReady(candidate));
     }
+
+    @Test
+    void championChallengerRelationShouldExposeConsensusAndDivergence() {
+        QuantCandidateVO candidate = new QuantCandidateVO();
+        candidate.setRecommendationActionStatus("RESEARCH_READY");
+        candidate.setChallengerPredictionPct(new BigDecimal("1.2000"));
+        candidate.setChallengerDirection("POSITIVE");
+        assertEquals("CONSENSUS_POSITIVE", QuantCandidateService.championChallengerRelation(candidate));
+
+        candidate.setChallengerDirection("NEGATIVE");
+        assertEquals("DIVERGED", QuantCandidateService.championChallengerRelation(candidate));
+
+        candidate.setRecommendationActionStatus("RISK_BLOCKED");
+        assertEquals("CONSENSUS_CAUTION", QuantCandidateService.championChallengerRelation(candidate));
+
+        candidate.setChallengerPredictionPct(null);
+        assertEquals("UNAVAILABLE", QuantCandidateService.championChallengerRelation(candidate));
+    }
+
     @Test
     void shouldReScoreCloseCandidatesWithRealtimeQuoteDuringTradingSession() {
         List<CandidateQuoteRowDTO> rows = uptrendRows(80);

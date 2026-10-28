@@ -41,6 +41,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -106,10 +107,20 @@ public class QuantCandidateService {
     private volatile FlowCache strongFlowCache;
 
     public ResponseDTO<CandidatePoolVO> scan(CandidateQueryForm form) {
-        return scan(form, null);
+        return scan(form, null, null);
     }
 
     public ResponseDTO<CandidatePoolVO> scan(CandidateQueryForm form, QuantFactorConfigEntity fixedConfig) {
+        return scan(form, fixedConfig, null);
+    }
+
+    /** 定时任务没有HTTP登录上下文，正式候选固定归属系统所有者0。 */
+    public ResponseDTO<CandidatePoolVO> scanForSystem(CandidateQueryForm form) {
+        return scan(form, null, 0L);
+    }
+
+    private ResponseDTO<CandidatePoolVO> scan(CandidateQueryForm form, QuantFactorConfigEntity fixedConfig,
+                                               Long ownerIdOverride) {
         CandidateQueryForm query = form == null ? new CandidateQueryForm() : form;
         String securityType = StringUtils.defaultIfBlank(query.getSecurityType(), "STOCK");
         String mode = StringUtils.defaultIfBlank(query.getMode(), "CLOSE").toUpperCase();
@@ -122,10 +133,13 @@ public class QuantCandidateService {
         Long activeVersionId = fixedConfig == null ? activeStrategyVersionId() : null;
         QuantFactorConfigEntity scoringConfig = fixedConfig == null ? factorConfigService.getConfig() : fixedConfig;
         String factorConfigFingerprint = QuantFactorConfigFingerprint.of(scoringConfig);
+        Long snapshotOwnerId = ownerIdOverride == null ? requestOwnerId() : ownerIdOverride;
 
         QuantRiskGateResult gateResult = null;
         if (fixedConfig == null && riskGateService != null) {
-            QuantRiskGateService.EvaluationSnapshot gateSnapshot = riskGateService.evaluateCurrent("FACTOR_VERSION", activeVersionId);
+            QuantRiskGateService.EvaluationSnapshot gateSnapshot = ownerIdOverride == null
+                    ? riskGateService.evaluateCurrent("FACTOR_VERSION", activeVersionId)
+                    : riskGateService.evaluate(snapshotOwnerId, "FACTOR_VERSION", activeVersionId, false);
             gateResult = gateSnapshot.getResult();
         }
 
@@ -244,7 +258,7 @@ public class QuantCandidateService {
             FactorLayerValidationResultVO validation = evidenceLoad.getValidation();
             QuantCandidateRankSnapshotService.HistoryResult history = candidateRankSnapshotService == null
                     ? new QuantCandidateRankSnapshotService.HistoryResult(Collections.emptyMap(), false)
-                    : candidateRankSnapshotService.load(requestOwnerId(), strategyKey, securityType, completedDate,
+                    : candidateRankSnapshotService.load(snapshotOwnerId, strategyKey, securityType, completedDate,
                     qualified.stream().map(QuantCandidateVO::getSecurityId).filter(item -> item != null)
                             .collect(Collectors.toList()));
             rankingHistoryAvailable = history.isStorageAvailable();
@@ -278,7 +292,7 @@ public class QuantCandidateService {
         if (fixedConfig == null && candidateRankSnapshotService != null && "CLOSE".equals(mode)
                 && fullMarketComparable && "AVAILABLE".equals(evidenceLoad.getStatus())) {
             rankingHistoryAvailable = candidateRankSnapshotService.save(
-                    requestOwnerId(), strategyKey, activeVersionId, securityType,
+                    snapshotOwnerId, strategyKey, activeVersionId, securityType,
                     completedDate, qualified, resultList, fullMarketComparable, industryCap,
                     minAverageAmount) && rankingHistoryAvailable;
         }
@@ -379,6 +393,7 @@ public class QuantCandidateService {
         applyPoolBuyGate(result, resultList, gateResult);
         applyEvidenceQualificationGate(result, resultList, fixedConfig, evidenceLoad);
         applyRecommendationActionStatus(resultList);
+        applyLayeredEvidence(result, resultList);
         applyRecommendationActionSummary(result, resultList);
         result.setCandidates(resultList);
         return ResponseDTO.ok(result);
@@ -961,6 +976,73 @@ public class QuantCandidateService {
             candidate.setRecommendationNextSteps(buildRecommendationNextSteps(candidate));
             applyManualReviewReadiness(candidate);
         }
+    }
+
+    private void applyLayeredEvidence(CandidatePoolVO pool, List<QuantCandidateVO> candidates) {
+        if (candidates == null) return;
+        String marketConclusion;
+        if (Boolean.FALSE.equals(pool.getBuyAllowed())) {
+            marketConclusion = "市场层：统一买入门禁关闭，当前全批候选仅作观察。";
+        } else if (!"AVAILABLE".equals(pool.getMultiHorizonEvidenceStatus())) {
+            marketConclusion = "市场层：多周期证据尚未达到正式门槛，等待验证样本成熟。";
+        } else if (Boolean.FALSE.equals(pool.getFullMarketComparable())) {
+            marketConclusion = "市场层：本地覆盖不足以完整代表全市场，结论需降低置信度。";
+        } else {
+            marketConclusion = "市场层：数据覆盖、前向证据和统一买入门禁均通过。";
+        }
+        for (QuantCandidateVO candidate : candidates) {
+            candidate.setMarketLayerConclusion(marketConclusion);
+            candidate.setIndustryLayerConclusion(industryLayerConclusion(candidate));
+            candidate.setSecurityLayerConclusion("个股层：" + StringUtils.defaultIfBlank(
+                    candidate.getRecommendationSummary(), candidate.getPrimaryWatchPoint()));
+            String relation = championChallengerRelation(candidate);
+            candidate.setChampionChallengerRelation(relation);
+            candidate.setChampionChallengerRelationLabel(championChallengerRelationLabel(relation));
+            candidate.setChampionChallengerComparison(championChallengerComparison(candidate, relation));
+        }
+    }
+
+    private String industryLayerConclusion(QuantCandidateVO candidate) {
+        String rank = candidate.getIndustryRank() == null ? "行业排名待补充"
+                : "同行业第" + candidate.getIndustryRank() + "/" + Math.max(candidate.getIndustryCandidateCount() == null
+                ? candidate.getIndustryRank() : candidate.getIndustryCandidateCount(), candidate.getIndustryRank());
+        String percentile = candidate.getIndustryPercentile() == null ? "行业分位待补充"
+                : "行业分位" + candidate.getIndustryPercentile().setScale(1, RoundingMode.HALF_UP) + "%";
+        String flow = StringUtils.isBlank(candidate.getStrongFlowSector()) ? "未出现资金板块共振"
+                : "与" + candidate.getStrongFlowSector() + "资金板块共振";
+        return "行业层：" + rank + "，" + percentile + "，" + flow + "。";
+    }
+
+    static String championChallengerRelation(QuantCandidateVO candidate) {
+        if (candidate == null || candidate.getChallengerPredictionPct() == null
+                || StringUtils.isBlank(candidate.getChallengerDirection())) return "UNAVAILABLE";
+        boolean championPositive = "RESEARCH_READY".equals(candidate.getRecommendationActionStatus());
+        boolean championCaution = Arrays.asList("EVIDENCE_BLOCKED", "RISK_BLOCKED", "DATA_BLOCKED")
+                .contains(candidate.getRecommendationActionStatus());
+        boolean challengerPositive = "POSITIVE".equals(candidate.getChallengerDirection());
+        boolean challengerNegative = "NEGATIVE".equals(candidate.getChallengerDirection());
+        if (championPositive && challengerPositive) return "CONSENSUS_POSITIVE";
+        if (championCaution && challengerNegative) return "CONSENSUS_CAUTION";
+        if ((championPositive && challengerNegative) || (championCaution && challengerPositive)) return "DIVERGED";
+        return "NEUTRAL";
+    }
+
+    private String championChallengerRelationLabel(String relation) {
+        if ("CONSENSUS_POSITIVE".equals(relation)) return "共同偏强";
+        if ("CONSENSUS_CAUTION".equals(relation)) return "共同谨慎";
+        if ("DIVERGED".equals(relation)) return "结论分歧";
+        if ("NEUTRAL".equals(relation)) return "方向中性";
+        return "挑战者不可用";
+    }
+
+    private String championChallengerComparison(QuantCandidateVO candidate, String relation) {
+        if ("UNAVAILABLE".equals(relation)) return "挑战者没有可用预测，正式规则结论独立有效。";
+        String champion = StringUtils.defaultIfBlank(candidate.getRecommendationActionLabel(), "正式规则待判断");
+        String challenger = "POSITIVE".equals(candidate.getChallengerDirection()) ? "相对偏强"
+                : "NEGATIVE".equals(candidate.getChallengerDirection()) ? "相对偏弱" : "中性";
+        String suffix = "DIVERGED".equals(relation) ? "；存在分歧时应增加人工复核，不允许挑战者覆盖冠军。"
+                : "；挑战者仅旁路观察，不参与正式排序。";
+        return "正式冠军为“" + champion + "”，挑战者预测“" + challenger + "”" + suffix;
     }
 
     /**

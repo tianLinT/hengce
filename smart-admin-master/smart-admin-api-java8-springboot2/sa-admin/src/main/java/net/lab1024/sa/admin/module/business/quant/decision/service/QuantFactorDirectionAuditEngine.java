@@ -3,6 +3,7 @@ package net.lab1024.sa.admin.module.business.quant.decision.service;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayerValidationResultVO;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -13,6 +14,9 @@ class QuantFactorDirectionAuditEngine {
 
     private static final int MIN_VALID_DATES = 40;
     private static final int MIN_OBSERVATIONS = 100;
+    private static final int RECENT_WINDOW_DAYS = 60;
+    private static final int LONG_TERM_WINDOW_DAYS = 252;
+    private static final BigDecimal DIRECTION_THRESHOLD = new BigDecimal("0.0100");
     private static final List<String> FACTOR_CODES = Collections.unmodifiableList(Arrays.asList(
             "TREND", "MOMENTUM", "VOLUME", "RISK", "STABILITY", "FUNDAMENTAL"));
 
@@ -37,6 +41,9 @@ class QuantFactorDirectionAuditEngine {
         int mixed = 0;
         int recentWindows = 0;
         int recentNegativeWindows = 0;
+        BigDecimal recentRankIcSum = BigDecimal.ZERO;
+        int longTermWindows = 0;
+        BigDecimal longTermRankIcSum = BigDecimal.ZERO;
         int reversalEvaluated = 0;
         int reversalQualified = 0;
         if (horizons != null) {
@@ -61,8 +68,14 @@ class QuantFactorDirectionAuditEngine {
                 if (item.getRankIcWindows() == null) continue;
                 for (FactorLayerValidationResultVO.RankIcWindowVO window : item.getRankIcWindows()) {
                     if (!hasWindowEvidence(window)) continue;
-                    recentWindows++;
-                    if (window.getRankIcMean().signum() < 0) recentNegativeWindows++;
+                    if (value(window.getWindowDays()) == RECENT_WINDOW_DAYS) {
+                        recentWindows++;
+                        recentRankIcSum = recentRankIcSum.add(window.getRankIcMean());
+                        if (window.getRankIcMean().signum() < 0) recentNegativeWindows++;
+                    } else if (value(window.getWindowDays()) == LONG_TERM_WINDOW_DAYS) {
+                        longTermWindows++;
+                        longTermRankIcSum = longTermRankIcSum.add(window.getRankIcMean());
+                    }
                 }
             }
         }
@@ -72,11 +85,54 @@ class QuantFactorDirectionAuditEngine {
         result.setMixedHorizonCount(mixed);
         result.setRecentWindowCount(recentWindows);
         result.setRecentNegativeWindowCount(recentNegativeWindows);
+        result.setLongTermWindowCount(longTermWindows);
+        result.setRecentRankIcMean(average(recentRankIcSum, recentWindows));
+        result.setLongTermRankIcMean(average(longTermRankIcSum, longTermWindows));
+        result.setRecentDirection(direction(result.getRecentRankIcMean(), recentWindows));
+        result.setLongTermDirection(direction(result.getLongTermRankIcMean(), longTermWindows));
+        result.setDirectionConsistency(directionConsistency(
+                result.getRecentDirection(), result.getLongTermDirection()));
         result.setReversalEvaluatedHorizonCount(reversalEvaluated);
         result.setReversalQualifiedHorizonCount(reversalQualified);
         decorateReversalConclusion(result);
         decorateConclusion(result);
+        decorateDiagnosticStatus(result);
         return result;
+    }
+
+    private void decorateDiagnosticStatus(FactorLayerValidationResultVO.FactorDirectionAuditVO result) {
+        if (value(result.getEvidenceHorizonCount()) < 2
+                || "INSUFFICIENT".equals(result.getDirectionConsistency())) {
+            result.setDiagnosticStatus("INSUFFICIENT");
+        } else if ("CONSISTENT_POSITIVE".equals(result.getDirectionConsistency())
+                && value(result.getPositiveHorizonCount()) >= 2) {
+            result.setDiagnosticStatus("POSITIVE");
+        } else if ("CONSISTENT_NEGATIVE".equals(result.getDirectionConsistency())
+                || value(result.getNegativeHorizonCount()) >= 2) {
+            result.setDiagnosticStatus("REVERSED");
+        } else {
+            result.setDiagnosticStatus("INEFFECTIVE");
+        }
+    }
+
+    private String directionConsistency(String recent, String longTerm) {
+        if ("INSUFFICIENT".equals(recent) || "INSUFFICIENT".equals(longTerm)) return "INSUFFICIENT";
+        if ("POSITIVE".equals(recent) && "POSITIVE".equals(longTerm)) return "CONSISTENT_POSITIVE";
+        if ("NEGATIVE".equals(recent) && "NEGATIVE".equals(longTerm)) return "CONSISTENT_NEGATIVE";
+        if (("POSITIVE".equals(recent) && "NEGATIVE".equals(longTerm))
+                || ("NEGATIVE".equals(recent) && "POSITIVE".equals(longTerm))) return "DIVERGED";
+        return "WEAK";
+    }
+
+    private String direction(BigDecimal rankIc, int windowCount) {
+        if (rankIc == null || windowCount < 2) return "INSUFFICIENT";
+        if (rankIc.compareTo(DIRECTION_THRESHOLD) >= 0) return "POSITIVE";
+        if (rankIc.compareTo(DIRECTION_THRESHOLD.negate()) <= 0) return "NEGATIVE";
+        return "NEUTRAL";
+    }
+
+    private BigDecimal average(BigDecimal sum, int count) {
+        return count <= 0 ? null : sum.divide(BigDecimal.valueOf(count), 4, RoundingMode.HALF_UP);
     }
 
     private void decorateReversalConclusion(FactorLayerValidationResultVO.FactorDirectionAuditVO result) {

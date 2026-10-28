@@ -9,11 +9,13 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantRe
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.ResearchPromotionReviewForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.ResearchChampionForwardResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.ResearchPromotionReadinessVO;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantTradeCalendarDao;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
 import java.time.LocalDateTime;
+import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -31,6 +33,7 @@ public class QuantResearchPromotionReviewService {
 
     @Resource private QuantResearchForwardRunDao forwardRunDao;
     @Resource private QuantResearchPromotionReviewDao reviewDao;
+    @Resource private QuantTradeCalendarDao tradeCalendarDao;
 
     private final QuantResearchPromotionReadinessEvaluator evaluator =
             new QuantResearchPromotionReadinessEvaluator();
@@ -41,6 +44,7 @@ public class QuantResearchPromotionReviewService {
         ResearchPromotionReadinessVO result = evaluator.evaluate(
                 run == null ? null : run.getForwardRunId(), source);
         if (run == null) return result;
+        applyEvidenceFreshness(result, source);
         try {
             QuantResearchPromotionReviewEntity latest = reviewDao.selectLatestForRun(
                     employeeId, run.getForwardRunId());
@@ -68,7 +72,9 @@ public class QuantResearchPromotionReviewService {
         }
         QuantResearchForwardRunEntity run = forwardRunDao.selectLatest(employeeId);
         if (run == null) return ResponseDTO.userErrorParam("没有可审核的冻结研究前向结果");
-        ResearchPromotionReadinessVO evidence = evaluator.evaluate(run.getForwardRunId(), parse(run));
+        ResearchChampionForwardResultVO source = parse(run);
+        ResearchPromotionReadinessVO evidence = evaluator.evaluate(run.getForwardRunId(), source);
+        applyEvidenceFreshness(evidence, source);
         if (APPROVE_LIMITED_TRIAL.equals(decision)
                 && !Boolean.TRUE.equals(evidence.getEligibleForReview())) {
             return ResponseDTO.userErrorParam("冻结冠军尚未通过全部60日前向门禁，不能批准受限试用");
@@ -92,6 +98,68 @@ public class QuantResearchPromotionReviewService {
             return ResponseDTO.userErrorParam("审核表不可用，请先执行V35数据库升级脚本");
         }
         return ResponseDTO.ok(readiness(employeeId));
+    }
+
+    /**
+     * Verifies that the latest immutable forward evidence and its latest manual review both
+     * approve this exact strategy version. The method deliberately fails closed for legacy
+     * evidence without a version binding or when market data has advanced.
+     */
+    public ResponseDTO<String> verifyApprovedLimitedTrialForVersion(Long employeeId,
+                                                                    Long strategyVersionId) {
+        if (employeeId == null) return ResponseDTO.userErrorParam("无法获取当前登录用户");
+        if (strategyVersionId == null) return ResponseDTO.userErrorParam("策略版本不能为空");
+        QuantResearchForwardRunEntity run = forwardRunDao.selectLatest(employeeId);
+        if (run == null) return ResponseDTO.userErrorParam("没有可用于该版本的冻结研究前向结果");
+        ResearchChampionForwardResultVO source = parse(run);
+        if (source == null) return ResponseDTO.userErrorParam("冻结研究前向结果无法读取，请重新运行检查");
+        if (!strategyVersionId.equals(source.getStrategyVersionId())) {
+            return ResponseDTO.userErrorParam(source.getStrategyVersionId() == null
+                    ? "旧冻结前向结果没有策略版本绑定，请基于当前版本重新运行检查"
+                    : "最新冻结前向结果不属于该策略版本，请选择该版本重新建立基线并运行检查");
+        }
+        QuantResearchEvidenceChecksum.Verification integrity =
+                QuantResearchEvidenceChecksum.verifyForward(source);
+        if (!integrity.valid) return ResponseDTO.userErrorParam(integrity.message);
+        ResearchPromotionReadinessVO evidence = evaluator.evaluate(run.getForwardRunId(), source);
+        applyEvidenceFreshness(evidence, source);
+        if (!Boolean.TRUE.equals(evidence.getEligibleForReview())) {
+            return ResponseDTO.userErrorParam(evidence.getNote() == null
+                    ? "该版本冻结前向证据尚未通过全部门禁"
+                    : evidence.getNote());
+        }
+        QuantResearchPromotionReviewEntity latest;
+        try {
+            latest = reviewDao.selectLatestForRun(employeeId, run.getForwardRunId());
+        } catch (Exception exception) {
+            log.warn("读取策略版本受限试用批准失败，strategyVersionId={}", strategyVersionId, exception);
+            return ResponseDTO.userErrorParam("审核表不可用，请先完成数据库升级");
+        }
+        if (latest == null || !APPROVE_LIMITED_TRIAL.equals(latest.getDecision())) {
+            return ResponseDTO.userErrorParam("该版本最新人工审核尚未批准受限试用");
+        }
+        return ResponseDTO.ok();
+    }
+
+    private void applyEvidenceFreshness(ResearchPromotionReadinessVO result,
+                                        ResearchChampionForwardResultVO source) {
+        LocalDate latestMarketDate = null;
+        Integer lagTradingDays = null;
+        try {
+            latestMarketDate = tradeCalendarDao.selectLatestLocalQuoteDate();
+            if (source != null && source.getObservationEndDate() != null && latestMarketDate != null) {
+                if (source.getObservationEndDate().isBefore(latestMarketDate)) {
+                    Integer count = tradeCalendarDao.countTradingDatesAfter(
+                            source.getObservationEndDate(), latestMarketDate);
+                    lagTradingDays = Math.max(1, count == null ? 0 : count);
+                } else {
+                    lagTradingDays = 0;
+                }
+            }
+        } catch (Exception exception) {
+            log.warn("读取冻结前向证据时效失败", exception);
+        }
+        evaluator.applyEvidenceFreshness(result, source, latestMarketDate, lagTradingDays);
     }
 
     private ResearchChampionForwardResultVO parse(QuantResearchForwardRunEntity run) {
@@ -138,6 +206,7 @@ public class QuantResearchPromotionReviewService {
             result.setReadinessStatusLabel("人工审核已延后");
             result.setNote("人工审核决定继续观察；生产配置未改变。");
         }
+        evaluator.decorateGovernanceStage(result);
     }
 
     private String decisionLabel(String decision) {

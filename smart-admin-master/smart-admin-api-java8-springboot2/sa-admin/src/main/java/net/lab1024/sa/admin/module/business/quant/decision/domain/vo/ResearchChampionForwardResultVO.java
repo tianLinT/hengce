@@ -14,7 +14,14 @@ public class ResearchChampionForwardResultVO {
 
     private String protocolVersion;
     private Long baselineValidationRunId;
+    /** 生成研究基线和冻结前向证据的策略版本，晋级时必须与目标版本一致。 */
+    private Long strategyVersionId;
     private String baselineMethodVersion;
+    private String checksumProtocolVersion;
+    private String baselineConfigurationChecksum;
+    private String baselineEvidenceChecksum;
+    /** 本次冻结前向完整结果的SHA-256，人工审核前必须重新校验。 */
+    private String evidenceChecksum;
     private Boolean researchOnly = true;
     private Boolean productionScoreChanged = false;
     private String securityType;

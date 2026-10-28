@@ -21,6 +21,12 @@ public class QuantSecurityConceptSyncTaskEntity {
     private Integer successConceptCount;
     private Integer failedConceptCount;
     private Integer constituentCount;
+    /** 已处理概念代码，逗号分隔；用于服务重启后恢复检查点。 */
+    private String processedConceptCodes;
+    /** 失败概念代码，逗号分隔；用于跨重启重试失败项。 */
+    private String failedConceptCodes;
+    /** 运行中固定为 CONCEPT_SYNC，唯一索引保证多实例只有一个执行者。 */
+    private String activeSlot;
     private String currentConcept;
     private String lastError;
     private String message;

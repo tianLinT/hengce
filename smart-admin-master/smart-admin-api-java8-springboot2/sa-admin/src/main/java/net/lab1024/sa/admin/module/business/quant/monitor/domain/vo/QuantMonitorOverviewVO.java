@@ -125,22 +125,54 @@ public class QuantMonitorOverviewVO {
         private RuntimeHealth runtime = new RuntimeHealth();
         private SyncSummary latestSync = new SyncSummary();
         private CandidateObservationHealth candidateObservation = new CandidateObservationHealth();
+        private ResearchForwardHealth researchForward = new ResearchForwardHealth();
         private List<String> suggestions = new ArrayList<>();
     }
 
     @Data
+    public static class ResearchForwardHealth {
+        /** CURRENT / STALE / NOT_STARTED / STORAGE_UNAVAILABLE。 */
+        private String status = "STORAGE_UNAVAILABLE";
+        private Long forwardRunId;
+        private Long employeeId;
+        private Long baselineValidationRunId;
+        private LocalDate baselineEndDate;
+        private LocalDate observationEndDate;
+        private LocalDate latestTradeDate;
+        private Integer lagTradingDays = 0;
+        private Integer availableDateCount = 0;
+        private String checkpointStatus;
+        private LocalDateTime updateTime;
+        private String message;
+    }
+
+    @Data
     public static class CandidateObservationHealth {
-        /** READY / WAITING_SNAPSHOT / JOB_DISABLED / JOB_MISSING / STORAGE_UNAVAILABLE。 */
+        /** READY / WAITING_SNAPSHOT / JOB_RUNNING / JOB_TIMEOUT / JOB_FAILED / SNAPSHOT_STALE / CANDIDATE_COUNT_ABNORMAL / OUTCOME_BACKLOG / JOB_DISABLED / JOB_MISSING / STORAGE_UNAVAILABLE。 */
         private String status = "STORAGE_UNAVAILABLE";
         private Boolean jobRegistered = false;
         private Boolean jobEnabled = false;
         private String triggerValue;
         private LocalDateTime lastExecuteTime;
+        private Boolean lastRunSuccess;
+        private LocalDateTime lastRunTime;
+        private String lastRunResult;
+        private Boolean jobRunning = false;
+        private Boolean runTimedOut = false;
+        private Long runningDurationMinutes = 0L;
+        private Integer consecutiveFailureCount = 0;
         private LocalDate latestSnapshotDate;
+        private LocalDate latestTradeDate;
+        private Integer snapshotLagTradingDays = 0;
         private Integer snapshotDayCount = 0;
         private Integer stockSnapshotCount = 0;
         private Integer etfSnapshotCount = 0;
+        private Integer latestStockSnapshotCount = 0;
+        private Integer latestEtfSnapshotCount = 0;
         private Integer matured10Count = 0;
+        private Integer pending5Count = 0;
+        private Integer pending10Count = 0;
+        private Integer pending20Count = 0;
         private Boolean observationStarted = false;
         private String message;
     }

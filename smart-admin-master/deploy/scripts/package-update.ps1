@@ -134,7 +134,8 @@ if ($IncludeSql) {
         '20260922_quant_pattern_manual_review_forward.sql',
         '20261010_quant_pattern_sample_task.sql',
         '20261010_quant_pattern_sample_menu.sql',
-        'quant_concept_constituent_sync_upgrade.sql'
+        'quant_concept_constituent_sync_upgrade.sql',
+        '20261028_quant_concept_sync_recovery_upgrade.sql'
     )
     foreach ($sqlName in $sqlNames) {
         $sqlSource = Join-Path $root "sql\$sqlName"

@@ -15,8 +15,10 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecu
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantConceptSyncStatusVO;
 import net.lab1024.sa.base.common.exception.BusinessException;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
+import javax.annotation.PostConstruct;
 import javax.annotation.PreDestroy;
 import javax.annotation.Resource;
 import java.time.LocalDate;
@@ -41,7 +43,10 @@ public class QuantSecurityConceptSyncService {
 
     private static final String SOURCE = "EASTMONEY";
     private static final String TYPE = "CONCEPT";
+    private static final String ACTIVE_SLOT = "CONCEPT_SYNC";
     private static final int PAGE_BATCH = 200;
+    private static final int STALE_TASK_MINUTES = 30;
+    private static final String INTERRUPTED_MESSAGE = "服务重启或任务心跳超时，原任务已转为可继续；将从数据库检查点恢复";
 
     @Resource
     private EastmoneyAnalysisClient eastmoneyAnalysisClient;
@@ -59,6 +64,7 @@ public class QuantSecurityConceptSyncService {
         return thread;
     });
     private final List<SectorHeatVO> concepts = new ArrayList<>();
+    private final Set<String> processedCodes = new LinkedHashSet<>();
     private final Set<String> failedCodes = new LinkedHashSet<>();
     private final Map<String, QuantSecurityEntity> conceptSecurities = new HashMap<>();
     private volatile QuantSecurityConceptSyncTaskEntity task;
@@ -66,25 +72,47 @@ public class QuantSecurityConceptSyncService {
     private volatile boolean paused;
     private volatile int cursor;
 
+    @PostConstruct
+    public synchronized void recoverInterruptedTask() {
+        recoverStaleRunningTasks();
+        restoreLatestTaskState();
+        if (task != null && "PAUSED".equals(task.getTaskStatus())) {
+            log.warn("概念同步任务#{}已恢复为可继续状态，已处理{}个、失败{}个",
+                    task.getTaskId(), processedCodes.size(), failedCodes.size());
+        }
+    }
+
     public synchronized boolean startAsync() {
         if (running.get()) return false;
+        recoverStaleRunningTasks();
         failedCodes.clear();
+        processedCodes.clear();
+        concepts.clear();
         cursor = 0;
         paused = false;
         pauseRequested = false;
         LocalDate snapshotDate = LocalDate.now();
-        task = new QuantSecurityConceptSyncTaskEntity();
-        task.setTaskStatus("RUNNING");
-        task.setSnapshotDate(snapshotDate);
-        task.setTotalConceptCount(0);
-        task.setProcessedConceptCount(0);
-        task.setSuccessConceptCount(0);
-        task.setFailedConceptCount(0);
-        task.setConstituentCount(0);
-        task.setMessage("概念板块目录正在加载，任务即将开始");
-        task.setStartTime(LocalDateTime.now());
-        conceptDao.insertTask(task);
-        if (!running.compareAndSet(false, true)) return false;
+        QuantSecurityConceptSyncTaskEntity newTask = new QuantSecurityConceptSyncTaskEntity();
+        newTask.setTaskStatus("RUNNING");
+        newTask.setActiveSlot(ACTIVE_SLOT);
+        newTask.setSnapshotDate(snapshotDate);
+        newTask.setTotalConceptCount(0);
+        newTask.setProcessedConceptCount(0);
+        newTask.setSuccessConceptCount(0);
+        newTask.setFailedConceptCount(0);
+        newTask.setConstituentCount(0);
+        newTask.setProcessedConceptCodes("");
+        newTask.setFailedConceptCodes("");
+        newTask.setMessage("概念板块目录正在加载，任务即将开始");
+        newTask.setStartTime(LocalDateTime.now());
+        try {
+            conceptDao.insertTask(newTask);
+        } catch (DuplicateKeyException exception) {
+            restoreLatestTaskState();
+            return false;
+        }
+        task = newTask;
+        running.set(true);
         executor.submit(this::bootstrapAndExecute);
         return true;
     }
@@ -100,24 +128,18 @@ public class QuantSecurityConceptSyncService {
             ensureConceptSecurities(loaded);
             concepts.clear();
             concepts.addAll(loaded);
-            failedCodes.clear();
+            restoreLegacyProcessedCodes(loaded);
             cursor = 0;
             if (task != null) {
                 task.setTotalConceptCount(concepts.size());
-                task.setMessage("概念板块成分同步正在后台执行");
+                task.setMessage(processedCodes.isEmpty()
+                        ? "概念板块成分同步正在后台执行"
+                        : "概念板块成分同步已从数据库检查点恢复");
                 persistTask();
             }
             execute();
         } catch (RuntimeException exception) {
-            if (task != null) {
-                task.setTaskStatus("FAILED");
-                task.setLastError(StringUtils.abbreviate(StringUtils.defaultIfBlank(exception.getMessage(), exception.getClass().getSimpleName()), 900));
-                task.setMessage("概念板块目录加载失败，未开始抓取成分");
-                task.setFinishTime(LocalDateTime.now());
-                persistTask();
-            }
-            log.error("概念板块目录加载失败", exception);
-            running.set(false);
+            failBootstrap(exception, "概念板块目录加载失败，未开始抓取成分");
         }
     }
 
@@ -129,39 +151,53 @@ public class QuantSecurityConceptSyncService {
     }
 
     public synchronized boolean resumeAsync() {
-        if (running.get() || !paused || cursor >= concepts.size()) return false;
-        submit();
+        if (running.get()) return false;
+        refreshRecoverableState();
+        if (task == null || !"PAUSED".equals(task.getTaskStatus())) return false;
+        if (!claimCurrentTask()) return false;
+        pauseRequested = false;
+        paused = false;
+        running.set(true);
+        task.setTaskStatus("RUNNING");
+        task.setActiveSlot(ACTIVE_SLOT);
+        task.setMessage("概念板块目录正在重新加载，将从数据库检查点继续");
+        persistTask();
+        executor.submit(this::bootstrapAndExecute);
         return true;
     }
 
     public synchronized boolean retryFailedAsync() {
-        if (running.get() || failedCodes.isEmpty()) return false;
-        List<SectorHeatVO> retry = new ArrayList<>();
-        for (SectorHeatVO sector : concepts) {
-            if (failedCodes.contains(sector.getSectorCode())) retry.add(sector);
-        }
-        if (retry.isEmpty()) return false;
-        concepts.clear();
-        concepts.addAll(retry);
-        failedCodes.clear();
-        cursor = 0;
-        paused = false;
-        pauseRequested = false;
-        if (task == null) return false;
+        if (running.get()) return false;
+        refreshRecoverableState();
+        if (task == null || failedCodes.isEmpty() && value(task.getFailedConceptCount()) <= 0) return false;
+        final Set<String> retryCodes = new LinkedHashSet<>(failedCodes);
+        if (!claimCurrentTask()) return false;
+        running.set(true);
         task.setTaskStatus("RUNNING");
-        task.setTotalConceptCount(concepts.size());
+        task.setActiveSlot(ACTIVE_SLOT);
+        task.setTotalConceptCount(retryCodes.size());
         task.setProcessedConceptCount(0);
         task.setSuccessConceptCount(0);
         task.setFailedConceptCount(0);
+        task.setConstituentCount(0);
+        task.setProcessedConceptCodes("");
+        task.setFailedConceptCodes("");
         task.setMessage("失败概念重试已启动");
         task.setStartTime(LocalDateTime.now());
         task.setFinishTime(null);
-        conceptDao.updateTask(task);
-        submit();
+        processedCodes.clear();
+        failedCodes.clear();
+        concepts.clear();
+        cursor = 0;
+        paused = false;
+        pauseRequested = false;
+        persistTask();
+        executor.submit(() -> bootstrapRetryAndExecute(retryCodes));
         return true;
     }
 
-    public QuantConceptSyncStatusVO getStatus() {
+    public synchronized QuantConceptSyncStatusVO getStatus() {
+        if (!running.get()) refreshRecoverableState();
         QuantSecurityConceptSyncTaskEntity current = task;
         QuantConceptSyncStatusVO result = new QuantConceptSyncStatusVO();
         if (current != null) {
@@ -178,41 +214,36 @@ public class QuantSecurityConceptSyncService {
             result.setMessage(current.getMessage());
             result.setStartTime(current.getStartTime());
             result.setFinishTime(current.getFinishTime());
-        } else {
-            QuantSecurityConceptSyncTaskEntity latest = conceptDao.selectLatestTask();
-            if (latest != null) {
-                result.setTaskId(latest.getTaskId());
-                result.setTaskStatus(latest.getTaskStatus());
-                result.setSnapshotDate(latest.getSnapshotDate());
-                result.setTotalConceptCount(latest.getTotalConceptCount());
-                result.setProcessedConceptCount(latest.getProcessedConceptCount());
-                result.setSuccessConceptCount(latest.getSuccessConceptCount());
-                result.setFailedConceptCount(latest.getFailedConceptCount());
-                result.setConstituentCount(latest.getConstituentCount());
-                result.setCurrentConcept(latest.getCurrentConcept());
-                result.setLastError(latest.getLastError());
-                result.setMessage(latest.getMessage());
-                result.setStartTime(latest.getStartTime());
-                result.setFinishTime(latest.getFinishTime());
-            }
         }
-        result.setRunning(running.get());
-        result.setPaused(paused);
-        result.setCanResume(paused && cursor < concepts.size());
-        result.setCanRetry(!running.get() && !failedCodes.isEmpty());
+        boolean effectiveRunning = running.get() || current != null && "RUNNING".equals(current.getTaskStatus());
+        boolean effectivePaused = current != null && "PAUSED".equals(current.getTaskStatus());
+        result.setRunning(effectiveRunning);
+        result.setPaused(effectivePaused);
+        result.setCanResume(!effectiveRunning && effectivePaused);
+        result.setCanRetry(!effectiveRunning && (!failedCodes.isEmpty()
+                || current != null && value(current.getFailedConceptCount()) > 0));
         return result;
     }
 
-    private void submit() {
-        if (!running.compareAndSet(false, true)) throw new BusinessException("概念板块同步任务正在执行");
-        pauseRequested = false;
-        paused = false;
-        if (task != null) {
-            task.setTaskStatus("RUNNING");
-            task.setMessage("概念板块成分同步正在后台执行");
+    private void bootstrapRetryAndExecute(Set<String> retryCodes) {
+        try {
+            List<SectorHeatVO> loaded = eastmoneyAnalysisClient.getConceptSectors();
+            if (loaded == null || loaded.isEmpty()) throw new BusinessException("东方财富未返回概念板块目录");
+            ensureConceptSecurities(loaded);
+            concepts.clear();
+            for (SectorHeatVO concept : loaded) {
+                if (concept != null && (retryCodes.isEmpty() || retryCodes.contains(concept.getSectorCode()))) {
+                    concepts.add(concept);
+                }
+            }
+            if (concepts.isEmpty()) throw new BusinessException("失败概念已不在最新概念目录中");
+            task.setTotalConceptCount(concepts.size());
+            task.setMessage("失败概念重试正在后台执行");
             persistTask();
+            execute();
+        } catch (RuntimeException exception) {
+            failBootstrap(exception, "失败概念重试准备失败");
         }
-        executor.submit(this::execute);
     }
 
     private void execute() {
@@ -220,6 +251,11 @@ public class QuantSecurityConceptSyncService {
             Map<String, QuantSecurityEntity> securities = loadSecurities();
             while (cursor < concepts.size() && !pauseRequested) {
                 SectorHeatVO concept = concepts.get(cursor);
+                cursor++;
+                if (concept == null || StringUtils.isBlank(concept.getSectorCode())
+                        || processedCodes.contains(concept.getSectorCode())) {
+                    continue;
+                }
                 if (task != null) {
                     task.setCurrentConcept(concept.getSectorName());
                     task.setLastError(null);
@@ -235,19 +271,23 @@ public class QuantSecurityConceptSyncService {
                     task.setLastError(StringUtils.abbreviate(StringUtils.defaultIfBlank(exception.getMessage(), exception.getClass().getSimpleName()), 900));
                     log.warn("概念板块成分同步失败 {}({})：{}", concept.getSectorName(), concept.getSectorCode(), task.getLastError());
                 } finally {
-                    cursor++;
-                    task.setProcessedConceptCount(cursor);
+                    processedCodes.add(concept.getSectorCode());
+                    task.setProcessedConceptCount(processedCountForCurrentDirectory());
                     // 进度写库失败不能中断成分抓取；同时降低每个概念一次 UPDATE 带来的连接压力。
-                    if (cursor % 5 == 0 || cursor >= concepts.size() || pauseRequested) persistTask();
+                    if (value(task.getProcessedConceptCount()) % 5 == 0 || cursor >= concepts.size() || pauseRequested) {
+                        persistTask();
+                    }
                 }
             }
-            if (pauseRequested && cursor < concepts.size()) {
+            if (pauseRequested && hasPendingConcepts()) {
                 paused = true;
                 task.setTaskStatus("PAUSED");
-                task.setMessage("任务已暂停，已处理" + cursor + "/" + concepts.size() + "个概念，可继续执行");
+                task.setActiveSlot(null);
+                task.setMessage("任务已暂停，已处理" + value(task.getProcessedConceptCount()) + "/" + concepts.size() + "个概念，可继续执行");
             } else {
                 conceptDao.aggregateToSecurity(SOURCE, task.getSnapshotDate());
                 task.setTaskStatus(value(task.getFailedConceptCount()) > 0 ? "PARTIAL_SUCCESS" : "SUCCESS");
+                task.setActiveSlot(null);
                 task.setMessage("概念成分同步完成：成功" + value(task.getSuccessConceptCount()) + "，失败" + value(task.getFailedConceptCount()) + "，写入" + value(task.getConstituentCount()) + "条");
                 task.setFinishTime(LocalDateTime.now());
             }
@@ -258,11 +298,15 @@ public class QuantSecurityConceptSyncService {
                 task.setLastError(StringUtils.abbreviate(StringUtils.defaultIfBlank(exception.getMessage(), exception.getClass().getSimpleName()), 900));
                 task.setMessage("概念成分同步任务失败，已保留已写入快照");
                 task.setFinishTime(LocalDateTime.now());
+                task.setActiveSlot(null);
                 persistTask();
             }
             log.error("概念板块成分同步任务失败", exception);
         } finally {
-            if (task != null) task.setCurrentConcept(null);
+            if (task != null) {
+                task.setCurrentConcept(null);
+                persistTask();
+            }
             running.set(false);
         }
     }
@@ -385,8 +429,98 @@ public class QuantSecurityConceptSyncService {
         }
     }
 
+    private synchronized void refreshRecoverableState() {
+        recoverStaleRunningTasks();
+        restoreLatestTaskState();
+    }
+
+    private void recoverStaleRunningTasks() {
+        int recovered = conceptDao.markInterruptedTasksRecoverable(
+                LocalDateTime.now().minusMinutes(STALE_TASK_MINUTES), INTERRUPTED_MESSAGE);
+        if (recovered > 0) log.warn("已将{}个遗留概念同步任务转为可继续状态", recovered);
+    }
+
+    private void restoreLatestTaskState() {
+        QuantSecurityConceptSyncTaskEntity latest = conceptDao.selectLatestTask();
+        if (latest == null) return;
+        boolean changedTask = task == null || !latest.getTaskId().equals(task.getTaskId());
+        task = latest;
+        processedCodes.clear();
+        processedCodes.addAll(parseCodes(latest.getProcessedConceptCodes()));
+        failedCodes.clear();
+        failedCodes.addAll(parseCodes(latest.getFailedConceptCodes()));
+        paused = "PAUSED".equals(latest.getTaskStatus());
+        pauseRequested = false;
+        cursor = 0;
+        if (changedTask) concepts.clear();
+    }
+
+    private boolean claimCurrentTask() {
+        if (task == null || task.getTaskId() == null) return false;
+        try {
+            return conceptDao.claimTask(task.getTaskId(), ACTIVE_SLOT) == 1;
+        } catch (DuplicateKeyException exception) {
+            restoreLatestTaskState();
+            return false;
+        }
+    }
+
+    private void restoreLegacyProcessedCodes(List<SectorHeatVO> loaded) {
+        if (!processedCodes.isEmpty() || task == null || value(task.getProcessedConceptCount()) <= 0) return;
+        int legacyCount = Math.min(value(task.getProcessedConceptCount()), loaded.size());
+        for (int index = 0; index < legacyCount; index++) {
+            SectorHeatVO concept = loaded.get(index);
+            if (concept != null && StringUtils.isNotBlank(concept.getSectorCode())) {
+                processedCodes.add(concept.getSectorCode());
+            }
+        }
+        task.setProcessedConceptCount(processedCountForCurrentDirectory());
+        task.setMessage("旧任务未保存逐项检查点，已按原处理数量恢复；失败项重试将保守覆盖全部概念");
+        persistTask();
+    }
+
+    private int processedCountForCurrentDirectory() {
+        int count = 0;
+        for (SectorHeatVO concept : concepts) {
+            if (concept != null && processedCodes.contains(concept.getSectorCode())) count++;
+        }
+        return count;
+    }
+
+    private boolean hasPendingConcepts() {
+        for (SectorHeatVO concept : concepts) {
+            if (concept != null && StringUtils.isNotBlank(concept.getSectorCode())
+                    && !processedCodes.contains(concept.getSectorCode())) return true;
+        }
+        return false;
+    }
+
+    private Set<String> parseCodes(String text) {
+        Set<String> result = new LinkedHashSet<>();
+        for (String code : StringUtils.split(StringUtils.defaultString(text), ',')) {
+            if (StringUtils.isNotBlank(code)) result.add(code.trim());
+        }
+        return result;
+    }
+
+    private void failBootstrap(RuntimeException exception, String message) {
+        if (task != null) {
+            task.setTaskStatus("FAILED");
+            task.setActiveSlot(null);
+            task.setLastError(StringUtils.abbreviate(
+                    StringUtils.defaultIfBlank(exception.getMessage(), exception.getClass().getSimpleName()), 900));
+            task.setMessage(message);
+            task.setFinishTime(LocalDateTime.now());
+            persistTask();
+        }
+        log.error(message, exception);
+        running.set(false);
+    }
+
     private void persistTask() {
         if (task == null || task.getTaskId() == null) return;
+        task.setProcessedConceptCodes(String.join(",", processedCodes));
+        task.setFailedConceptCodes(String.join(",", failedCodes));
         try {
             conceptDao.updateTask(task);
         } catch (RuntimeException exception) {
@@ -400,5 +534,15 @@ public class QuantSecurityConceptSyncService {
     private int value(Integer number) { return number == null ? 0 : number; }
 
     @PreDestroy
-    public void destroy() { executor.shutdownNow(); }
+    public synchronized void destroy() {
+        if (running.get() && task != null) {
+            pauseRequested = true;
+            paused = true;
+            task.setTaskStatus("PAUSED");
+            task.setActiveSlot(null);
+            task.setMessage("服务正在关闭，任务已保存检查点，可在重启后继续");
+            persistTask();
+        }
+        executor.shutdownNow();
+    }
 }

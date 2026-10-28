@@ -4,6 +4,7 @@ import lombok.Data;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -154,6 +155,12 @@ public class QuantPatternAnalysisVO {
         private String matchedMarketRegime;
         private String matchedMarketRegimeLabel;
         private String sourceConclusion;
+        /** 历史可信等级实际使用的回测样本区间与最近生成时间。 */
+        private LocalDate evidenceStartDate;
+        private LocalDate evidenceEndDate;
+        private LocalDateTime evidenceGeneratedTime;
+        private String sampleNature = "HISTORICAL_PATTERN_EVENTS";
+        private String disclaimer = "历史同类形态表现不等于当前形态的未来胜率，情景路径仅在触发条件成立时用于人工复核。";
         /** 为什么给出该可信等级。 */
         private List<String> decisionReasons = new ArrayList<>();
         /** 下一步如何补证据或如何使用该结论。 */

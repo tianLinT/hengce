@@ -100,6 +100,9 @@ public class QuantCandidateRankingStabilityEngine {
                     .filter(item -> "TOTAL".equalsIgnoreCase(item.getFactorCode())).findFirst().orElse(null);
             QuantCandidateHorizonEvidenceVO summary = new QuantCandidateHorizonEvidenceVO();
             summary.setHoldingDays(holdingDays);
+            summary.setEvidenceStartDate(validation.getStartDate());
+            summary.setEvidenceEndDate(validation.getEndDate());
+            summary.setDataCutoffDate(validation.getEndDate());
             summary.setValidDateCount(source.getValidDateCount());
             summary.setTopKCount(source.getTopKCount());
             summary.setTopKGrossReturnPct(source.getTopKGrossReturnPct());

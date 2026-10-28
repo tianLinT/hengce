@@ -34,6 +34,9 @@ class QuantCandidateRankingStabilityEngineTest {
 
         assertTrue(result.isMultiHorizonAvailable());
         assertEquals(3, result.getHorizonEvidences().size());
+        assertEquals(LocalDate.of(2022, 1, 4), result.getHorizonEvidences().get(0).getEvidenceStartDate());
+        assertEquals(LocalDate.of(2026, 8, 28), result.getHorizonEvidences().get(0).getDataCutoffDate());
+        assertTrue(result.getHorizonEvidences().get(0).getDisclaimer().contains("不代表未来收益"));
         assertEquals(Long.valueOf(1L), candidates.get(0).getSecurityId());
         assertEquals(3, candidates.get(0).getHorizonScores().size());
         assertNotNull(candidates.get(0).getMultiHorizonScore());
@@ -108,6 +111,8 @@ class QuantCandidateRankingStabilityEngineTest {
 
     private FactorLayerValidationResultVO validation(boolean weak) {
         FactorLayerValidationResultVO result = new FactorLayerValidationResultVO();
+        result.setStartDate(LocalDate.of(2022, 1, 4));
+        result.setEndDate(LocalDate.of(2026, 8, 28));
         result.setRoundTripCostRate(new BigDecimal("0.003"));
         for (Integer horizon : Arrays.asList(5, 10, 20)) {
             FactorLayerValidationResultVO.HorizonValidationVO item =

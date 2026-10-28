@@ -151,7 +151,7 @@ public class SmartJobClientManager {
         // 通过执行器 执行任务
         jobEntity.setParam(msg.getParam());
         SmartJobExecutor jobExecutor = new SmartJobExecutor(jobEntity, jobRepository, optional.get(), redissonClient);
-        jobExecutor.execute(msg.getUpdateName());
+        jobExecutor.executeWithLock(msg.getUpdateName());
     }
 
 

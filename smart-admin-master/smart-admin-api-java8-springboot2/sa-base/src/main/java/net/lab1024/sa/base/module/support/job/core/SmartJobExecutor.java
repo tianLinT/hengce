@@ -14,7 +14,6 @@ import org.springframework.util.StopWatch;
 
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
-import java.util.concurrent.TimeUnit;
 
 /**
  * 定时任务 执行器
@@ -50,11 +49,11 @@ public class SmartJobExecutor implements Runnable {
      */
     @Override
     public void run() {
-        // 获取当前任务执行锁 最多持有30s自动释放
+        // 使用 Redisson 看门狗续期，任务未结束前不能让其他实例重复进入。
         Integer jobId = jobEntity.getJobId();
         RLock rLock = redissonClient.getLock(EXECUTE_LOCK + jobId);
         try {
-            boolean lock = rLock.tryLock(0, 30, TimeUnit.SECONDS);
+            boolean lock = rLock.tryLock();
             if (!lock) {
                 return;
             }
@@ -75,6 +74,26 @@ public class SmartJobExecutor implements Runnable {
             log.info("==== SmartJob ==== execute job->{},time-millis->{}ms", jobEntity.getJobName(), logEntity.getExecuteTimeMillis());
         } catch (Throwable t) {
             log.error("==== SmartJob ==== execute err:", t);
+        } finally {
+            if (rLock.isHeldByCurrentThread()) {
+                rLock.unlock();
+            }
+        }
+    }
+
+    /**
+     * 手工触发同样按 jobId 互斥。消息锁只能保证一次广播由一个实例消费，
+     * 不能阻止用户连续触发不同消息导致同一长任务并发执行。
+     */
+    public SmartJobLogEntity executeWithLock(String executorName) {
+        Integer jobId = jobEntity.getJobId();
+        RLock rLock = redissonClient.getLock(EXECUTE_LOCK + jobId);
+        if (!rLock.tryLock()) {
+            log.info("==== SmartJob ==== skip overlapping manual execution, jobId={}", jobId);
+            return null;
+        }
+        try {
+            return execute(executorName);
         } finally {
             if (rLock.isHeldByCurrentThread()) {
                 rLock.unlock();

@@ -280,6 +280,43 @@ class QuantFactorLayerValidationServiceTest {
         assertEquals(LocalDate.of(2020, 1, 1), service.continuousCoverageStartDate(longRange));
     }
 
+    @Test
+    void groupedFactorAuditMustKeepFactorIdentitySeparate() {
+        Map<QuantFactorLayerValidationService.GroupKey,
+                List<QuantCrossSectionValidationEngine.Point>> groups = new LinkedHashMap<>();
+        groups.put(new QuantFactorLayerValidationService.GroupKey(
+                "TREND", "趋势", "SECURITY_TYPE", "标的类型", "STOCK", "股票"),
+                groupedPoints(true));
+        groups.put(new QuantFactorLayerValidationService.GroupKey(
+                "VOLUME", "量价", "SECURITY_TYPE", "标的类型", "STOCK", "股票"),
+                groupedPoints(false));
+
+        List<FactorLayerValidationResultVO.GroupStabilityVO> result =
+                service.buildGroupStabilitiesFromPoints(groups, 5);
+
+        assertEquals(2, result.size());
+        assertEquals("TREND", result.get(0).getFactorCode());
+        assertEquals("趋势", result.get(0).getFactorName());
+        assertTrue(result.get(0).getSpreadPct().signum() > 0);
+        assertEquals("VOLUME", result.get(1).getFactorCode());
+        assertTrue(result.get(1).getSpreadPct().signum() < 0);
+    }
+
+    private List<QuantCrossSectionValidationEngine.Point> groupedPoints(boolean positive) {
+        List<QuantCrossSectionValidationEngine.Point> result = new ArrayList<>();
+        for (int day = 0; day < 10; day++) {
+            LocalDate date = LocalDate.of(2025, 1, 1).plusDays(day);
+            for (int score = 1; score <= 10; score++) {
+                int direction = positive ? score : 11 - score;
+                java.math.BigDecimal relativeReturn = java.math.BigDecimal.valueOf(direction - 5.5D);
+                result.add(new QuantCrossSectionValidationEngine.Point(
+                        date, (long) (day * 10 + score), "测试行业", true,
+                        score, relativeReturn, relativeReturn, relativeReturn, relativeReturn));
+            }
+        }
+        return result;
+    }
+
     private List<Long> ids(int count) {
         List<Long> result = new ArrayList<>();
         for (long id = 1; id <= count; id++) result.add(id);

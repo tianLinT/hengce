@@ -26,6 +26,11 @@
         <span v-else class="context-missing"> · 概念未覆盖</span>
         <small>{{ analysis?.marketContextNote || '板块资料仅作参考，不参与形态强度评分。' }}</small>
       </div>
+      <div class="pattern-evidence-boundary">
+        <span>研判截止 {{ analysis?.latestTradeDate || '--' }} · 因子截止 {{ analysis?.factorQuoteDate || '--' }}</span>
+        <span>历史样本 {{ reliabilityEvidenceRange }}</span>
+        <small>{{ analysis?.patternReliability?.disclaimer || analysis?.disclaimer || '历史表现不代表未来结果。' }}</small>
+      </div>
     </div>
 
     <div class="confidence-block">
@@ -432,7 +437,15 @@
       { label: '样本门槛', value: `${item.sampleCount || 0}/${item.minimumSampleCount || 20} 条，30条以上才可能评为可参考` },
       { label: '历史表现', value: `命中${formatPct(item.hitRatePct)} · 均值${signedPct(item.averageDirectionReturnPct)} · 硬失效${formatPct(item.falseBreakoutRatePct)}` },
       { label: '样本池结论', value: item.sourceConclusion || '--' },
+      { label: '证据区间', value: item.evidenceStartDate && item.evidenceEndDate ? `${item.evidenceStartDate} 至 ${item.evidenceEndDate}` : '日期待补充' },
+      { label: '证据性质', value: '历史同类形态事件，仅用于人工复核，不是当前形态未来胜率' },
     ];
+  });
+
+  const reliabilityEvidenceRange = computed(() => {
+    const item = props.analysis?.patternReliability;
+    return item?.evidenceStartDate && item?.evidenceEndDate
+      ? `${item.evidenceStartDate} 至 ${item.evidenceEndDate}` : '日期待补充';
   });
 
   const targetRange = computed(() => {
@@ -550,6 +563,8 @@
   .market-context-detail strong { color: #c7d0da; }
   .market-context-detail small { flex-basis: 100%; color: #707b87; }
   .market-context-detail .context-missing { color: #d59b3f; }
+  .pattern-evidence-boundary { display: flex; flex-wrap: wrap; gap: 2px 9px; margin-top: 6px; color: #77818d; font-size: 9px; line-height: 1.4; }
+  .pattern-evidence-boundary small { flex-basis: 100%; overflow: hidden; color: #69737f; text-overflow: ellipsis; white-space: nowrap; }
   .confidence-block { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; }
   .confidence-block > span { color: #77818d; font-size: 10px; }
   .confidence-block > strong { color: #f4c20d; font-size: 20px; line-height: 1; }

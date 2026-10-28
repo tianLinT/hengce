@@ -109,6 +109,14 @@ public class QuantCandidateVO {
     private String primaryPositiveSignal;
     /** 当前最需要核对或等待的弱项。 */
     private String primaryWatchPoint;
+    /** 市场、行业、个股三层解释，只做结构化展示，不新增评分。 */
+    private String marketLayerConclusion;
+    private String industryLayerConclusion;
+    private String securityLayerConclusion;
+    /** CONSENSUS_POSITIVE / CONSENSUS_CAUTION / DIVERGED / NEUTRAL / UNAVAILABLE。 */
+    private String championChallengerRelation;
+    private String championChallengerRelationLabel;
+    private String championChallengerComparison;
     /** 页面提示的下一步处理清单，避免把高分误读为直接买入。 */
     private List<String> recommendationNextSteps = new ArrayList<>();
     /** 人工复核就绪度，仅用于决定先看哪只，不参与正式排序和交易。 */

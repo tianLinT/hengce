@@ -41,7 +41,7 @@ public class QuantCandidateDailySnapshotJob implements net.lab1024.sa.base.modul
         form.setMode("CLOSE");
         form.setMinScore(50);
         form.setLimit(20);
-        ResponseDTO<CandidatePoolVO> response = candidateService.scan(form);
+        ResponseDTO<CandidatePoolVO> response = candidateService.scanForSystem(form);
         if (response == null || !Boolean.TRUE.equals(response.getOk()) || response.getData() == null) {
             throw new IllegalStateException(securityType + "候选快照失败："
                     + (response == null ? "无响应" : response.getMsg()));

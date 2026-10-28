@@ -13,6 +13,14 @@ import java.util.List;
  */
 @Data
 public class FactorLayerValidationResultVO {
+    /** 研究证据校验协议；用于阻止配置或结果JSON被修改后继续晋级。 */
+    private String checksumProtocolVersion;
+    /** 验证请求与冻结挑战者配置的SHA-256。 */
+    private String configurationChecksum;
+    /** 验证当时实际六因子权重、交易阈值及退出参数的SHA-256。 */
+    private String strategyConfigurationChecksum;
+    /** 除本字段外完整验证结果的SHA-256。 */
+    private String evidenceChecksum;
     /** 横截面验证协议版本；不同版本的历史结果不可直接混算。 */
     private String methodVersion;
     private String methodName;
@@ -102,6 +110,8 @@ public class FactorLayerValidationResultVO {
     private List<FactorCorrelationVO> correlations = new ArrayList<>();
     /** 按行业、风格、流动性代理分组观察综合评分分层是否稳定。 */
     private List<GroupStabilityVO> groupStabilities = new ArrayList<>();
+    /** 按行业、风格、流动性代理和标的类型拆分六因子表现，不自动改权重。 */
+    private List<GroupStabilityVO> factorGroupStabilities = new ArrayList<>();
     /** 当前验证口径附近的小扰动结果，用于识别是否只对单一参数有效。 */
     private List<ParameterSensitivityVO> parameterSensitivities = new ArrayList<>();
     /** 只要周边关键场景方向反转或样本不足，即提示存在参数敏感性风险。 */
@@ -177,8 +187,21 @@ public class FactorLayerValidationResultVO {
         private Integer positiveHorizonCount;
         private Integer negativeHorizonCount;
         private Integer mixedHorizonCount;
+        /** 具备足够样本的最近60个交易日窗口数。 */
         private Integer recentWindowCount;
         private Integer recentNegativeWindowCount;
+        /** 具备足够样本的长期252个交易日窗口数。 */
+        private Integer longTermWindowCount;
+        private BigDecimal recentRankIcMean;
+        private BigDecimal longTermRankIcMean;
+        /** POSITIVE / NEUTRAL / NEGATIVE / INSUFFICIENT。 */
+        private String recentDirection;
+        /** POSITIVE / NEUTRAL / NEGATIVE / INSUFFICIENT。 */
+        private String longTermDirection;
+        /** CONSISTENT_POSITIVE / CONSISTENT_NEGATIVE / DIVERGED / WEAK / INSUFFICIENT。 */
+        private String directionConsistency;
+        /** POSITIVE / INEFFECTIVE / REVERSED / INSUFFICIENT。 */
+        private String diagnosticStatus;
         /** CONSISTENT_POSITIVE / MIXED / NEGATIVE / INSUFFICIENT。 */
         private String status;
         /** 只有跨周期方向一致为正且近期窗口无负向证据时才允许进入升权验证。 */
@@ -238,6 +261,8 @@ public class FactorLayerValidationResultVO {
 
     @Data
     public static class GroupStabilityVO {
+        private String factorCode;
+        private String factorName;
         private String dimensionType;
         private String dimensionName;
         private String groupCode;
@@ -298,6 +323,37 @@ public class FactorLayerValidationResultVO {
         private String note;
         private FixedHoldoutValidationVO fixedHoldoutValidation;
         private List<WalkForwardWindowVO> windows = new ArrayList<>();
+        /** 只在开发区逐个移除因子的研究诊断，不读取最终固定留出标签。 */
+        private List<FactorAblationVO> factorAblations = new ArrayList<>();
+    }
+
+    @Data
+    public static class FactorAblationVO {
+        private String factorCode;
+        private String factorName;
+        private Integer removedWeight;
+        private LocalDate evaluationStartDate;
+        private LocalDate evaluationEndDate;
+        private Integer validDateCount;
+        private BigDecimal baselineNetSpreadPct;
+        private BigDecimal ablationNetSpreadPct;
+        private BigDecimal baselineNetTopKReturnPct;
+        private BigDecimal ablationNetTopKReturnPct;
+        private BigDecimal baselineRankIc;
+        private BigDecimal ablationRankIc;
+        private BigDecimal baselineTurnoverPct;
+        private BigDecimal ablationTurnoverPct;
+        private BigDecimal baselineMaxDrawdownPct;
+        private BigDecimal ablationMaxDrawdownPct;
+        private BigDecimal baselineIndustryConcentrationPct;
+        private BigDecimal ablationIndustryConcentrationPct;
+        /** 消融目标值减去完整六因子基线目标值。 */
+        private BigDecimal objectiveDelta;
+        /** 完整基线与消融组合每日Top-10的平均重合率。 */
+        private BigDecimal topKOverlapPct;
+        /** REMOVAL_HURTS / REMOVAL_IMPROVES / NEUTRAL / INSUFFICIENT。 */
+        private String status;
+        private String conclusion;
     }
 
     @Data
@@ -326,12 +382,78 @@ public class FactorLayerValidationResultVO {
         private String selectedConfidenceGateName;
         private BigDecimal selectedConfidenceThreshold;
         private BigDecimal selectedConfidenceRetainedDatePct;
+        /** 训练、标签隔离、滚动样本外和最终固定留出的统一边界审计。 */
+        private TechnicalChallengerPartitionAuditVO partitionAudit;
+        /** 固定留出区内生产综合分与研究挑战者的同期排名对照。 */
+        private ChampionChallengerComparisonVO fixedHoldoutComparison;
         /** READY_FOR_FORWARD / UNSTABLE / NEED_MORE_DATA / INVALID_CANDIDATE_DATA / FROZEN / DISABLED。 */
         private String conclusion;
         private String conclusionLabel;
         private String note;
         private List<TechnicalChallengerWindowVO> windows = new ArrayList<>();
         private TechnicalChallengerHoldoutVO fixedHoldout;
+    }
+
+    @Data
+    public static class TechnicalChallengerPartitionAuditVO {
+        private String protocolVersion;
+        private LocalDate developmentStartDate;
+        private LocalDate developmentEndDate;
+        private Integer developmentTradingDays;
+        private Integer rollingWindowCount;
+        private Integer trainingTradingDays;
+        private Integer embargoTradingDays;
+        private Integer validationTradingDays;
+        private LocalDate finalEmbargoStartDate;
+        private LocalDate finalEmbargoEndDate;
+        private Integer finalEmbargoTradingDays;
+        private LocalDate fixedHoldoutStartDate;
+        private LocalDate fixedHoldoutEndDate;
+        private Integer fixedHoldoutTradingDays;
+        /** BOUND / INSUFFICIENT_DATA。 */
+        private String status;
+        private Boolean holdoutExcludedFromSelection;
+        private String note;
+    }
+
+    @Data
+    public static class ChampionChallengerComparisonVO {
+        /** 生产综合分口径名称。 */
+        private String championName;
+        private String challengerName;
+        private Integer comparableDateCount;
+        private Integer topKCount;
+        /** 同日同池Top-N证券的平均交集比例。 */
+        private BigDecimal averageTopKOverlapPct;
+        /** 同日同池完整横截面名次的平均Spearman相关系数。 */
+        private BigDecimal averageRankCorrelation;
+        /** 两套Top-N行业权重的平均总变差距离，越低越接近。 */
+        private BigDecimal averageIndustryDistributionDistancePct;
+        private BigDecimal averageChampionIndustryCount;
+        private BigDecimal averageChallengerIndustryCount;
+        /** 固定留出区内按 T+5/T+10/T+20 同期、同池、同门禁形成的组合指标。 */
+        private List<ChampionChallengerHorizonComparisonVO> horizonResults = new ArrayList<>();
+        /** AVAILABLE / NO_CHAMPION_SCORE / INSUFFICIENT_DATA。 */
+        private String status;
+        private String note;
+    }
+
+    @Data
+    public static class ChampionChallengerHorizonComparisonVO {
+        private Integer holdingDays;
+        private Integer comparableDateCount;
+        private BigDecimal championNetTopKReturnPct;
+        private BigDecimal challengerNetTopKReturnPct;
+        /** 挑战者减冠军；仅作同期研究对照，不作为自动启用条件。 */
+        private BigDecimal netTopKReturnDifferencePct;
+        private BigDecimal championTurnoverPct;
+        private BigDecimal challengerTurnoverPct;
+        private BigDecimal championMaxDrawdownPct;
+        private BigDecimal challengerMaxDrawdownPct;
+        private BigDecimal championIndustryConcentrationPct;
+        private BigDecimal challengerIndustryConcentrationPct;
+        /** AVAILABLE / INSUFFICIENT_DATA。 */
+        private String status;
     }
 
     @Data

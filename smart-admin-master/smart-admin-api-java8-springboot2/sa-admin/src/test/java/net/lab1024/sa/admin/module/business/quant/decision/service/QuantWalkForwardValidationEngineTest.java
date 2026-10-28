@@ -253,6 +253,27 @@ class QuantWalkForwardValidationEngineTest {
         assertEquals(0, new BigDecimal("-19.54").compareTo(drawdown));
     }
 
+    @Test
+    void factorAblationMustUseDevelopmentRangeAndCompareAllSixFactors() {
+        LocalDate start = LocalDate.of(2025, 1, 1);
+        FactorLayerValidationResultVO.WalkForwardValidationVO result = engine.evaluate(
+                observations(start, 400, false), config(), form(), 5);
+
+        assertEquals(6, result.getFactorAblations().size());
+        assertTrue(result.getFactorAblations().stream().allMatch(item ->
+                result.getFixedHoldoutValidation().getDevelopmentEndDate().equals(item.getEvaluationEndDate())));
+        assertTrue(result.getFactorAblations().stream().allMatch(item ->
+                item.getObjectiveDelta() != null && item.getTopKOverlapPct() != null));
+        assertTrue(result.getFactorAblations().stream().noneMatch(item ->
+                "INSUFFICIENT".equals(item.getStatus())));
+        FactorLayerValidationResultVO.FactorAblationVO trend = result.getFactorAblations().stream()
+                .filter(item -> "TREND".equals(item.getFactorCode()))
+                .findFirst().orElseThrow(AssertionError::new);
+        assertEquals(24, trend.getRemovedWeight().intValue());
+        assertTrue(trend.getEvaluationEndDate().isBefore(
+                result.getFixedHoldoutValidation().getHoldoutStartDate()));
+    }
+
     private Map<String, Integer> signatureWeights(String signature) {
         Map<String, Integer> result = new LinkedHashMap<>();
         for (String item : signature.split(",")) {
