@@ -757,6 +757,39 @@
           </article>
         </div>
       </section>
+      <section class="market-cap-backfill-block">
+        <header class="market-cap-backfill-header">
+          <div>
+            <h3>评分日市值覆盖</h3>
+            <p>只使用未复权收盘价与当日已生效股本；全市场任务必须手动启动，不随日 K 同步自动运行。</p>
+          </div>
+          <div class="market-cap-actions">
+            <a-input-number v-model:value="marketCapCount" :min="60" :max="5000" :step="100" :disabled="marketCapStatus.running" />
+            <a-button type="primary" :loading="marketCapActionLoading" :disabled="marketCapStatus.running || marketCapStatus.canResume" @click="startMarketCapBackfill">启动回填</a-button>
+            <a-button :disabled="!marketCapStatus.running" @click="pauseMarketCapBackfill">暂停</a-button>
+            <a-button :disabled="!marketCapStatus.canResume" @click="resumeMarketCapBackfill">继续</a-button>
+            <a-button :disabled="!marketCapStatus.canRetry" @click="retryMarketCapBackfill">重试失败</a-button>
+            <a-button :loading="marketCapStatusLoading" @click="loadMarketCapStatus"><ReloadOutlined />刷新</a-button>
+          </div>
+        </header>
+        <a-alert
+          :type="marketCapStatus.coverage?.tableReady === false ? 'warning' : marketCapStatus.failedCount > 0 ? 'error' : 'info'"
+          show-icon
+          :message="marketCapStatus.message || marketCapStatus.coverage?.message || '尚未读取市值覆盖状态'"
+          :description="marketCapStatus.coverage?.message"
+        />
+        <div class="market-cap-summary">
+          <span><em>任务进度</em><b>{{ marketCapStatus.processedCount || 0 }}/{{ marketCapStatus.totalCount || 0 }}（{{ marketCapStatus.progressPct || 0 }}%）</b></span>
+          <span><em>成功 / 失败</em><b>{{ marketCapStatus.successCount || 0 }} / {{ marketCapStatus.failedCount || 0 }}</b></span>
+          <span><em>可靠观察覆盖</em><b>{{ marketCapStatus.coverage?.coveragePct ?? 0 }}%</b></span>
+          <span><em>覆盖股票</em><b>{{ marketCapStatus.coverage?.coveredSecurityCount || 0 }}/{{ marketCapStatus.coverage?.requiredSecurityCount || 0 }}</b></span>
+          <span><em>最新业务日</em><b>{{ marketCapStatus.coverage?.latestBusinessDate || '--' }}</b></span>
+          <span><em>当前标的</em><b>{{ marketCapStatus.currentSymbol || '--' }}</b></span>
+        </div>
+        <div v-if="marketCapStatus.recentFailures?.length" class="market-cap-failures">
+          <strong>最近失败</strong><span v-for="item in marketCapStatus.recentFailures" :key="item">{{ item }}</span>
+        </div>
+      </section>
       <div v-if="layerResult?.groupStabilities?.length" class="group-stability-block">
         <h3>分组稳定性</h3>
         <p>按市场环境、行业、风格、评分日流通市值和成交额流动性观察综合评分是否在不同样本里都有效。市值只接受 T 日未复权收盘价乘以当日已生效流通股本，成交额不再冒充市值。</p>
@@ -1467,6 +1500,7 @@
   import dayjs from 'dayjs';
   import { LineChartOutlined, ThunderboltOutlined, BarChartOutlined, SafetyOutlined, FundOutlined, AuditOutlined, ReloadOutlined, SaveOutlined, QuestionCircleOutlined, SearchOutlined, ExperimentOutlined, UploadOutlined, DownloadOutlined, PlayCircleOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons-vue';
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
+  import { quantApi } from '/@/api/business/quant/quant-api';
   import { withQuantColumnHelp } from '/@/constants/business/quant/quant-term-glossary';
   import QuantTermLabel from '/@/views/business/quant/components/QuantTermLabel.vue';
 
@@ -1482,6 +1516,7 @@
   let mlPollingTimer = null;
   let layerPollingTimer = null;
   let researchForwardPollingTimer = null;
+  let marketCapPollingTimer = null;
   let pageActive = false;
   const evidenceVisible = ref(false);
   const evidenceRecord = ref(null);
@@ -1498,6 +1533,10 @@
   const layerHistoryPageSize = ref(10);
   const selectedHorizon = ref(5);
   const selectedGroupFactor = ref('TREND');
+  const marketCapCount = ref(1500);
+  const marketCapStatusLoading = ref(false);
+  const marketCapActionLoading = ref(false);
+  const marketCapStatus = ref({ running: false, canResume: false, canRetry: false, coverage: null, recentFailures: [] });
   const layerCostPct = ref(0.302);
   const recommendationLoading = ref(false);
   const recommendationResult = ref({ recommendations: [] });
@@ -2335,6 +2374,44 @@
     message.success(`已启用“${record.versionName}”`);
     await load();
   }
+  function scheduleMarketCapPolling() {
+    if (marketCapPollingTimer) clearTimeout(marketCapPollingTimer);
+    marketCapPollingTimer = null;
+    if (!pageActive || !marketCapStatus.value.running) return;
+    marketCapPollingTimer = setTimeout(() => loadMarketCapStatus(false), 3000);
+  }
+  async function loadMarketCapStatus(showLoading = true) {
+    if (showLoading) marketCapStatusLoading.value = true;
+    try {
+      const response = await quantApi.getMarketCapBackfillStatus();
+      marketCapStatus.value = response?.data || marketCapStatus.value;
+    } finally {
+      marketCapStatusLoading.value = false;
+      scheduleMarketCapPolling();
+    }
+  }
+  async function runMarketCapAction(action, successText) {
+    marketCapActionLoading.value = true;
+    try {
+      await action();
+      message.success(successText);
+      await loadMarketCapStatus(false);
+    } finally {
+      marketCapActionLoading.value = false;
+    }
+  }
+  function startMarketCapBackfill() {
+    return runMarketCapAction(() => quantApi.startMarketCapBackfill(marketCapCount.value), '评分日市值全市场回填已启动');
+  }
+  function pauseMarketCapBackfill() {
+    return runMarketCapAction(() => quantApi.pauseMarketCapBackfill(), '暂停请求已提交');
+  }
+  function resumeMarketCapBackfill() {
+    return runMarketCapAction(() => quantApi.resumeMarketCapBackfill(), '评分日市值回填已继续');
+  }
+  function retryMarketCapBackfill() {
+    return runMarketCapAction(() => quantApi.retryMarketCapBackfill(), '失败标的重试已启动');
+  }
   async function copyVersion(record) { await quantDecisionApi.copyStrategyVersion(record.versionId); message.success('版本副本已创建'); await loadVersions(); }
   async function deleteVersion(record) { await quantDecisionApi.deleteStrategyVersion(record.versionId); message.success('策略版本已删除'); await loadVersions(); }
   watch(versionKeyword, () => { versionPage.value = 1; });
@@ -2343,6 +2420,7 @@
     await load();
     await loadLayerHistory();
     await loadLayerValidationTaskStatus(false);
+    await loadMarketCapStatus(false);
     pageMounted.value = true;
   });
   onActivated(() => {
@@ -2352,6 +2430,7 @@
       loadVersions();
       loadLayerValidationTaskStatus(false);
       loadResearchForwardTaskStatus(false);
+      loadMarketCapStatus(false);
       if (mlConsoleVisible.value) loadMlTrainingStatus();
     }
   });
@@ -2360,6 +2439,8 @@
     stopMlPolling();
     stopLayerPolling();
     stopResearchForwardPolling();
+    if (marketCapPollingTimer) clearTimeout(marketCapPollingTimer);
+    marketCapPollingTimer = null;
   }
   onDeactivated(stopPagePolling);
   onBeforeUnmount(stopPagePolling);
@@ -2367,6 +2448,18 @@
 
 <style scoped lang="less">
   .factor-config-page { min-height: 100%; padding: 20px 24px 36px; background: #f5f7f9; color: #20242a; }
+  .market-cap-backfill-block { margin-top: 16px; padding: 16px; border: 1px solid #d9e5f5; border-radius: 8px; background: #f8fbff; }
+  .market-cap-backfill-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+  .market-cap-backfill-header h3 { margin: 0; }
+  .market-cap-backfill-header p { margin: 4px 0 0; color: #737b86; }
+  .market-cap-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  .market-cap-actions :deep(.ant-input-number) { width: 108px; }
+  .market-cap-summary { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin-top: 12px; border: 1px solid #e2e9f3; border-radius: 6px; overflow: hidden; background: #fff; }
+  .market-cap-summary span { padding: 10px 12px; border-right: 1px solid #edf1f6; }
+  .market-cap-summary span:last-child { border-right: 0; }
+  .market-cap-summary em { display: block; color: #818995; font-size: 12px; font-style: normal; }
+  .market-cap-summary b { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .market-cap-failures { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; color: #b42318; font-size: 12px; }
   .page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 16px; }
   .page-title h1 { margin: 0; font-size: 22px; letter-spacing: 0; }
   .page-title p { margin: 4px 0 0; color: #707780; }

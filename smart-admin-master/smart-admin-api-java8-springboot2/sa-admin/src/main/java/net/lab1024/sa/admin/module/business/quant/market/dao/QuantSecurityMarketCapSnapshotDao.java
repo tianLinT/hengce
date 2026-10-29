@@ -2,6 +2,7 @@ package net.lab1024.sa.admin.module.business.quant.market.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityMarketCapSnapshotEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantMarketCapCoverageVO;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -44,4 +45,28 @@ public interface QuantSecurityMarketCapSnapshotDao extends BaseMapper<QuantSecur
             "update_time=VALUES(update_time)",
             "</script>"})
     int upsertBatch(@Param("items") List<QuantSecurityMarketCapSnapshotEntity> items);
+
+    @Select("SELECT COUNT(*) FROM (SELECT 1 FROM t_quant_security_market_cap_snapshot LIMIT 1) market_cap_probe")
+    int probeTable();
+
+    @Select("SELECT COUNT(q.daily_quote_id) AS required_observation_count, " +
+            "SUM(CASE WHEN cap.market_cap_snapshot_id IS NOT NULL AND cap.reliable_flag = 1 " +
+            "AND cap.price_basis = 'RAW' AND cap.share_effective_date <= q.trade_date " +
+            "AND cap.float_market_value > 0 THEN 1 ELSE 0 END) AS reliable_observation_count, " +
+            "COUNT(DISTINCT q.security_id) AS required_security_count, " +
+            "COUNT(DISTINCT CASE WHEN cap.market_cap_snapshot_id IS NOT NULL AND cap.reliable_flag = 1 " +
+            "AND cap.price_basis = 'RAW' AND cap.share_effective_date <= q.trade_date " +
+            "AND cap.float_market_value > 0 THEN q.security_id END) AS covered_security_count, " +
+            "MAX(CASE WHEN cap.reliable_flag = 1 THEN cap.trade_date END) AS latest_business_date " +
+            "FROM t_quant_daily_quote q INNER JOIN t_quant_security s ON s.security_id = q.security_id " +
+            "LEFT JOIN t_quant_security_market_cap_snapshot cap ON cap.security_id = q.security_id " +
+            "AND cap.trade_date = q.trade_date " +
+            "WHERE q.adjust_type = 'forward' AND s.security_type = 'STOCK' AND s.deleted_flag = 0 " +
+            "AND q.trade_date BETWEEN #{startDate} AND #{endDate}")
+    QuantMarketCapCoverageVO selectCoverage(@Param("startDate") LocalDate startDate,
+                                             @Param("endDate") LocalDate endDate);
+
+    @Select("SELECT COUNT(*) FROM t_quant_security_market_cap_snapshot " +
+            "WHERE trade_date BETWEEN #{startDate} AND #{endDate} AND reliable_flag = 0")
+    long countUnreliable(@Param("startDate") LocalDate startDate, @Param("endDate") LocalDate endDate);
 }

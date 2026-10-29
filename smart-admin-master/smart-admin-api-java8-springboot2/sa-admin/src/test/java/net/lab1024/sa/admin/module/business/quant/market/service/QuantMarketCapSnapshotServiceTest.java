@@ -2,7 +2,10 @@ package net.lab1024.sa.admin.module.business.quant.market.service;
 
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantMarketCapHistoryDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityMarketCapSnapshotEntity;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityMarketCapSnapshotDao;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantMarketCapCoverageVO;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -12,6 +15,8 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class QuantMarketCapSnapshotServiceTest {
     private final QuantMarketCapSnapshotService service = new QuantMarketCapSnapshotService();
@@ -45,6 +50,43 @@ class QuantMarketCapSnapshotServiceTest {
 
         assertEquals(1, rows.size());
         assertFalse(rows.get(0).getReliableFlag());
+    }
+
+    @Test
+    void coverageUsesRealDailyObservationsAsDenominator() {
+        QuantSecurityMarketCapSnapshotDao dao = mock(QuantSecurityMarketCapSnapshotDao.class);
+        QuantMarketCapCoverageVO stored = new QuantMarketCapCoverageVO();
+        stored.setRequiredObservationCount(100L);
+        stored.setReliableObservationCount(60L);
+        stored.setRequiredSecurityCount(10L);
+        stored.setCoveredSecurityCount(8L);
+        when(dao.selectCoverage(LocalDate.of(2025, 1, 1), LocalDate.of(2025, 12, 31)))
+                .thenReturn(stored);
+        when(dao.countUnreliable(LocalDate.of(2025, 1, 1), LocalDate.of(2025, 12, 31)))
+                .thenReturn(5L);
+        ReflectionTestUtils.setField(service, "marketCapSnapshotDao", dao);
+
+        QuantMarketCapCoverageVO result = service.coverage(
+                LocalDate.of(2025, 1, 1), LocalDate.of(2025, 12, 31));
+
+        assertTrue(result.isTableReady());
+        assertEquals(new BigDecimal("60.00"), result.getCoveragePct());
+        assertEquals(40L, result.getMissingObservationCount().longValue());
+        assertEquals(5L, result.getUnreliableSnapshotCount().longValue());
+    }
+
+    @Test
+    void missingUpgradeTableMustBeReportedInsteadOfStartingWithFakeCoverage() {
+        QuantSecurityMarketCapSnapshotDao dao = mock(QuantSecurityMarketCapSnapshotDao.class);
+        when(dao.probeTable()).thenThrow(new IllegalStateException("table missing"));
+        ReflectionTestUtils.setField(service, "marketCapSnapshotDao", dao);
+
+        QuantMarketCapCoverageVO result = service.coverage(
+                LocalDate.of(2025, 1, 1), LocalDate.of(2025, 12, 31));
+
+        assertFalse(result.isTableReady());
+        assertTrue(result.getMessage().contains("SQL"));
+        assertEquals(BigDecimal.ZERO.setScale(2), result.getCoveragePct());
     }
 
     private QuantMarketCapHistoryDTO.MarketCapItem item(

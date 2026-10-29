@@ -37,6 +37,8 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantSecurity
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantFinancialCoverageBackfillStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantFinancialDisclosureSyncResultVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantConceptSyncStatusVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantMarketCapBackfillStatusVO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantMarketCapCoverageVO;
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantKlineDrawingService;
@@ -150,6 +152,64 @@ public class QuantMarketController {
             @RequestParam(defaultValue = "1500") Integer count,
             @RequestParam(defaultValue = "false") boolean forceRefresh) {
         return ResponseDTO.ok(marketCapSnapshotService.syncSecurity(securityId, count, forceRefresh));
+    }
+
+    @PostMapping("/masterData/market-cap/history/backfill/start")
+    @Operation(summary = "启动全市场评分日市值回填",
+            description = "手动串行处理近七年历史验证股票（含已退市历史样本）；不会随日K同步或应用启动自动执行。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> startMarketCapBackfill(
+            @RequestParam(defaultValue = "1500") Integer count) {
+        if (!marketCapSnapshotService.startAsync(count)) {
+            return ResponseDTO.userErrorParam("评分日市值回填正在执行，请勿重复启动");
+        }
+        return ResponseDTO.okMsg(marketCapSnapshotService.getStatus().getMessage());
+    }
+
+    @PostMapping("/masterData/market-cap/history/backfill/pause")
+    @Operation(summary = "暂停评分日市值回填")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> pauseMarketCapBackfill() {
+        if (!marketCapSnapshotService.pause()) {
+            return ResponseDTO.userErrorParam("当前没有运行中的评分日市值回填任务");
+        }
+        return ResponseDTO.okMsg("暂停请求已提交，将在当前标的完成后暂停");
+    }
+
+    @PostMapping("/masterData/market-cap/history/backfill/resume")
+    @Operation(summary = "继续评分日市值回填")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> resumeMarketCapBackfill() {
+        if (!marketCapSnapshotService.resumeAsync()) {
+            return ResponseDTO.userErrorParam("当前没有可继续的评分日市值回填任务");
+        }
+        return ResponseDTO.okMsg("评分日市值回填已继续");
+    }
+
+    @PostMapping("/masterData/market-cap/history/backfill/retry")
+    @Operation(summary = "重试评分日市值回填失败标的")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> retryMarketCapBackfill() {
+        if (!marketCapSnapshotService.retryFailedAsync()) {
+            return ResponseDTO.userErrorParam("当前没有可重试的评分日市值失败标的");
+        }
+        return ResponseDTO.okMsg("评分日市值失败重试已启动");
+    }
+
+    @GetMapping("/masterData/market-cap/history/backfill/status")
+    @Operation(summary = "查询评分日市值回填状态")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantMarketCapBackfillStatusVO> marketCapBackfillStatus() {
+        return ResponseDTO.ok(marketCapSnapshotService.getStatus());
+    }
+
+    @GetMapping("/masterData/market-cap/history/coverage")
+    @Operation(summary = "查询评分日市值真实覆盖率")
+    @SaCheckPermission("quant:security:query")
+    public ResponseDTO<QuantMarketCapCoverageVO> marketCapCoverage(
+            @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM-dd") LocalDate startDate,
+            @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM-dd") LocalDate endDate) {
+        return ResponseDTO.ok(marketCapSnapshotService.coverage(startDate, endDate));
     }
     @GetMapping("/sync")
     @Operation(summary = "增量同步A股、ETF、可转债与指数标的", description = "AKShare优先、TickFlow降级拉取A股/ETF/可转债/指数资料；只写入新增或变更标的，并保留任务与失败明细。")
