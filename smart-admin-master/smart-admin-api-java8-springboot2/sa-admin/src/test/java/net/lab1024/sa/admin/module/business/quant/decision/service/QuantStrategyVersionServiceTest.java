@@ -13,6 +13,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -30,6 +31,8 @@ class QuantStrategyVersionServiceTest {
     private QuantFactorConfigService factorConfigService;
     @Mock
     private QuantResearchPromotionReviewService researchPromotionReviewService;
+    @Mock
+    private QuantStrategyGovernanceAuditService governanceAuditService;
     @InjectMocks
     private QuantStrategyVersionService service;
 
@@ -39,7 +42,10 @@ class QuantStrategyVersionServiceTest {
         QuantStrategyVersionEntity failed = version(2L, false, QuantStrategyVersionService.VALIDATION_FAILED);
         QuantStrategyVersionEntity ready = version(3L, false, QuantStrategyVersionService.VALIDATION_READY_FOR_PAPER);
         QuantStrategyVersionEntity paperValidated = version(4L, false, QuantStrategyVersionService.VALIDATION_PAPER_VALIDATED);
-        when(strategyVersionDao.selectList(any())).thenReturn(Arrays.asList(unvalidated, failed, ready, paperValidated));
+        QuantStrategyVersionEntity validating = version(5L, false, QuantStrategyVersionService.VALIDATION_RUNNING);
+        QuantStrategyVersionEntity demoted = version(6L, false, QuantStrategyVersionService.VALIDATION_DEMOTED);
+        when(strategyVersionDao.selectList(any())).thenReturn(Arrays.asList(
+                unvalidated, failed, ready, paperValidated, validating, demoted));
 
         List<QuantStrategyVersionEntity> result = service.list();
 
@@ -50,6 +56,11 @@ class QuantStrategyVersionServiceTest {
         assertFalse(result.get(2).getActivationAllowed());
         assertTrue(result.get(2).getActivationBlockReason().contains("模拟验证"));
         assertTrue(result.get(3).getActivationAllowed());
+        assertEquals("HISTORICAL_VALIDATING", result.get(4).getGovernanceStatus());
+        assertEquals("历史验证中", result.get(4).getGovernanceStatusLabel());
+        assertFalse(result.get(5).getActivationAllowed());
+        assertEquals("DEMOTED", result.get(5).getGovernanceStatus());
+        assertTrue(result.get(5).getActivationBlockReason().contains("不能再次启用"));
     }
 
     @Test
@@ -86,6 +97,24 @@ class QuantStrategyVersionServiceTest {
         assertFalse(response.getOk());
         verify(strategyVersionDao, never()).updateById(any());
         verify(factorConfigService, never()).applyVersion(any());
+    }
+
+    @Test
+    void activateAndValidationShouldRejectDemotedVersion() {
+        QuantStrategyVersionEntity demoted = version(2L, false, QuantStrategyVersionService.VALIDATION_DEMOTED);
+        when(strategyVersionDao.selectById(2L)).thenReturn(demoted);
+
+        ResponseDTO<String> activate = service.activate(7L, 2L);
+        ResponseDTO<String> validate = service.beginHistoricalValidation(7L, 2L);
+        ResponseDTO<String> delete = service.delete(2L);
+
+        assertFalse(activate.getOk());
+        assertFalse(validate.getOk());
+        assertFalse(delete.getOk());
+        assertTrue(validate.getMsg().contains("复制为新版本"));
+        assertTrue(delete.getMsg().contains("审计证据"));
+        verify(strategyVersionDao, never()).updateById(any());
+        verify(strategyVersionDao, never()).deleteById(2L);
     }
 
     @Test
@@ -129,6 +158,54 @@ class QuantStrategyVersionServiceTest {
         assertTrue(QuantStrategyVersionService.VALIDATION_PAPER_VALIDATED.equals(ready.getValidationStatus()));
         assertTrue(ready.getValidationNote().contains("模拟观察期表现稳定"));
         verify(strategyVersionDao).updateById(ready);
+        verify(governanceAuditService).syncLifecycle(7L, ready, "PAPER", ready.getValidationNote());
+        verify(governanceAuditService).record(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void demoteShouldRequireCurrentActiveAndPaperValidatedFallback() {
+        QuantStrategyVersionEntity inactive = version(1L, false, QuantStrategyVersionService.VALIDATION_PAPER_VALIDATED);
+        when(strategyVersionDao.selectById(1L)).thenReturn(inactive);
+
+        ResponseDTO<String> inactiveResponse = service.demote(7L, 1L, 2L,
+                "当前版本前向表现持续恶化，需要执行正式降级");
+
+        assertFalse(inactiveResponse.getOk());
+        assertTrue(inactiveResponse.getMsg().contains("当前正式启用版本"));
+
+        QuantStrategyVersionEntity active = version(1L, true, QuantStrategyVersionService.VALIDATION_PAPER_VALIDATED);
+        QuantStrategyVersionEntity unvalidated = version(2L, false, QuantStrategyVersionService.VALIDATION_READY_FOR_PAPER);
+        when(strategyVersionDao.selectById(1L)).thenReturn(active);
+        when(strategyVersionDao.selectById(2L)).thenReturn(unvalidated);
+
+        ResponseDTO<String> fallbackResponse = service.demote(7L, 1L, 2L,
+                "当前版本前向表现持续恶化，需要执行正式降级");
+
+        assertFalse(fallbackResponse.getOk());
+        assertTrue(fallbackResponse.getMsg().contains("完成模拟验证"));
+        verify(factorConfigService, never()).applyVersion(any());
+    }
+
+    @Test
+    void demoteShouldSwitchChampionAndWriteAudit() {
+        QuantStrategyVersionEntity active = version(1L, true, QuantStrategyVersionService.VALIDATION_PAPER_VALIDATED);
+        QuantStrategyVersionEntity fallback = version(2L, false, QuantStrategyVersionService.VALIDATION_PAPER_VALIDATED);
+        when(strategyVersionDao.selectById(1L)).thenReturn(active);
+        when(strategyVersionDao.selectById(2L)).thenReturn(fallback);
+
+        ResponseDTO<String> response = service.demote(7L, 1L, 2L,
+                "前向超额收益和回撤连续恶化，人工审核决定回退");
+
+        assertTrue(response.getOk());
+        assertFalse(active.getActiveFlag());
+        assertEquals(QuantStrategyVersionService.VALIDATION_DEMOTED, active.getValidationStatus());
+        assertTrue(fallback.getActiveFlag());
+        verify(strategyVersionDao).updateById(active);
+        verify(strategyVersionDao).updateById(fallback);
+        verify(factorConfigService).applyVersion(fallback);
+        verify(governanceAuditService).syncLifecycle(7L, active, "RETIRED", active.getValidationNote());
+        verify(governanceAuditService).syncLifecycle(7L, fallback, "ACTIVE", "由版本#1正式降级后回退启用");
+        verify(governanceAuditService).record(any(), any(), any(), any(), any(), any());
     }
 
     private QuantStrategyVersionEntity version(Long id, boolean active, String validationStatus) {

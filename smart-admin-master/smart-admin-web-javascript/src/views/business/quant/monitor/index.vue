@@ -267,7 +267,7 @@
     <section class="sync-dashboard-band">
       <div class="section-head">
         <h2>数据同步任务看板</h2>
-        <span>通用同步 / 日K同步 · 最近任务与失败任务</span>
+        <span>通用、日K、主数据、概念成分与智能研判样本 · 最近任务与异常任务</span>
       </div>
       <div class="sync-dashboard-summary">
         <div>
@@ -278,7 +278,7 @@
         <div>
           <span>任务结果</span>
           <strong>{{ syncDashboard.successCount || 0 }} / {{ syncDashboard.totalCount || 0 }}</strong>
-          <small>成功 / 总数 · 运行 {{ syncDashboard.runningCount || 0 }} · 失败 {{ syncDashboard.failedCount || 0 }} · 部分成功 {{ syncDashboard.partialCount || 0 }}</small>
+          <small>成功 / 总数 · 运行 {{ syncDashboard.runningCount || 0 }} · 等待 {{ syncDashboard.waitingCount || 0 }} · 暂停 {{ syncDashboard.pausedCount || 0 }} · 超时 {{ syncDashboard.timeoutCount || 0 }} · 失败 {{ syncDashboard.failedCount || 0 }} · 部分成功 {{ syncDashboard.partialCount || 0 }}</small>
         </div>
         <div>
           <span>标的/请求</span>
@@ -291,25 +291,29 @@
           <small>最长耗时 {{ formatDuration(syncDashboard.maxDurationMillis) }} · 最近开始 {{ formatTime(syncDashboard.latestStartTime) }}</small>
         </div>
       </div>
-      <a-table size="small" row-key="rowKey" class="sync-dashboard-table" :columns="syncTaskColumns" :data-source="recentSyncTasks" :pagination="syncTaskPagination" :scroll="{ x: 1120 }">
+      <a-table size="small" row-key="rowKey" class="sync-dashboard-table" :columns="syncTaskColumns" :data-source="recentSyncTasks" :pagination="syncTaskPagination" :scroll="{ x: 1260 }">
         <template #bodyCell="{ column, record }">
           <template v-if="column.dataIndex === 'sourceTable'">{{ syncSourceName(record.sourceTable) }}</template>
-          <template v-else-if="column.dataIndex === 'status'"><a-tag :color="syncStatusColor(record.status)">{{ syncStatusName(record.status) }}</a-tag></template>
+          <template v-else-if="column.dataIndex === 'taskType'">{{ syncTaskTypeName(record.taskType) }}</template>
+          <template v-else-if="column.dataIndex === 'status'"><a-tag :color="syncStatusColor(record.status)" :title="record.rawStatus && record.rawStatus !== record.status ? `原始状态：${record.rawStatus}` : ''">{{ syncStatusName(record.status) }}</a-tag></template>
           <template v-else-if="column.dataIndex === 'progress'">{{ record.successCount || 0 }} 成功 / {{ record.failCount || 0 }} 失败 / {{ record.skippedCount || 0 }} 跳过</template>
           <template v-else-if="column.dataIndex === 'durationMillis'">{{ formatDuration(record.durationMillis) }}</template>
           <template v-else-if="column.dataIndex === 'startTime'">{{ formatTime(record.startTime) }}</template>
+          <template v-else-if="column.dataIndex === 'heartbeatTime'">{{ formatTime(record.heartbeatTime) }}</template>
           <template v-else-if="column.dataIndex === 'finishTime'">{{ formatTime(record.finishTime) }}</template>
         </template>
         <template #emptyText><a-empty description="暂无同步任务记录" /></template>
       </a-table>
-      <a-alert v-if="failedSyncTasks.length" class="sync-failed-tip" type="warning" show-icon message="存在失败或部分成功的同步任务，请优先查看当前/失败标的与任务说明。" />
-      <a-table v-if="failedSyncTasks.length" size="small" row-key="rowKey" class="sync-dashboard-table" :columns="failedSyncTaskColumns" :data-source="failedSyncTasks" :pagination="failedSyncTaskPagination" :scroll="{ x: 980 }">
+      <a-alert v-if="failedSyncTasks.length" class="sync-failed-tip" type="warning" show-icon message="存在失败、超时或部分成功的任务，请优先查看当前处理对象与任务说明。" />
+      <a-table v-if="failedSyncTasks.length" size="small" row-key="rowKey" class="sync-dashboard-table" :columns="failedSyncTaskColumns" :data-source="failedSyncTasks" :pagination="failedSyncTaskPagination" :scroll="{ x: 1080 }">
         <template #bodyCell="{ column, record }">
           <template v-if="column.dataIndex === 'sourceTable'">{{ syncSourceName(record.sourceTable) }}</template>
-          <template v-else-if="column.dataIndex === 'status'"><a-tag :color="syncStatusColor(record.status)">{{ syncStatusName(record.status) }}</a-tag></template>
+          <template v-else-if="column.dataIndex === 'taskType'">{{ syncTaskTypeName(record.taskType) }}</template>
+          <template v-else-if="column.dataIndex === 'status'"><a-tag :color="syncStatusColor(record.status)" :title="record.rawStatus && record.rawStatus !== record.status ? `原始状态：${record.rawStatus}` : ''">{{ syncStatusName(record.status) }}</a-tag></template>
           <template v-else-if="column.dataIndex === 'progress'">{{ record.successCount || 0 }} 成功 / {{ record.failCount || 0 }} 失败 / {{ record.skippedCount || 0 }} 跳过</template>
           <template v-else-if="column.dataIndex === 'durationMillis'">{{ formatDuration(record.durationMillis) }}</template>
           <template v-else-if="column.dataIndex === 'startTime'">{{ formatTime(record.startTime) }}</template>
+          <template v-else-if="column.dataIndex === 'heartbeatTime'">{{ formatTime(record.heartbeatTime) }}</template>
         </template>
       </a-table>
     </section>
@@ -503,7 +507,7 @@
       (overview.riskGate?.reasons || []).slice(0, 2).forEach((reason) => items.push(`先处理门禁：${reason.message || reason.code}`));
     }
     if (openAlertCount.value) items.push(`处理 ${openAlertCount.value} 条未恢复告警，严重告警优先确认。`);
-    if (failedSyncTasks.value.length) items.push(`复查 ${failedSyncTasks.value.length} 个失败/部分成功同步任务，必要时重跑对应同步。`);
+    if (failedSyncTasks.value.length) items.push(`复查 ${failedSyncTasks.value.length} 个失败、超时或部分成功任务，确认数据源后再决定继续或重跑。`);
     const source = primaryDataSource.value || {};
     if (source.status && source.status !== 'UP') items.push(`数据源 ${source.sourceName || source.sourceCode || 'AKShare'} 当前${sourceStatusName(source.status)}，检查服务或限流。`);
     (opsHealth.value.suggestions || []).slice(0, 2).forEach((suggestion) => items.push(suggestion));
@@ -551,18 +555,18 @@
     { title: '说明', dataIndex: 'message', ellipsis: true },
   ];
   const syncTaskColumns = [
-    { title: '来源', dataIndex: 'sourceTable', width: 110 }, { title: '类型', dataIndex: 'taskType', width: 130 },
+    { title: '来源', dataIndex: 'sourceTable', width: 125 }, { title: '类型', dataIndex: 'taskType', width: 150 },
     { title: '状态', dataIndex: 'status', width: 110 }, { title: '请求/标的', dataIndex: 'requestCount', width: 95, align: 'right' },
     { title: '已完成', dataIndex: 'completedCount', width: 85, align: 'right' }, { title: '结果', dataIndex: 'progress', width: 190 },
     { title: '当前/失败标的', dataIndex: 'currentSecurity', width: 160 }, { title: '耗时', dataIndex: 'durationMillis', width: 100 },
-    { title: '开始', dataIndex: 'startTime', width: 170 }, { title: '完成', dataIndex: 'finishTime', width: 170 },
+    { title: '开始', dataIndex: 'startTime', width: 170 }, { title: '最近心跳', dataIndex: 'heartbeatTime', width: 170 }, { title: '完成', dataIndex: 'finishTime', width: 170 },
     { title: '说明', dataIndex: 'message', ellipsis: true },
   ];
   const failedSyncTaskColumns = [
-    { title: '来源', dataIndex: 'sourceTable', width: 110 }, { title: '类型', dataIndex: 'taskType', width: 130 },
+    { title: '来源', dataIndex: 'sourceTable', width: 125 }, { title: '类型', dataIndex: 'taskType', width: 150 },
     { title: '状态', dataIndex: 'status', width: 110 }, { title: '当前/失败标的', dataIndex: 'currentSecurity', width: 170 },
     { title: '结果', dataIndex: 'progress', width: 190 }, { title: '耗时', dataIndex: 'durationMillis', width: 100 },
-    { title: '开始', dataIndex: 'startTime', width: 170 }, { title: '说明', dataIndex: 'message', ellipsis: true },
+    { title: '开始', dataIndex: 'startTime', width: 170 }, { title: '最近心跳', dataIndex: 'heartbeatTime', width: 170 }, { title: '说明', dataIndex: 'message', ellipsis: true },
   ];
   const sourceTrendColumns = [
     { title: '数据源', dataIndex: 'sourceName', width: 160 }, { title: '可用率', dataIndex: 'availabilityPct', width: 100, align: 'right' },
@@ -657,7 +661,7 @@
     return ({ UP: 'good', SUCCESS: 'good', DOWN: 'bad', CIRCUIT_OPEN: 'bad', FAILED: 'bad', DEGRADED: 'warn', HALF_OPEN: 'info', RUNNING: 'info', DISABLED: 'muted', UNKNOWN: 'muted' })[value] || 'muted';
   }
   function syncTone(value) {
-    return ({ SUCCESS: 'good', RUNNING: 'info', PARTIAL_SUCCESS: 'warn', FAILED: 'bad', UNKNOWN: 'muted' })[value] || 'muted';
+    return ({ SUCCESS: 'good', RUNNING: 'info', WAITING: 'muted', PAUSED: 'warn', PARTIAL_SUCCESS: 'warn', TIMEOUT: 'bad', FAILED: 'bad', UNKNOWN: 'muted' })[value] || 'muted';
   }
   function sourceMetricText(item = {}) {
     const request = Number(item.requestCount || 0);
@@ -681,7 +685,7 @@
   function alertStatusColor(value) { return ({ OPEN: 'error', ACKNOWLEDGED: 'warning', RESOLVED: 'success' })[value] || 'default'; }
   function stateName(value) { return ({ TESTING: '测试中', PAPER: '模拟验证', ACTIVE: '运行中', PAUSED: '已暂停', RETIRED: '已停用' })[value] || value; }
   function stateColor(value) { return ({ TESTING: 'blue', PAPER: 'cyan', ACTIVE: 'green', PAUSED: 'orange', RETIRED: 'default' })[value] || 'default'; }
-  function taskStatusName(value) { return ({ RUNNING: '执行中', SUCCESS: '成功', PARTIAL_SUCCESS: '部分成功', FAILED: '失败' })[value] || '暂无任务'; }
+  function taskStatusName(value) { return ({ WAITING: '等待中', RUNNING: '执行中', SUCCESS: '成功', PARTIAL_SUCCESS: '部分成功', PAUSED: '已暂停', FAILED: '失败', TIMEOUT: '已超时', UNKNOWN: '未知' })[value] || '暂无任务'; }
   function sourceStatusName(value) { return ({ UP: '正常', DOWN: '异常', CIRCUIT_OPEN: '熔断中', HALF_OPEN: '恢复探测', DISABLED: '未启用', UNKNOWN: '未知' })[value] || value || '未知'; }
   function sourceStatusClass(value) { return ({ UP: 'source-up', DOWN: 'source-down', CIRCUIT_OPEN: 'source-circuit', HALF_OPEN: 'source-half-open', DISABLED: 'source-disabled' })[value] || 'source-unknown'; }
   function formatLatency(value) { return value == null ? '--ms' : `${Number(value).toFixed(0)}ms`; }
@@ -695,12 +699,13 @@
   function researchForwardStatusColor(value) { return ({ CURRENT: 'success', STALE: 'error', NOT_STARTED: 'warning', STORAGE_UNAVAILABLE: 'error' })[value] || 'default'; }
   function trendAvailabilityColor(value) { const number = Number(value || 0); if (number >= 99) return 'success'; if (number >= 95) return 'warning'; return 'error'; }
   function healthTone(value) { const number = Number(value || 0); if (number >= 95) return 'health-ok'; if (number >= 80) return 'health-warn'; return 'health-bad'; }
-  function syncStatusName(value) { return ({ RUNNING: '执行中', SUCCESS: '成功', PARTIAL_SUCCESS: '部分成功', FAILED: '失败', UNKNOWN: '未知' })[value] || value || '暂无记录'; }
-  function syncStatusColor(value) { return ({ RUNNING: 'processing', SUCCESS: 'success', PARTIAL_SUCCESS: 'warning', FAILED: 'error', UNKNOWN: 'default' })[value] || 'default'; }
+  function syncStatusName(value) { return ({ WAITING: '等待中', RUNNING: '执行中', SUCCESS: '成功', PARTIAL_SUCCESS: '部分成功', PAUSED: '已暂停', FAILED: '失败', TIMEOUT: '已超时', UNKNOWN: '未知' })[value] || value || '暂无记录'; }
+  function syncStatusColor(value) { return ({ WAITING: 'default', RUNNING: 'processing', SUCCESS: 'success', PARTIAL_SUCCESS: 'warning', PAUSED: 'warning', FAILED: 'error', TIMEOUT: 'error', UNKNOWN: 'default' })[value] || 'default'; }
   function sqlUpgradeStatusName(value) { return ({ RUNNING: '执行中', SUCCESS: '成功', FAILED: '失败', SKIPPED: '已跳过' })[value] || value || '未知'; }
   function sqlUpgradeStatusColor(value) { return ({ RUNNING: 'processing', SUCCESS: 'success', FAILED: 'error', SKIPPED: 'default' })[value] || 'default'; }
   function checksumShort(value) { const text = String(value || ''); return text.length > 16 ? `${text.slice(0, 8)}...${text.slice(-6)}` : (text || '--'); }
-  function syncSourceName(value) { return ({ SYNC_RECORD: '通用同步', KLINE_TASK: '日K同步' })[value] || value || '--'; }
+  function syncSourceName(value) { return ({ SYNC_RECORD: '通用同步', KLINE_TASK: '日K同步', SECURITY_TASK: '标的主数据', CONCEPT_TASK: '概念成分', PATTERN_SAMPLE_TASK: '研判样本' })[value] || value || '--'; }
+  function syncTaskTypeName(value) { return ({ CLOSE_CONFIRMATION: '收盘确认', CANDIDATE_FORWARD_FILL: '候选前向回填' })[value] || value || '--'; }
   function formatDuration(value) { if (value == null) return '--'; const seconds = Math.round(Number(value) / 1000); if (seconds < 60) return seconds + '秒'; return Math.floor(seconds / 60) + '分' + String(seconds % 60).padStart(2, '0') + '秒'; }
   function deactivatePage() { pageActive = false; loadRequestVersion += 1; loading.value = false; stopAutoRefresh(); }
   onMounted(() => { pageActive = true; loadOverview().finally(scheduleAutoRefresh); });

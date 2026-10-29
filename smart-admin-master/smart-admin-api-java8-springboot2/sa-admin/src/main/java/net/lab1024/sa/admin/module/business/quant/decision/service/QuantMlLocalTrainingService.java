@@ -30,7 +30,9 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 /** 只在本地开发环境执行项目内固定训练脚本。 */
@@ -46,7 +48,7 @@ public class QuantMlLocalTrainingService {
     private QuantMlLocalTrainingConfig config;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private final AtomicBoolean cancelRequested = new AtomicBoolean(false);
+    private final AtomicReference<StopReason> stopReason = new AtomicReference<>(StopReason.NONE);
     private final ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "quant-ml-local-training");
         thread.setDaemon(true);
@@ -55,6 +57,7 @@ public class QuantMlLocalTrainingService {
     private final Deque<String> logs = new ArrayDeque<>();
 
     private volatile boolean success;
+    private volatile String taskStatus = "IDLE";
     private volatile String mode;
     private volatile LocalDate startDate;
     private volatile LocalDate endDate;
@@ -76,6 +79,8 @@ public class QuantMlLocalTrainingService {
         result.setUnavailableReason(availability.reason);
         result.setRunning(running.get());
         result.setSuccess(success);
+        result.setStatus(taskStatus);
+        result.setMaxRunMinutes(safeMaxRunMinutes());
         result.setMode(mode);
         result.setStartDate(startDate);
         result.setEndDate(endDate);
@@ -114,7 +119,8 @@ public class QuantMlLocalTrainingService {
         finishTime = null;
         exitCode = null;
         success = false;
-        cancelRequested.set(false);
+        taskStatus = "RUNNING";
+        stopReason.set(StopReason.NONE);
         message = "训练任务已启动";
         artifactPath = null;
         artifactType = null;
@@ -128,10 +134,10 @@ public class QuantMlLocalTrainingService {
 
     public synchronized void stop() {
         if (!running.get()) throw new BusinessException("当前没有正在执行的训练任务");
-        cancelRequested.set(true);
+        stopReason.compareAndSet(StopReason.NONE, StopReason.MANUAL);
+        taskStatus = "PAUSED";
         message = "正在停止训练任务";
-        Process process = activeProcess;
-        if (process != null && process.isAlive()) process.destroy();
+        terminateProcess(activeProcess);
     }
 
     public FileSystemResource artifactResource() {
@@ -147,9 +153,12 @@ public class QuantMlLocalTrainingService {
 
     private void execute(Path projectRoot, String trainingMode, LocalDate from, LocalDate to) {
         long startedMillis = System.currentTimeMillis();
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maximumRuntimeMillis());
         try {
+            throwIfStopped();
             String python = resolvePython(projectRoot);
-            preflightPython(python, MODE_LIGHT_GBM_COMPARE.equals(trainingMode));
+            preflightPython(python, MODE_LIGHT_GBM_COMPARE.equals(trainingMode), deadlineNanos);
+            throwIfStopped();
             Path script = projectRoot.resolve(TRAINING_SCRIPT).normalize();
             List<String> command = new ArrayList<>();
             command.add(resolvePowerShell());
@@ -170,57 +179,168 @@ public class QuantMlLocalTrainingService {
             command.add(python);
 
             appendLog("启动固定训练脚本：" + trainingMode + "，区间 " + from + " 至 " + (to == null ? "最新可用交易日" : to));
-            Process process = new ProcessBuilder(command)
-                    .directory(projectRoot.toFile())
-                    .redirectErrorStream(true)
-                    .start();
+            Process process = launchTrainingProcess(command, projectRoot);
             activeProcess = process;
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) appendLog(line);
-            }
-            exitCode = process.waitFor();
-            success = exitCode == 0 && !cancelRequested.get();
-            if (cancelRequested.get()) {
-                message = "训练任务已手动停止";
+            throwIfStopped();
+            Thread outputReader = startOutputReader(process, null);
+            if (!waitForProcess(process, deadlineNanos)) {
+                stopReason.compareAndSet(StopReason.NONE, StopReason.TIMEOUT);
+                taskStatus = "TIMEOUT";
+                message = "训练超过最长运行时间" + safeMaxRunMinutes() + "分钟，已自动终止";
                 appendLog(message);
+                terminateProcess(process);
+                joinOutputReader(outputReader);
                 return;
             }
+            joinOutputReader(outputReader);
+            exitCode = safeExitCode(process);
+            StopReason reason = stopReason.get();
+            if (reason != StopReason.NONE) {
+                markStopped(reason);
+                return;
+            }
+            success = exitCode != null && exitCode == 0;
             if (success) {
                 artifactPath = findLatestArtifact(projectRoot, trainingMode, startedMillis);
                 inspectArtifact(trainingMode, artifactPath);
+                taskStatus = "SUCCESS";
                 message = artifactPath == null
                         ? "训练完成，但未发现本次生成的JSON文件"
                         : "训练完成：" + artifactPath.getFileName();
             } else {
+                taskStatus = "FAILED";
                 message = "训练失败，退出码：" + exitCode;
             }
+        } catch (TrainingStoppedException ignored) {
+            markStopped(stopReason.get());
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            stopReason.compareAndSet(StopReason.NONE, StopReason.SHUTDOWN);
+            markStopped(stopReason.get());
         } catch (Exception exception) {
-            success = false;
-            message = "训练失败：" + StringUtils.defaultIfBlank(exception.getMessage(), exception.getClass().getSimpleName());
-            appendLog(message);
-            log.warn("local quant ml training failed", exception);
+            if (stopReason.get() != StopReason.NONE) {
+                markStopped(stopReason.get());
+            } else {
+                success = false;
+                taskStatus = "FAILED";
+                message = "训练失败：" + StringUtils.defaultIfBlank(exception.getMessage(), exception.getClass().getSimpleName());
+                appendLog(message);
+                log.warn("local quant ml training failed", exception);
+            }
         } finally {
+            terminateProcess(activeProcess);
             activeProcess = null;
             finishTime = LocalDateTime.now();
             running.set(false);
         }
     }
 
-    private void preflightPython(String python, boolean lightGbm) throws Exception {
+    void preflightPython(String python, boolean lightGbm, long deadlineNanos) throws Exception {
         String imports = lightGbm ? "import numpy,pymysql,lightgbm" : "import numpy,pymysql";
         Process process = new ProcessBuilder(python, "-c", imports).redirectErrorStream(true).start();
+        activeProcess = process;
         StringBuilder output = new StringBuilder();
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) output.append(line).append(' ');
+        Thread outputReader = startOutputReader(process, output);
+        if (!waitForProcess(process, deadlineNanos)) {
+            stopReason.compareAndSet(StopReason.NONE, StopReason.TIMEOUT);
+            terminateProcess(process);
+            joinOutputReader(outputReader);
+            throw new TrainingStoppedException();
         }
-        int code = process.waitFor();
-        if (code != 0) {
+        joinOutputReader(outputReader);
+        throwIfStopped();
+        Integer code = safeExitCode(process);
+        activeProcess = null;
+        if (code == null || code != 0) {
             throw new BusinessException("本地Python训练依赖未安装，请先在tools/quant-ml执行pip install -r requirements.txt"
                     + (output.length() == 0 ? "" : "（" + StringUtils.abbreviate(output.toString().trim(), 180) + "）"));
+        }
+    }
+
+    Process launchTrainingProcess(List<String> command, Path projectRoot) throws Exception {
+        return new ProcessBuilder(command)
+                .directory(projectRoot.toFile())
+                .redirectErrorStream(true)
+                .start();
+    }
+
+    long maximumRuntimeMillis() {
+        return TimeUnit.MINUTES.toMillis(safeMaxRunMinutes());
+    }
+
+    private int safeMaxRunMinutes() {
+        return Math.max(1, Math.min(config.getMaxRunMinutes(), 24 * 60));
+    }
+
+    private long remainingMillis(long deadlineNanos) {
+        long remainingNanos = deadlineNanos - System.nanoTime();
+        return Math.max(0L, TimeUnit.NANOSECONDS.toMillis(remainingNanos));
+    }
+
+    private boolean waitForProcess(Process process, long deadlineNanos) throws InterruptedException {
+        long remaining = remainingMillis(deadlineNanos);
+        return remaining > 0L && process.waitFor(remaining, TimeUnit.MILLISECONDS);
+    }
+
+    private Thread startOutputReader(Process process, StringBuilder capturedOutput) {
+        Thread reader = new Thread(() -> {
+            try (BufferedReader bufferedReader = new BufferedReader(
+                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = bufferedReader.readLine()) != null) {
+                    if (capturedOutput == null) appendLog(line);
+                    else capturedOutput.append(line).append(' ');
+                }
+            } catch (Exception exception) {
+                if (stopReason.get() == StopReason.NONE) {
+                    appendLog("训练日志读取中断：" + exception.getClass().getSimpleName());
+                }
+            }
+        }, "quant-ml-process-output");
+        reader.setDaemon(true);
+        reader.start();
+        return reader;
+    }
+
+    private void joinOutputReader(Thread reader) throws InterruptedException {
+        if (reader == null) return;
+        reader.join(TimeUnit.SECONDS.toMillis(Math.max(1, Math.min(config.getTerminationGraceSeconds(), 30))));
+    }
+
+    private Integer safeExitCode(Process process) {
+        if (process == null || process.isAlive()) return null;
+        try {
+            return process.exitValue();
+        } catch (IllegalThreadStateException ignored) {
+            return null;
+        }
+    }
+
+    private void throwIfStopped() {
+        if (stopReason.get() != StopReason.NONE) throw new TrainingStoppedException();
+    }
+
+    private void markStopped(StopReason reason) {
+        success = false;
+        if (reason == StopReason.TIMEOUT) {
+            taskStatus = "TIMEOUT";
+            message = "训练超过最长运行时间" + safeMaxRunMinutes() + "分钟，已自动终止";
+        } else {
+            taskStatus = "PAUSED";
+            message = reason == StopReason.SHUTDOWN ? "服务关闭，训练任务已暂停" : "训练任务已手动停止";
+        }
+        appendLog(message);
+    }
+
+    private void terminateProcess(Process process) {
+        if (process == null || !process.isAlive()) return;
+        process.destroy();
+        try {
+            long graceMillis = TimeUnit.SECONDS.toMillis(Math.max(1, Math.min(config.getTerminationGraceSeconds(), 30)));
+            if (!process.waitFor(graceMillis, TimeUnit.MILLISECONDS) && process.isAlive()) process.destroyForcibly();
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            if (process.isAlive()) process.destroyForcibly();
         }
     }
 
@@ -377,9 +497,23 @@ public class QuantMlLocalTrainingService {
 
     @PreDestroy
     public void shutdown() {
-        Process process = activeProcess;
-        if (process != null && process.isAlive()) process.destroyForcibly();
+        if (running.get()) {
+            stopReason.compareAndSet(StopReason.NONE, StopReason.SHUTDOWN);
+            taskStatus = "PAUSED";
+            message = "服务关闭，正在停止训练任务";
+        }
+        terminateProcess(activeProcess);
         executor.shutdownNow();
+    }
+
+    private enum StopReason {
+        NONE,
+        MANUAL,
+        TIMEOUT,
+        SHUTDOWN
+    }
+
+    private static class TrainingStoppedException extends RuntimeException {
     }
 
     private static class Availability {

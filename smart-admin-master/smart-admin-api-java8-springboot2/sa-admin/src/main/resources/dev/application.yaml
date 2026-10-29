@@ -79,6 +79,8 @@ quant:
     powershell-command: ${QUANT_ML_POWERSHELL:}
     python-command: ${QUANT_ML_PYTHON:}
     max-log-lines: 240
+    max-run-minutes: ${QUANT_ML_MAX_RUN_MINUTES:120}
+    termination-grace-seconds: ${QUANT_ML_TERMINATION_GRACE_SECONDS:5}
   notification:
     pushplus:
       enabled: true

@@ -27,6 +27,7 @@ class QuantResearchPromotionReadinessEvaluator {
             return result;
         }
         result.setBaselineValidationRunId(source.getBaselineValidationRunId());
+        result.setStrategyVersionId(source.getStrategyVersionId());
         QuantResearchEvidenceChecksum.Verification integrity =
                 QuantResearchEvidenceChecksum.verifyForward(source);
         addGate(result, "EVIDENCE_CHECKSUM", "冻结证据完整性",

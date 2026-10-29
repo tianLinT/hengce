@@ -4,6 +4,8 @@ import lombok.Data;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 
 @Data
 public class CandidateManualReviewVO {
@@ -27,6 +29,14 @@ public class CandidateManualReviewVO {
     private String reviewStatusLabel;
 
     private String reviewNote;
+
+    private String reviewOutcome;
+
+    private String reviewOutcomeLabel;
+
+    private List<String> errorReasonCodes = new ArrayList<>();
+
+    private List<String> errorReasonLabels = new ArrayList<>();
 
     private String recommendationActionStatus;
 

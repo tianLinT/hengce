@@ -35,6 +35,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -49,6 +51,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
     private static final int FULL_SYNC_BATCH_SIZE = 4;
     private static final int RETRY_SYNC_BATCH_SIZE = 3;
     private long autoRetryCooldownMillis = 65_000L;
+    private long fetchBatchTimeoutMillis = TimeUnit.SECONDS.toMillis(120);
 
     @Resource private QuantSecurityDao quantSecurityDao;
     @Resource private QuantMarketService quantMarketService;
@@ -73,7 +76,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                 .eq(QuantKlineSyncTaskEntity::getTaskStatus, "RUNNING"));
         for (QuantKlineSyncTaskEntity task : interrupted) {
             markRunningDetailsInterrupted(task.getTaskId());
-            task.setTaskStatus("FAILED");
+            task.setTaskStatus("PAUSED");
             task.setFinishTime(LocalDateTime.now());
             task.setCurrentSecurity(null);
             task.setMessage("服务重启，原同步任务已中断；重试功能会自动合并中断标的和质量不完整标的");
@@ -235,21 +238,31 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                 task.setCurrentSecurity(securities.get(from).getSecurityName() + " " + securities.get(from).getSymbol());
                 taskDao.updateById(task);
                 List<Future<FetchOutcome>> futures = new ArrayList<>();
-                for (QuantSecurityEntity security : securities.subList(from, to)) {
+                List<QuantSecurityEntity> batchSecurities = securities.subList(from, to);
+                for (QuantSecurityEntity security : batchSecurities) {
                     futures.add(syncWorkerExecutor.submit(() -> fetchOne(task, security, count)));
                 }
                 List<FetchOutcome> fetchedItems = new ArrayList<>();
                 List<SyncOutcome> outcomes = new ArrayList<>();
-                for (Future<FetchOutcome> future : futures) {
+                long fetchDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(fetchBatchTimeoutMillis);
+                for (int futureIndex = 0; futureIndex < futures.size(); futureIndex++) {
+                    Future<FetchOutcome> future = futures.get(futureIndex);
+                    QuantSecurityEntity security = batchSecurities.get(futureIndex);
                     FetchOutcome fetchOutcome;
                     try {
-                        fetchOutcome = future.get();
+                        fetchOutcome = future.get(remainingBatchMillis(fetchDeadline), TimeUnit.MILLISECONDS);
                     } catch (InterruptedException ex) {
                         Thread.currentThread().interrupt();
                         interrupted = true;
                         break;
+                    } catch (TimeoutException ex) {
+                        future.cancel(true);
+                        QuantKlineSyncDetailEntity detail = newDetail(task, security);
+                        outcomes.add(SyncOutcome.failed(security, detail,
+                                new IllegalStateException("日K远端抓取超过批次等待上限")));
+                        continue;
                     } catch (ExecutionException ex) {
-                        outcomes.add(SyncOutcome.failed(null, null, ex.getCause()));
+                        outcomes.add(SyncOutcome.failed(security, newDetail(task, security), ex.getCause()));
                         continue;
                     }
                     if (fetchOutcome.success) fetchedItems.add(fetchOutcome);
@@ -317,7 +330,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                 }
             }
             if (interrupted || value(task.getCompletedCount()) < value(task.getTotalCount())) {
-                task.setTaskStatus("FAILED");
+                task.setTaskStatus(stopRequested ? "PAUSED" : "FAILED");
                 task.setMessage(stopRequested
                         ? "用户请求暂停同步；已完成数据保留，后续可继续增量或重试"
                         : "同步任务被中断；已完成明细保留，重试功能会继续处理失败/中断和质量不完整标的");
@@ -426,16 +439,23 @@ public class QuantDailyKlineSyncJob implements SmartJob {
 
             List<FetchOutcome> fetchedItems = new ArrayList<>();
             List<SyncOutcome> outcomes = new ArrayList<>();
-            for (Future<FetchOutcome> future : futures) {
+            long fetchDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(fetchBatchTimeoutMillis);
+            for (int futureIndex = 0; futureIndex < futures.size(); futureIndex++) {
+                Future<FetchOutcome> future = futures.get(futureIndex);
+                DeferredRetry retry = retryBatch.get(futureIndex);
                 try {
-                    FetchOutcome fetched = future.get();
+                    FetchOutcome fetched = future.get(remainingBatchMillis(fetchDeadline), TimeUnit.MILLISECONDS);
                     if (fetched.success) fetchedItems.add(fetched);
                     else outcomes.add(SyncOutcome.failed(fetched.security, fetched.detail, fetched.error));
                 } catch (InterruptedException exception) {
                     Thread.currentThread().interrupt();
                     return new RetryPassResult(recovered, true);
+                } catch (TimeoutException exception) {
+                    future.cancel(true);
+                    outcomes.add(SyncOutcome.failed(retry.security, retry.detail,
+                            new IllegalStateException("日K自动复试超过批次等待上限")));
                 } catch (ExecutionException exception) {
-                    outcomes.add(SyncOutcome.failed(null, null, exception.getCause()));
+                    outcomes.add(SyncOutcome.failed(retry.security, retry.detail, exception.getCause()));
                 }
             }
 
@@ -509,6 +529,10 @@ public class QuantDailyKlineSyncJob implements SmartJob {
             Thread.currentThread().interrupt();
             return false;
         }
+    }
+
+    private long remainingBatchMillis(long deadlineNanos) {
+        return Math.max(1L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
     }
 
     private List<QuantSecurityEntity> selectTaskSecurities(List<QuantSecurityEntity> all, int count, boolean retryOnly) {
@@ -689,6 +713,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
 
     @PreDestroy
     public void shutdown() {
+        stopRequested = true;
         executor.shutdownNow();
         syncWorkerExecutor.shutdownNow();
     }

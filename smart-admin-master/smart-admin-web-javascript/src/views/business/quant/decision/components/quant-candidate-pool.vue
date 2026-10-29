@@ -86,6 +86,10 @@
             <span>{{ item.manualReviewReadinessLabel || '待复核' }}</span>
             <a-tag :color="actionStatusColor(item.recommendationActionStatus)">{{ item.recommendationActionLabel || actionStatusText(item.recommendationActionStatus) }}</a-tag>
           </div>
+          <div v-if="reviewDetail(item).reviewOutcome" class="review-attribution-summary">
+            <a-tag :color="reviewOutcomeColor(reviewDetail(item).reviewOutcome)">{{ reviewOutcomeText(reviewDetail(item).reviewOutcome) }}</a-tag>
+            <span v-if="reviewDetail(item).errorReasonLabels?.length">{{ reviewDetail(item).errorReasonLabels.join('、') }}</span>
+          </div>
           <p>{{ item.recommendationSummary || item.primaryWatchPoint || '等待更多前向表现确认' }}</p>
           <ul v-if="(item.recommendationNextSteps || []).length">
             <li v-for="step in (item.recommendationNextSteps || []).slice(0, 2)" :key="step">{{ step }}</li>
@@ -95,6 +99,7 @@
               <a-button size="small" type="link" @click="emit('analyze', item)">分析</a-button>
               <a-button size="small" type="link" @click="emit('open-kline', item)">K线</a-button>
               <a-button size="small" type="link" @click="emit('add-watchlist', item)">自选</a-button>
+              <a-button size="small" type="link" @click="openReviewAttribution(item)">复盘归因</a-button>
               <a-button size="small" @click="markReviewStatus(item, 'REVIEWED')">已复核</a-button>
               <a-button size="small" @click="markReviewStatus(item, 'WATCH')">继续观察</a-button>
               <a-button size="small" danger @click="markReviewStatus(item, 'SKIP')">暂不考虑</a-button>
@@ -354,6 +359,35 @@
         </a-spin>
       </template>
     </a-modal>
+    <a-modal v-model:open="reviewAttributionVisible" width="620px" title="推荐结果复盘归因"
+      :confirm-loading="reviewAttributionSaving" ok-text="保存复盘" cancel-text="取消" @ok="saveReviewAttribution">
+      <div v-if="reviewAttributionItem" class="review-attribution-modal">
+        <div class="review-attribution-target">
+          <div><strong>{{ reviewAttributionItem.securityName }}</strong><span>{{ reviewAttributionItem.symbol }} · {{ reviewAttributionItem.industryName || '行业待补充' }}</span></div>
+          <a-tag :color="reviewStatusColor(reviewStatus(reviewAttributionItem))">{{ reviewStatusText(reviewStatus(reviewAttributionItem)) }}</a-tag>
+        </div>
+        <a-alert type="info" show-icon message="归因只用于研究复盘"
+          description="这里的人工结论不会修改正式推荐分、候选排序或风险门禁；请在结果可判断后按当时可获得的信息记录。" />
+        <section>
+          <label>复盘结论</label>
+          <a-radio-group v-model:value="reviewAttributionForm.reviewOutcome" button-style="solid">
+            <a-radio-button v-for="item in reviewOutcomeOptions" :key="item.value" :value="item.value">{{ item.label }}</a-radio-button>
+          </a-radio-group>
+        </section>
+        <section v-if="reviewAttributionNeedsReason">
+          <label>主要原因（可多选）</label>
+          <a-checkbox-group v-model:value="reviewAttributionForm.errorReasonCodes" class="review-reason-grid">
+            <a-checkbox v-for="item in reviewReasonOptions" :key="item.value" :value="item.value">{{ item.label }}</a-checkbox>
+          </a-checkbox-group>
+          <small>错误推荐或漏选至少选择一项，便于后续统计数据、趋势、量价、行业、事件和门禁问题。</small>
+        </section>
+        <section>
+          <label>复盘备注</label>
+          <a-textarea v-model:value="reviewAttributionForm.reviewNote" :maxlength="500" :rows="4"
+            show-count placeholder="记录判断依据、当时遗漏的信息或后续改进方向" />
+        </section>
+      </div>
+    </a-modal>
     <a-modal v-model:open="forwardVisible" width="1000px" title="正式候选前向验证" :footer="null">
       <a-spin :spinning="forwardLoading">
         <a-alert v-if="forwardError" class="diagnostic-alert" type="error" show-icon :message="forwardError">
@@ -564,6 +598,10 @@
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
   import { smartSentry } from '/@/lib/smart-sentry';
   import { message } from 'ant-design-vue';
+  import {
+    actionStatusColor, actionStatusText, crossSectionStatusColor, crossSectionStatusText,
+    driftStatusColor, driftStatusText, runPreservingRequest, validateReviewAttribution,
+  } from '/@/views/business/quant/shared/quant-status';
 
   const emit = defineEmits(['analyze', 'open-kline', 'add-watchlist']);
   const loading = ref(false);
@@ -571,8 +609,28 @@
   const minAverageAmountWan = ref(0);
   const actionFilter = ref('ALL');
   const reviewMarks = reactive({});
+  const reviewDetails = reactive({});
   const reviewStorageAvailable = ref(undefined);
   const reviewStorageNote = ref('复核状态将保存到后端台账；未升级数据库时自动本地暂存');
+  const reviewAttributionVisible = ref(false);
+  const reviewAttributionSaving = ref(false);
+  const reviewAttributionItem = ref(null);
+  const reviewAttributionForm = reactive({ reviewOutcome: 'UNDETERMINED', errorReasonCodes: [], reviewNote: '' });
+  const reviewOutcomeOptions = [
+    { value: 'CORRECT', label: '正确推荐' },
+    { value: 'INCORRECT', label: '错误推荐' },
+    { value: 'MISSED', label: '漏选' },
+    { value: 'UNDETERMINED', label: '不可判断' },
+  ];
+  const reviewReasonOptions = [
+    { value: 'DATA_QUALITY', label: '数据问题' },
+    { value: 'TREND_MISJUDGMENT', label: '趋势误判' },
+    { value: 'PRICE_VOLUME_MISJUDGMENT', label: '量价误判' },
+    { value: 'INDUSTRY_CONCENTRATION', label: '行业集中' },
+    { value: 'EVENT_SHOCK', label: '事件冲击' },
+    { value: 'GATE_INSUFFICIENT', label: '门禁不足' },
+  ];
+  const reviewAttributionNeedsReason = computed(() => ['INCORRECT', 'MISSED'].includes(reviewAttributionForm.reviewOutcome));
   const form = reactive({ mode: 'CLOSE', securityType: 'STOCK', minScore: 50, limit: 20 });
   const pool = reactive({ mode: 'CLOSE', quoteDate: '', realtimeQuoteTime: '', generatedTime: '', totalUniverseCount: 0, localDataSecurityCount: 0, coveragePct: 0, fullMarketComparable: false, scannedCount: 0, qualifiedCount: 0, closeQualifiedCount: 0, realtimeRequestedCount: 0, realtimeAvailableCount: 0, realtimeDelayedCount: 0, intradayAvailable: false, insufficientHistoryCount: 0, staleQuoteCount: 0, excludedNameCount: 0, lowLiquidityCount: 0, insufficientMetricCount: 0, belowScoreCount: 0, highestScore: undefined, fundFlowAvailable: false, scanScope: '', dataNote: '', diagnostics: [], multiHorizonEvidenceStatus: 'MISSING', multiHorizonEvidenceMethodVersion: '', multiHorizonEvidenceNote: '', buyAllowed: true, buyBlockReason: '', researchReadyCount: undefined, watchWaitCount: undefined, evidenceBlockedCount: undefined, riskBlockedCount: undefined, dataBlockedCount: undefined, actionableCount: undefined, recommendationActionNote: '', topWatchPoints: [], candidates: [] });
   const forwardVisible = ref(false);
@@ -714,15 +772,20 @@
     const currentRequestVersion = ++scanRequestVersion;
     loading.value = true;
     requestError.value = '';
+    const result = await runPreservingRequest(
+      () => quantCandidateApi.scan({ ...form, minAverageAmount: Number(minAverageAmountWan.value || 0) * 10000 }),
+      pool,
+      '候选扫描失败，已保留上一次结果，请稍后重试。',
+    );
     try {
-      const response = await quantCandidateApi.scan({ ...form, minAverageAmount: Number(minAverageAmountWan.value || 0) * 10000 });
-      if (currentRequestVersion === scanRequestVersion) {
-        Object.assign(pool, response.data || {});
+      if (currentRequestVersion === scanRequestVersion && result.ok) {
+        Object.assign(pool, result.data || {});
         await loadReviewMarks();
       }
-    } catch (error) {
-      smartSentry.captureError(error);
-      if (currentRequestVersion === scanRequestVersion) requestError.value = '候选扫描失败，已保留上一次结果，请稍后重试。';
+      if (currentRequestVersion === scanRequestVersion && !result.ok) {
+        smartSentry.captureError(result.cause);
+        requestError.value = result.message;
+      }
     } finally {
       if (currentRequestVersion === scanRequestVersion) loading.value = false;
     }
@@ -749,18 +812,23 @@
     return record.industryRank ? `${industry} · 行业内第${record.industryRank}/${record.industryCandidateCount || '--'}` : industry;
   }
   function reviewStorageKey() { return `hengce:candidate-review:${pool.quoteDate || 'unknown'}:${form.securityType || 'ALL'}`; }
+  function reviewDetailStorageKey() { return `${reviewStorageKey()}:attribution`; }
   function reviewMarkKey(item) { return String(item?.securityId || item?.symbol || 'unknown'); }
   function loadLocalReviewMarks() {
     Object.keys(reviewMarks).forEach((key) => delete reviewMarks[key]);
+    Object.keys(reviewDetails).forEach((key) => delete reviewDetails[key]);
     try {
       const saved = JSON.parse(localStorage.getItem(reviewStorageKey()) || '{}');
       Object.assign(reviewMarks, saved || {});
+      const savedDetails = JSON.parse(localStorage.getItem(reviewDetailStorageKey()) || '{}');
+      Object.assign(reviewDetails, savedDetails || {});
     } catch (error) {
       smartSentry.captureError(error);
     }
   }
   async function loadReviewMarks() {
     Object.keys(reviewMarks).forEach((key) => delete reviewMarks[key]);
+    Object.keys(reviewDetails).forEach((key) => delete reviewDetails[key]);
     if (!pool.quoteDate) {
       reviewStorageAvailable.value = false;
       reviewStorageNote.value = '当前候选池缺少评分日，复核状态暂用本地缓存';
@@ -777,7 +845,16 @@
         return;
       }
       (data.reviews || []).forEach((item) => {
-        if (item.securityId) reviewMarks[String(item.securityId)] = item.reviewStatus || 'UNREVIEWED';
+        if (!item.securityId) return;
+        const key = String(item.securityId);
+        reviewMarks[key] = item.reviewStatus || 'UNREVIEWED';
+        reviewDetails[key] = {
+          reviewOutcome: item.reviewOutcome || '',
+          reviewOutcomeLabel: item.reviewOutcomeLabel || '',
+          errorReasonCodes: item.errorReasonCodes || [],
+          errorReasonLabels: item.errorReasonLabels || [],
+          reviewNote: item.reviewNote || '',
+        };
       });
     } catch (error) {
       smartSentry.captureError(error);
@@ -789,11 +866,35 @@
   function saveReviewMarks() {
     try {
       localStorage.setItem(reviewStorageKey(), JSON.stringify(reviewMarks));
+      localStorage.setItem(reviewDetailStorageKey(), JSON.stringify(reviewDetails));
     } catch (error) {
       smartSentry.captureError(error);
     }
   }
   function reviewStatus(item) { return reviewMarks[reviewMarkKey(item)] || 'UNREVIEWED'; }
+  function reviewDetail(item) { return reviewDetails[reviewMarkKey(item)] || {}; }
+  function manualReviewPayload(item, status, detail = reviewDetail(item)) {
+    return {
+      quoteDate: pool.quoteDate,
+      securityType: form.securityType,
+      securityId: item.securityId,
+      symbol: item.symbol,
+      securityName: item.securityName,
+      industryName: item.industryName,
+      reviewStatus: status,
+      reviewNote: detail.reviewNote,
+      reviewOutcome: detail.reviewOutcome,
+      errorReasonCodes: detail.errorReasonCodes || [],
+      recommendationActionStatus: item.recommendationActionStatus,
+      manualReviewReadinessScore: item.manualReviewReadinessScore,
+      rank: item.rank,
+      recommendationScore: item.recommendationScore,
+      recommendationConfidence: item.recommendationConfidence,
+      confidenceLevel: item.confidenceLevel,
+      stabilityStatus: item.stabilityStatus,
+      recommendationSummary: item.recommendationSummary,
+    };
+  }
   async function markReviewStatus(item, status) {
     reviewMarks[reviewMarkKey(item)] = status;
     saveReviewMarks();
@@ -802,23 +903,7 @@
       return;
     }
     try {
-      await quantCandidateApi.saveManualReview({
-        quoteDate: pool.quoteDate,
-        securityType: form.securityType,
-        securityId: item.securityId,
-        symbol: item.symbol,
-        securityName: item.securityName,
-        industryName: item.industryName,
-        reviewStatus: status,
-        recommendationActionStatus: item.recommendationActionStatus,
-        manualReviewReadinessScore: item.manualReviewReadinessScore,
-        rank: item.rank,
-        recommendationScore: item.recommendationScore,
-        recommendationConfidence: item.recommendationConfidence,
-        confidenceLevel: item.confidenceLevel,
-        stabilityStatus: item.stabilityStatus,
-        recommendationSummary: item.recommendationSummary,
-      });
+      await quantCandidateApi.saveManualReview(manualReviewPayload(item, status));
       reviewStorageAvailable.value = true;
       reviewStorageNote.value = '已保存到后端复核台账，可跨设备继续复核';
       message.success(`${item.securityName || item.symbol} 已保存：${reviewStatusText(status)}`);
@@ -831,6 +916,57 @@
   }
   function reviewStatusText(status) { return ({ REVIEWED: '已复核', WATCH: '继续观察', SKIP: '暂不考虑', UNREVIEWED: '待复核' })[status] || '待复核'; }
   function reviewStatusColor(status) { return ({ REVIEWED: 'green', WATCH: 'orange', SKIP: 'default', UNREVIEWED: 'blue' })[status] || 'blue'; }
+  function reviewOutcomeText(outcome) { return ({ CORRECT: '正确推荐', INCORRECT: '错误推荐', MISSED: '漏选', UNDETERMINED: '不可判断' })[outcome] || '未归因'; }
+  function reviewOutcomeColor(outcome) { return ({ CORRECT: 'green', INCORRECT: 'red', MISSED: 'orange', UNDETERMINED: 'default' })[outcome] || 'default'; }
+  function openReviewAttribution(item) {
+    const detail = reviewDetail(item);
+    reviewAttributionItem.value = item;
+    reviewAttributionForm.reviewOutcome = detail.reviewOutcome || 'UNDETERMINED';
+    reviewAttributionForm.errorReasonCodes = [...(detail.errorReasonCodes || [])];
+    reviewAttributionForm.reviewNote = detail.reviewNote || '';
+    reviewAttributionVisible.value = true;
+  }
+  async function saveReviewAttribution() {
+    const item = reviewAttributionItem.value;
+    if (!item) return;
+    const validationMessage = validateReviewAttribution(reviewAttributionForm.reviewOutcome, reviewAttributionForm.errorReasonCodes);
+    if (validationMessage) return message.warning(validationMessage);
+    const reasonCodes = reviewAttributionNeedsReason.value ? [...reviewAttributionForm.errorReasonCodes] : [];
+    const reasonLabelMap = Object.fromEntries(reviewReasonOptions.map((option) => [option.value, option.label]));
+    const detail = {
+      reviewOutcome: reviewAttributionForm.reviewOutcome,
+      reviewOutcomeLabel: reviewOutcomeText(reviewAttributionForm.reviewOutcome),
+      errorReasonCodes: reasonCodes,
+      errorReasonLabels: reasonCodes.map((code) => reasonLabelMap[code]).filter(Boolean),
+      reviewNote: reviewAttributionForm.reviewNote?.trim() || '',
+    };
+    const key = reviewMarkKey(item);
+    const status = reviewStatus(item) === 'UNREVIEWED' ? 'REVIEWED' : reviewStatus(item);
+    reviewDetails[key] = detail;
+    reviewMarks[key] = status;
+    saveReviewMarks();
+    if (!pool.quoteDate || reviewStorageAvailable.value === false) {
+      reviewAttributionVisible.value = false;
+      message.success(`${item.securityName || item.symbol} 的复盘归因已本地暂存`);
+      return;
+    }
+    reviewAttributionSaving.value = true;
+    try {
+      await quantCandidateApi.saveManualReview(manualReviewPayload(item, status, detail));
+      reviewStorageAvailable.value = true;
+      reviewStorageNote.value = '已保存到后端复核台账，可跨设备继续复核';
+      reviewAttributionVisible.value = false;
+      message.success(`${item.securityName || item.symbol} 的复盘归因已保存`);
+    } catch (error) {
+      smartSentry.captureError(error);
+      reviewStorageAvailable.value = false;
+      reviewStorageNote.value = '后端复核台账保存失败，本次已本地暂存；请确认V40 SQL是否执行';
+      reviewAttributionVisible.value = false;
+      message.warning(`${item.securityName || item.symbol} 后端保存失败，归因已本地暂存`);
+    } finally {
+      reviewAttributionSaving.value = false;
+    }
+  }
   function attributionNames(items) { return (items || []).map((item) => `${item.name}(${item.count})`).join('、'); }
   function openCandidateEvidence(record) {
     selectedCandidate.value = record;
@@ -894,12 +1030,17 @@
     const currentRequestVersion = ++forwardRequestVersion;
     forwardLoading.value = true;
     forwardError.value = '';
+    const result = await runPreservingRequest(
+      () => quantCandidateApi.forwardValidation({ securityType: form.securityType, lookbackDays: 180 }),
+      forwardSummary.value,
+      '前向验证数据加载失败，已保留上一次结果。',
+    );
     try {
-      const response = await quantCandidateApi.forwardValidation({ securityType: form.securityType, lookbackDays: 180 });
-      if (currentRequestVersion === forwardRequestVersion) forwardSummary.value = response.data || {};
-    } catch (error) {
-      smartSentry.captureError(error);
-      if (currentRequestVersion === forwardRequestVersion) forwardError.value = '前向验证数据加载失败，已保留上一次结果。';
+      if (currentRequestVersion === forwardRequestVersion && result.ok) forwardSummary.value = result.data || {};
+      if (currentRequestVersion === forwardRequestVersion && !result.ok) {
+        smartSentry.captureError(result.cause);
+        forwardError.value = result.message;
+      }
     } finally {
       if (currentRequestVersion === forwardRequestVersion) forwardLoading.value = false;
     }
@@ -1028,12 +1169,6 @@
   function priceClass(value) { return Number(value) > 0 ? 'price-up' : Number(value) < 0 ? 'price-down' : ''; }
   function levelColor(level) { return level === '重点关注' ? 'red' : level === '参考买入' ? 'volcano' : level === '仅观察' ? 'default' : 'orange'; }
   function riskColor(level) { return level === '较低' ? 'green' : level === '较高' ? 'red' : 'orange'; }
-  function actionStatusText(status) { return ({ RESEARCH_READY: '可重点研究', WATCH_WAIT: '观察等待', EVIDENCE_BLOCKED: '证据不足', RISK_BLOCKED: '风险阻断', DATA_BLOCKED: '数据待确认' })[status] || '待判断'; }
-  function actionStatusColor(status) { return ({ RESEARCH_READY: 'green', WATCH_WAIT: 'blue', EVIDENCE_BLOCKED: 'orange', RISK_BLOCKED: 'red', DATA_BLOCKED: 'default' })[status] || 'default'; }
-  function crossSectionStatusText(status) { return ({ AVAILABLE: '全市场有效', LOCAL_SAMPLE: '本地样本', SMALL_SAMPLE: '小样本回退', INDUSTRY_MISSING: '行业缺失', TYPE_FALLBACK: '同类不足' })[status] || '待计算'; }
-  function crossSectionStatusColor(status) { return status === 'AVAILABLE' ? 'green' : status === 'LOCAL_SAMPLE' ? 'blue' : status === 'SMALL_SAMPLE' ? 'orange' : 'default'; }
-  function driftStatusText(status) { return ({ STABLE: '稳定', WATCH: '观察', ALERT: '预警', INSUFFICIENT: '样本不足' })[status] || '待判断'; }
-  function driftStatusColor(status) { return ({ STABLE: 'green', WATCH: 'orange', ALERT: 'red', INSUFFICIENT: 'default' })[status] || 'default'; }
   function manualReviewOutcomeColor(status) { return ({ POSITIVE: 'green', WATCH: 'orange', NEGATIVE: 'red', INSUFFICIENT: 'default' })[status] || 'default'; }
   function reviewExceptionRecord(item) {
     return {
@@ -1114,11 +1249,24 @@
   .review-score-row { margin-top: 9px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: #64748b; font-size: 11px; }
   .review-score-row b { color: #cf1322; font-size: 16px; font-family: DINAlternate, DIN, Arial, sans-serif; }
   .review-score-row :deep(.ant-tag) { margin: 0; }
+  .review-attribution-summary { display: flex; align-items: center; gap: 6px; margin-top: 7px; color: #7b8794; font-size: 11px; }
+  .review-attribution-summary :deep(.ant-tag) { flex: 0 0 auto; margin: 0; }
+  .review-attribution-summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .review-card p { display: -webkit-box; overflow: hidden; min-height: 34px; margin: 8px 0 0; color: #475569; font-size: 12px; line-height: 1.45; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .review-card ul { min-height: 34px; margin: 7px 0 0; padding-left: 15px; color: #718096; font-size: 11px; line-height: 1.45; }
   .review-card li { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 1; -webkit-box-orient: vertical; }
   .review-card footer { margin-top: 9px; padding-top: 9px; border-top: 1px dashed #e2e8f0; }
   .review-empty { padding: 8px 0 0; }
+  .review-attribution-modal { display: grid; gap: 16px; }
+  .review-attribution-target { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .review-attribution-target > div { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .review-attribution-target strong { color: #202631; font-size: 16px; }
+  .review-attribution-target span { color: #7b8794; font-size: 12px; }
+  .review-attribution-modal section { display: grid; gap: 8px; }
+  .review-attribution-modal section > label { color: #263142; font-weight: 600; }
+  .review-attribution-modal section > small { color: #8a929c; line-height: 1.5; }
+  .review-reason-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .review-reason-grid :deep(.ant-checkbox-wrapper) { margin-inline-start: 0; }
   .candidate-table { margin-top: 12px; }
   .candidate-table :deep(.ant-table) { border-radius: 12px; overflow: hidden; }
   .candidate-table :deep(.ant-table-thead > tr > th) { background: #f6f8fb; color: #526070; font-weight: 650; }
@@ -1177,6 +1325,7 @@
     .review-workbench-head { flex-direction: column; }
     .review-progress { justify-content: flex-start; }
     .review-card-grid { grid-template-columns: 1fr; }
+    .review-reason-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .watch-point-tags { justify-content: flex-start; }
     .industry-pill-grid { grid-template-columns: 1fr; }
   }

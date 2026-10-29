@@ -54,6 +54,7 @@ export const quantDecisionApi = {
   copyStrategyVersion: (versionId) => getRequest(`/quant/factor-config/version/copy/${versionId}`),
   markStrategyPaperValidated: (versionId, param) => postRequest(`/quant/factor-config/version/paper-validation/${versionId}`, param),
   activateStrategyVersion: (versionId) => getRequest(`/quant/factor-config/version/activate/${versionId}`),
+  demoteStrategyVersion: (versionId, param) => postRequest(`/quant/factor-config/version/demote/${versionId}`, param),
   deleteStrategyVersion: (versionId) => getRequest(`/quant/factor-config/version/delete/${versionId}`),
   segmentedBacktest: (param) => postRequest('/quant/decision/backtest/segmented', param),
   portfolioBacktest: (param) => postRequest('/quant/decision/backtest/portfolio', param),

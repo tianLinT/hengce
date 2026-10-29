@@ -29,4 +29,7 @@ public interface QuantPatternSampleMemberDao extends BaseMapper<QuantPatternSamp
 
     @Select("SELECT * FROM t_quant_pattern_sample_member WHERE task_id=#{taskId} AND member_status='FAILED' ORDER BY member_id")
     List<QuantPatternSampleMemberEntity> selectFailedByTask(@Param("taskId") Long taskId);
+
+    @Select("SELECT * FROM t_quant_pattern_sample_member WHERE task_id=#{taskId} AND member_status='PENDING' ORDER BY member_id")
+    List<QuantPatternSampleMemberEntity> selectPendingByTask(@Param("taskId") Long taskId);
 }

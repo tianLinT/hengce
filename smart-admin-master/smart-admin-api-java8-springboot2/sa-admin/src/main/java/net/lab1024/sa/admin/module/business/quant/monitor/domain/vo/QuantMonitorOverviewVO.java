@@ -244,9 +244,13 @@ public class QuantMonitorOverviewVO {
     public static class SyncDashboard {
         private Integer totalCount = 0;
         private Integer runningCount = 0;
+        private Integer waitingCount = 0;
+        private Integer pausedCount = 0;
+        private Integer timeoutCount = 0;
         private Integer successCount = 0;
         private Integer failedCount = 0;
         private Integer partialCount = 0;
+        private Integer unknownCount = 0;
         private Integer totalRequestCount = 0;
         private Integer totalSuccessCount = 0;
         private Integer totalFailCount = 0;
@@ -265,6 +269,9 @@ public class QuantMonitorOverviewVO {
         private Long id;
         private String sourceTable;
         private String taskType;
+        /** 各任务表原始状态，便于排查状态映射。 */
+        private String rawStatus;
+        /** WAITING/RUNNING/SUCCESS/PARTIAL_SUCCESS/PAUSED/FAILED/TIMEOUT/UNKNOWN。 */
         private String status;
         private Integer requestCount = 0;
         private Integer totalCount = 0;
@@ -276,6 +283,8 @@ public class QuantMonitorOverviewVO {
         private String message;
         private LocalDateTime startTime;
         private LocalDateTime finishTime;
+        /** 任务最近一次进度更新时间；运行超时优先按此时间判断。 */
+        private LocalDateTime heartbeatTime;
         private Long durationMillis;
     }
 }

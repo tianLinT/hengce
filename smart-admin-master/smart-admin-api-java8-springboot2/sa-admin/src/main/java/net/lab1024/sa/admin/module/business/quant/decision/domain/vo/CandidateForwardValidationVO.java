@@ -20,6 +20,9 @@ public class CandidateForwardValidationVO {
     /** 当前统计限定的最新正式策略版本。 */
     private Long strategyVersionId;
     private Integer excludedOtherVersionCount = 0;
+    /** 当前统计限定的正式候选配置指纹。 */
+    private String factorConfigFingerprint;
+    private Integer excludedOtherConfigCount = 0;
     private BigDecimal averageIndustryConcentrationPct;
     private BigDecimal maximumIndustryConcentrationPct;
     private String conclusion;

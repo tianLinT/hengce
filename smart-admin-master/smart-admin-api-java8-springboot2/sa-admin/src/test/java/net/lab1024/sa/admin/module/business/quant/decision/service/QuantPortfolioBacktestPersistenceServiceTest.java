@@ -1,6 +1,9 @@
 package net.lab1024.sa.admin.module.business.quant.decision.service;
 
+import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONObject;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantPortfolioBacktestRunDao;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioBacktestOrderEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioBacktestRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.PortfolioBacktestForm;
@@ -43,7 +46,8 @@ class QuantPortfolioBacktestPersistenceServiceTest {
     @Test
     void persistShouldUseIndependentTransaction() throws Exception {
         Method method = QuantPortfolioBacktestPersistenceService.class.getMethod(
-                "persist", Long.class, PortfolioBacktestForm.class, PortfolioBacktestResultVO.class);
+                "persist", Long.class, PortfolioBacktestForm.class, QuantFactorConfigEntity.class,
+                PortfolioBacktestResultVO.class);
 
         Transactional transactional = method.getAnnotation(Transactional.class);
 
@@ -65,8 +69,19 @@ class QuantPortfolioBacktestPersistenceServiceTest {
         }).when(runDao).insert(any(QuantPortfolioBacktestRunEntity.class));
         when(orderManager.saveBatch(any(), eq(500))).thenReturn(true);
 
-        service.persist(1L, new PortfolioBacktestForm(), result);
+        PortfolioBacktestForm form = new PortfolioBacktestForm();
+        form.setStrategyVersionId(9L);
+        QuantFactorConfigEntity config = new QuantFactorConfigEntity();
+        result.setFactorConfigFingerprint(QuantFactorConfigFingerprint.of(config));
+        service.persist(1L, form, config, result);
 
+        ArgumentCaptor<QuantPortfolioBacktestRunEntity> runCaptor =
+                ArgumentCaptor.forClass(QuantPortfolioBacktestRunEntity.class);
+        verify(runDao).insert(runCaptor.capture());
+        JSONObject parameters = JSON.parseObject(runCaptor.getValue().getParametersJson());
+        assertEquals(9L, runCaptor.getValue().getStrategyVersionId());
+        assertEquals(result.getFactorConfigFingerprint(), parameters.getString("factorConfigFingerprint"));
+        assertEquals(JSON.toJSONString(config), parameters.getJSONObject("strategyConfig").toJSONString());
         ArgumentCaptor<List<QuantPortfolioBacktestOrderEntity>> captor = ArgumentCaptor.forClass(List.class);
         verify(orderManager).saveBatch(captor.capture(), eq(500));
         assertEquals(1200, captor.getValue().size());
@@ -89,7 +104,7 @@ class QuantPortfolioBacktestPersistenceServiceTest {
                 .thenThrow(new DataAccessResourceFailureException("connection lost"));
 
         assertThrows(DataAccessResourceFailureException.class,
-                () -> service.persist(1L, new PortfolioBacktestForm(), result));
+                () -> service.persist(1L, new PortfolioBacktestForm(), new QuantFactorConfigEntity(), result));
 
         verify(snapshotManager, never()).saveBatch(any(), eq(500));
         verify(holdingManager, never()).saveBatch(any(), eq(500));

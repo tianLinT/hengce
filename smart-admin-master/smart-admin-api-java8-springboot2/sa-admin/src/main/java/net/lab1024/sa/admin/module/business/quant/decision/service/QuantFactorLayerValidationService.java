@@ -12,6 +12,7 @@ import net.lab1024.sa.admin.module.business.quant.analysis.domain.vo.IndexTrendV
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantFactorLayerValidationRunDao;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantResearchForwardRunDao;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantResearchPortfolioSnapshotDao;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.QuantTradingCostDefaults;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorLayerValidationRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantResearchForwardRunEntity;
@@ -123,7 +124,10 @@ public class QuantFactorLayerValidationService {
     }
 
     public ResponseDTO<FactorLayerValidationResultVO> validate(FactorLayerValidationForm form, Long employeeId) {
+        LocalDateTime executionStartedTime = LocalDateTime.now().withNano(0);
         FactorLayerValidationForm normalized = normalize(form);
+        LocalDate requestedStartDate = normalized.getStartDate();
+        LocalDate requestedEndDate = normalized.getEndDate();
         int maxHorizon = normalized.getHorizons().stream().mapToInt(Integer::intValue).max()
                 .orElse(normalized.getHoldingDays());
         QuantFactorConfigEntity config = strategyVersionService.getConfig(normalized.getStrategyVersionId());
@@ -157,7 +161,6 @@ public class QuantFactorLayerValidationService {
         // The UI may submit a weekend or a date newer than the locally synchronized market data.
         // Use the last available trading day so the persisted run and coverage audit describe the
         // actual sample instead of an empty tail that can incorrectly trip the history gate.
-        LocalDate requestedEndDate = normalized.getEndDate();
         LocalDate effectiveEndDate = floorTradingDate(tradingDates, requestedEndDate);
         if (effectiveEndDate == null) {
             return ResponseDTO.userErrorParam("验证结束日期早于当前可用行情，请先同步日K或调整验证区间");
@@ -203,6 +206,7 @@ public class QuantFactorLayerValidationService {
         result.setSecurityType(normalized.getSecurityType());
         result.setStrategyVersionId(normalized.getStrategyVersionId());
         result.setStrategyVersionName(strategyVersionService.getVersionName(normalized.getStrategyVersionId()));
+        result.setFactorConfigFingerprint(QuantFactorConfigFingerprint.of(config));
         result.setStrategyConfigurationChecksum(
                 QuantResearchEvidenceChecksum.strategyConfigurationChecksum(config));
         result.setStartDate(normalized.getStartDate());
@@ -244,9 +248,14 @@ public class QuantFactorLayerValidationService {
                 + maxHorizon + "个交易日标签隔离带；最后126个有效评分日固定留出，并在开发区与留出区之间再次设置"
                 + maxHorizon + "日隔离带。滚动样本外和固定留出结果均不能参与训练选参。");
         result.setRoundTripCostRate(normalized.getRoundTripCostRate());
-        result.setCostAssumptionNote("默认单组买入到卖出往返成本"
-                + normalized.getRoundTripCostRate().multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP)
-                + "%；Top组净收益扣一组成本，Top-Bottom净高低差扣两组成本。");
+        result.setCostModelCode(QuantTradingCostDefaults.MODEL_CODE);
+        result.setPortfolioDefaultCostAligned(
+                QuantTradingCostDefaults.matchesDefaultRoundTrip(normalized.getRoundTripCostRate()));
+        result.setCostAssumptionNote((Boolean.TRUE.equals(result.getPortfolioDefaultCostAligned())
+                ? "单组比例往返成本与组合回测默认参数合计一致：" : "本批使用自定义单组比例往返成本：")
+                + normalized.getRoundTripCostRate().multiply(BigDecimal.valueOf(100)).setScale(3, RoundingMode.HALF_UP)
+                + "%；Top组净收益扣一组成本，Top-Bottom净高低差扣两组成本。因子分层没有订单金额，"
+                + "不模拟最低5元佣金；组合回测仍按每笔订单金额精确应用最低佣金。");
         decorateFinancialCoverage(result, normalized.getEndDate());
         result.setFactors(primary.factorItems);
         result.setFundamentalSegmentValidations(primary.fundamentalSegmentValidations);
@@ -257,6 +266,8 @@ public class QuantFactorLayerValidationService {
         result.setFactorScoreDistributionAudits(factorScoreDistributionAuditEngine.audit(
                 snapshots.stream().map(item -> item.factorScores).collect(Collectors.toList()),
                 snapshots.stream().map(item -> item.factorMaxScores).collect(Collectors.toList())));
+        result.setScoringConsistencySamples(buildScoringConsistencySamples(snapshots,
+                normalized.getStrategyVersionId(), result.getFactorConfigFingerprint()));
         BigDecimal historicalFundamentalCoveragePct = factorCoveragePct(
                 result.getFactorScoreDistributionAudits(), "FUNDAMENTAL");
         boolean historicalFundamentalCoverageRequired = requiresStockCoverage(normalized.getSecurityType());
@@ -308,6 +319,9 @@ public class QuantFactorLayerValidationService {
         result.setTechnicalChallengerValidation(technicalChallengerValidationEngine.evaluate(
                 challengerHorizons, primary.holdingDays, normalized, maxHorizon,
                 weightSearchGate.enabled, weightSearchGate.note));
+        result.setExperimentContext(QuantFactorExperimentContextFactory.build(normalized, result,
+                requestedStartDate, requestedEndDate, latestScoreDate(snapshots),
+                executionStartedTime, LocalDateTime.now().withNano(0)));
         result.setConclusion(overallConclusion(result));
         result.setNote("新口径按每个交易日分别做横截面分层和RankIC，再汇总日度结果；单日有效样本不少于50只时，对原始、行业及基准相对收益分别执行1%/99%横截面缩尾，避免异常复权标签污染平均收益，但不删除样本。股票优先使用行业相对收益，行业样本不足时回退"
                 + normalized.getBenchmarkCode() + "超额收益，宽基缺失时再回退同日样本均值。已同时验证"
@@ -501,6 +515,8 @@ public class QuantFactorLayerValidationService {
         result.setProtocolVersion("FROZEN_RESEARCH_FORWARD_V1");
         result.setBaselineValidationRunId(baselineEntity.getRunId());
         result.setStrategyVersionId(normalized.getStrategyVersionId());
+        result.setFactorConfigFingerprint(baseline.getFactorConfigFingerprint() == null
+                ? QuantFactorConfigFingerprint.of(config) : baseline.getFactorConfigFingerprint());
         result.setBaselineMethodVersion(baseline.getMethodVersion());
         result.setChecksumProtocolVersion(QuantResearchEvidenceChecksum.PROTOCOL_VERSION);
         result.setBaselineConfigurationChecksum(baseline.getConfigurationChecksum());
@@ -985,6 +1001,39 @@ public class QuantFactorLayerValidationService {
             factorScores.put(entry.getKey(), entry.getValue());
             factorMaxScores.put(entry.getKey(), maximum);
         }
+    }
+
+    private List<FactorLayerValidationResultVO.ScoringConsistencySampleVO> buildScoringConsistencySamples(
+            List<ScoreSnapshot> snapshots, Long strategyVersionId, String factorConfigFingerprint) {
+        LocalDate latestScoreDate = latestScoreDate(snapshots);
+        if (latestScoreDate == null) return Collections.emptyList();
+        return snapshots.stream()
+                .filter(item -> latestScoreDate.equals(item.quote.getTradeDate()))
+                .sorted(Comparator
+                        .comparing((ScoreSnapshot item) -> item.factorScores.getOrDefault("TOTAL", 0),
+                                Comparator.reverseOrder())
+                        .thenComparing(item -> item.securityId, Comparator.nullsLast(Long::compareTo)))
+                .limit(100)
+                .map(item -> {
+                    FactorLayerValidationResultVO.ScoringConsistencySampleVO sample =
+                            new FactorLayerValidationResultVO.ScoringConsistencySampleVO();
+                    sample.setSecurityId(item.securityId);
+                    sample.setSymbol(item.security == null ? null : item.security.getSymbol());
+                    sample.setSecurityName(item.security == null ? null : item.security.getSecurityName());
+                    sample.setScoreDate(item.quote.getTradeDate());
+                    sample.setStrategyVersionId(strategyVersionId);
+                    sample.setFactorConfigFingerprint(factorConfigFingerprint);
+                    sample.setTotalScore(item.factorScores.get("TOTAL"));
+                    sample.setNormalizedFactorScores(QuantScoringEvidenceNormalizer.fromRawScores(
+                            item.factorScores, item.factorMaxScores));
+                    return sample;
+                })
+                .collect(Collectors.toList());
+    }
+
+    private LocalDate latestScoreDate(List<ScoreSnapshot> snapshots) {
+        return snapshots.stream().map(item -> item.quote.getTradeDate())
+                .filter(date -> date != null).max(LocalDate::compareTo).orElse(null);
     }
 
     /** Converts each continuous signal to a same-day percentile; no future date participates. */
@@ -1663,7 +1712,9 @@ public class QuantFactorLayerValidationService {
         if (normalized.getWalkForwardStepDays() == null) normalized.setWalkForwardStepDays(21);
         if (normalized.getWalkForwardMaxWindows() == null) normalized.setWalkForwardMaxWindows(12);
         if (normalized.getWalkForwardWeightStep() == null) normalized.setWalkForwardWeightStep(2);
-        if (normalized.getRoundTripCostRate() == null) normalized.setRoundTripCostRate(new BigDecimal("0.003"));
+        if (normalized.getRoundTripCostRate() == null) {
+            normalized.setRoundTripCostRate(QuantTradingCostDefaults.PROPORTIONAL_ROUND_TRIP_RATE);
+        }
         normalized.setLayerCount(Math.max(3, Math.min(10, normalized.getLayerCount())));
         normalized.setHoldingDays(Math.max(1, Math.min(60, normalized.getHoldingDays())));
         Set<Integer> horizons = new LinkedHashSet<>();

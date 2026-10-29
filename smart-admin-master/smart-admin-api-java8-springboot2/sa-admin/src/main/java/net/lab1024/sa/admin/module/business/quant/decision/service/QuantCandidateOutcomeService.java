@@ -4,6 +4,7 @@ import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantCandidateRankSnapshotDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantCandidateRankSnapshotEntity;
+import net.lab1024.sa.admin.module.business.quant.decision.job.QuantLongTaskLimits;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantTradeCalendarDao;
@@ -54,7 +55,7 @@ public class QuantCandidateOutcomeService {
     private QuantSecurityStatusHistoryService securityStatusHistoryService;
 
     public FillResult fillPending(int requestedLimit) {
-        int limit = Math.max(100, Math.min(requestedLimit, 5000));
+        int limit = QuantLongTaskLimits.outcomeFillLimit(requestedLimit);
         LocalDate latestDate = dataQualityService.latestCompletedTradingDate();
         if (latestDate == null) return FillResult.empty("没有通过完整性检查的行情日，未执行真实结果回填");
         int stockUniverse = securityDao.countListedSecurities("STOCK");
@@ -198,8 +199,7 @@ public class QuantCandidateOutcomeService {
             changed |= fillHorizon(row, 20, startIndex, tradingDates, latestDate, startPrice, prices,
                     security, histories, benchmarkCache, forwardLabelAudit);
         }
-        String status = row.getForward20ReturnPct() != null ? "COMPLETE"
-                : (row.getForward5ReturnPct() != null || row.getForward10ReturnPct() != null ? "PARTIAL" : "PENDING");
+        String status = outcomeStatus(row);
         if (!status.equals(row.getOutcomeStatus())) {
             row.setOutcomeStatus(status);
             changed = true;
@@ -209,6 +209,14 @@ public class QuantCandidateOutcomeService {
             snapshotDao.updateById(row);
         }
         return changed;
+    }
+
+    String outcomeStatus(QuantCandidateRankSnapshotEntity row) {
+        boolean has5 = row.getForward5ReturnPct() != null;
+        boolean has10 = row.getForward10ReturnPct() != null;
+        boolean has20 = row.getForward20ReturnPct() != null;
+        if (has5 && has10 && has20) return "COMPLETE";
+        return has5 || has10 || has20 ? "PARTIAL" : "PENDING";
     }
 
     private boolean fillHorizon(QuantCandidateRankSnapshotEntity row, int horizon, int startIndex,

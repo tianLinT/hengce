@@ -2,7 +2,6 @@ package net.lab1024.sa.admin.module.business.quant.decision.job;
 
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantCandidateOutcomeService;
 import net.lab1024.sa.base.module.support.job.core.SmartJob;
-import org.apache.commons.lang3.math.NumberUtils;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
@@ -16,7 +15,7 @@ public class QuantCandidateOutcomeFillJob implements SmartJob {
 
     @Override
     public String run(String param) {
-        int limit = NumberUtils.toInt(param, 2000);
-        return outcomeService.fillPending(limit).getMessage();
+        int limit = QuantLongTaskLimits.outcomeFillLimit(param);
+        return outcomeService.fillPending(limit).getMessage() + "；本批上限" + limit + "条";
     }
 }

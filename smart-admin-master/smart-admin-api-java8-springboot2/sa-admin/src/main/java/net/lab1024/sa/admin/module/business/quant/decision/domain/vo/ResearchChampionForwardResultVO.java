@@ -16,6 +16,8 @@ public class ResearchChampionForwardResultVO {
     private Long baselineValidationRunId;
     /** 生成研究基线和冻结前向证据的策略版本，晋级时必须与目标版本一致。 */
     private Long strategyVersionId;
+    /** 冻结研究基线实际使用的统一因子配置指纹。 */
+    private String factorConfigFingerprint;
     private String baselineMethodVersion;
     private String checksumProtocolVersion;
     private String baselineConfigurationChecksum;

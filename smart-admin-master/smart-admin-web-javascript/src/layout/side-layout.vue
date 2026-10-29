@@ -79,7 +79,7 @@
 </template>
 
 <script setup>
-  import { computed, onMounted, ref, watch } from 'vue';
+  import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue';
   import { useAppConfigStore } from '../store/modules/system/app-config';
   import HeaderUserSpace from './components/header-user-space/index.vue';
   import MenuLocationBreadcrumb from './components/menu-location-breadcrumb/index.vue';
@@ -87,13 +87,14 @@
   import SideMenu from './components/side-menu/index.vue';
   import SmartFooter from './components/smart-footer/index.vue';
   import { smartKeepAlive } from './components/smart-keep-alive';
-  import IframeIndex from '/@/components/framework/iframe/iframe-index.vue';
   import watermark from '../lib/smart-watermark';
   import { useUserStore } from '/@/store/modules/system/user';
   import SideHelpDoc from './components/side-help-doc/index.vue';
   import { useRouter } from 'vue-router';
   import { HOME_PAGE_NAME } from '/@/constants/system/home-const';
   import { LAYOUT_ELEMENT_IDS } from '/@/layout/layout-const.js';
+
+  const IframeIndex = defineAsyncComponent(() => import('/@/components/framework/iframe/iframe-index.vue'));
 
   const windowHeight = ref(window.innerHeight);
   //是否全屏

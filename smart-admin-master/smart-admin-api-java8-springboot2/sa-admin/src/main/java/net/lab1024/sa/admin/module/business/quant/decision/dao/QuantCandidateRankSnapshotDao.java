@@ -83,9 +83,8 @@ public interface QuantCandidateRankSnapshotDao extends BaseMapper<QuantCandidate
 
     @Select("SELECT * FROM t_quant_candidate_rank_snapshot " +
             "WHERE selected_flag = 1 AND quote_date < #{latestDate} " +
-            "AND (forward_5_return_pct IS NULL OR forward_10_return_pct IS NULL " +
-            "OR forward_20_return_pct IS NULL) " +
-            "ORDER BY COALESCE(outcome_update_time, '1970-01-01'), quote_date, snapshot_id LIMIT #{limit}")
+            "AND outcome_status IN ('PENDING', 'PARTIAL') " +
+            "ORDER BY outcome_status, outcome_update_time, quote_date, snapshot_id LIMIT #{limit}")
     List<QuantCandidateRankSnapshotEntity> selectPendingOutcomes(@Param("latestDate") LocalDate latestDate,
                                                                   @Param("limit") int limit);
 

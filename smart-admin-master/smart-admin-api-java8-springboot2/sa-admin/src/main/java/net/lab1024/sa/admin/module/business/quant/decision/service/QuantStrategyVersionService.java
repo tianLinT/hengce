@@ -19,27 +19,41 @@ import javax.annotation.Resource;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class QuantStrategyVersionService {
     public static final String VALIDATION_UNVALIDATED = "UNVALIDATED";
+    public static final String VALIDATION_RUNNING = "VALIDATING";
     public static final String VALIDATION_FAILED = "FAILED";
     public static final String VALIDATION_READY_FOR_PAPER = "READY_FOR_PAPER";
     public static final String VALIDATION_PAPER_VALIDATED = "PAPER_VALIDATED";
     public static final String VALIDATION_LEGACY_ACTIVE = "LEGACY_ACTIVE";
+    public static final String VALIDATION_DEMOTED = "DEMOTED";
 
     @Resource private QuantStrategyVersionDao quantStrategyVersionDao;
     @Resource private QuantFactorConfigService quantFactorConfigService;
     @Resource private QuantRollingBacktestRunDao rollingBacktestRunDao;
     @Resource private QuantFactorLayerValidationRunDao factorLayerValidationRunDao;
     @Resource private QuantResearchPromotionReviewService researchPromotionReviewService;
+    @Resource private QuantStrategyGovernanceAuditService governanceAuditService;
 
     public List<QuantStrategyVersionEntity> list() {
+        return list(null);
+    }
+
+    public List<QuantStrategyVersionEntity> list(Long employeeId) {
         List<QuantStrategyVersionEntity> versions = quantStrategyVersionDao.selectList(new LambdaQueryWrapper<QuantStrategyVersionEntity>()
                 .orderByDesc(QuantStrategyVersionEntity::getActiveFlag)
                 .orderByDesc(QuantStrategyVersionEntity::getVersionId));
-        versions.forEach(this::decorateActivationStatus);
+        net.lab1024.sa.admin.module.business.quant.decision.domain.vo.ResearchPromotionReadinessVO readiness =
+                employeeId == null ? null : researchPromotionReviewService.readiness(employeeId);
+        versions.forEach(version -> {
+            decorateActivationStatus(version);
+            decorateGovernanceStatus(version, readiness);
+        });
         return versions;
     }
 
@@ -85,6 +99,11 @@ public class QuantStrategyVersionService {
 
     @Transactional(rollbackFor = Exception.class)
     public ResponseDTO<String> activate(Long versionId) {
+        return activate(null, versionId);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseDTO<String> activate(Long employeeId, Long versionId) {
         QuantStrategyVersionEntity version = quantStrategyVersionDao.selectById(versionId);
         if (version == null) return ResponseDTO.userErrorParam("策略版本不存在");
         decorateActivationStatus(version);
@@ -93,12 +112,22 @@ public class QuantStrategyVersionService {
         }
         List<QuantStrategyVersionEntity> active = quantStrategyVersionDao.selectList(new LambdaQueryWrapper<QuantStrategyVersionEntity>()
                 .eq(QuantStrategyVersionEntity::getActiveFlag, true));
-        for (QuantStrategyVersionEntity item : active) { item.setActiveFlag(false); quantStrategyVersionDao.updateById(item); }
+        Map<String, Object> before = transitionSnapshot(version, active);
+        for (QuantStrategyVersionEntity item : active) {
+            item.setActiveFlag(false);
+            quantStrategyVersionDao.updateById(item);
+            governanceAuditService.syncLifecycle(employeeId, item, lifecycleState(item),
+                    "新冠军正式启用，原冠军退出生产");
+        }
         version.setActiveFlag(true); version.setUpdateTime(LocalDateTime.now()); quantStrategyVersionDao.updateById(version);
         quantFactorConfigService.applyVersion(version);
+        governanceAuditService.syncLifecycle(employeeId, version, "ACTIVE", "通过完整门禁后正式启用");
+        governanceAuditService.record(employeeId, "STRATEGY_PROMOTE", versionId,
+                before, transitionSnapshot(version, active), "通过滚动验证、冻结前向审核和模拟验证登记后正式启用");
         return ResponseDTO.ok();
     }
 
+    @Transactional(rollbackFor = Exception.class)
     public ResponseDTO<String> markPaperValidated(Long employeeId, Long versionId, String comment) {
         QuantStrategyVersionEntity version = quantStrategyVersionDao.selectById(versionId);
         if (version == null) return ResponseDTO.userErrorParam("策略版本不存在");
@@ -110,6 +139,7 @@ public class QuantStrategyVersionService {
         ResponseDTO<String> approval = researchPromotionReviewService
                 .verifyApprovedLimitedTrialForVersion(employeeId, versionId);
         if (!approval.getOk()) return ResponseDTO.userErrorParam(approval.getMsg());
+        Map<String, Object> before = versionSnapshot(version);
         version.setValidationStatus(VALIDATION_PAPER_VALIDATED);
         version.setValidationTime(LocalDateTime.now().withNano(0));
         version.setValidationNote("模拟验证已人工登记：" + comment.trim());
@@ -117,6 +147,88 @@ public class QuantStrategyVersionService {
         if (quantStrategyVersionDao.updateById(version) != 1) {
             return ResponseDTO.userErrorParam("模拟验证登记失败，请刷新后重试");
         }
+        governanceAuditService.syncLifecycle(employeeId, version, "PAPER", version.getValidationNote());
+        governanceAuditService.record(employeeId, "PAPER_VALIDATION_APPROVE", versionId,
+                before, versionSnapshot(version), comment.trim());
+        return ResponseDTO.ok();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseDTO<String> beginHistoricalValidation(Long employeeId, Long versionId) {
+        QuantStrategyVersionEntity version = quantStrategyVersionDao.selectById(versionId);
+        if (version == null) return ResponseDTO.userErrorParam("策略版本不存在");
+        if (Boolean.TRUE.equals(version.getActiveFlag())) {
+            return ResponseDTO.userErrorParam("当前正式版本不能直接重新验证，请复制为新版本后执行");
+        }
+        if (VALIDATION_DEMOTED.equals(version.getValidationStatus())) {
+            return ResponseDTO.userErrorParam("已正式降级版本已冻结；如需重用请复制为新版本后重新验证");
+        }
+        if (VALIDATION_RUNNING.equals(version.getValidationStatus())) {
+            return ResponseDTO.userErrorParam("该策略版本已有历史滚动验证正在运行");
+        }
+        Map<String, Object> before = versionSnapshot(version);
+        version.setValidationStatus(VALIDATION_RUNNING);
+        version.setValidationTime(LocalDateTime.now().withNano(0));
+        version.setValidationNote("组合滚动验证运行中");
+        version.setUpdateTime(LocalDateTime.now());
+        quantStrategyVersionDao.updateById(version);
+        governanceAuditService.syncLifecycle(employeeId, version, "TESTING", version.getValidationNote());
+        governanceAuditService.record(employeeId, "HISTORICAL_VALIDATION_START", versionId,
+                before, versionSnapshot(version), version.getValidationNote());
+        return ResponseDTO.ok();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void markHistoricalValidationFailed(Long employeeId, Long versionId, String reason) {
+        QuantStrategyVersionEntity version = quantStrategyVersionDao.selectById(versionId);
+        if (version == null || !VALIDATION_RUNNING.equals(version.getValidationStatus())) return;
+        Map<String, Object> before = versionSnapshot(version);
+        version.setValidationStatus(VALIDATION_FAILED);
+        version.setValidationTime(LocalDateTime.now().withNano(0));
+        version.setValidationNote("滚动验证未完成：" + reason);
+        version.setUpdateTime(LocalDateTime.now());
+        quantStrategyVersionDao.updateById(version);
+        governanceAuditService.syncLifecycle(employeeId, version, "TESTING", version.getValidationNote());
+        governanceAuditService.record(employeeId, "HISTORICAL_VALIDATION_FAILED", versionId,
+                before, versionSnapshot(version), reason);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseDTO<String> demote(Long employeeId, Long versionId, Long fallbackVersionId, String reason) {
+        if (employeeId == null) return ResponseDTO.userErrorParam("无法获取当前登录用户");
+        String normalizedReason = reason == null ? "" : reason.trim();
+        if (normalizedReason.length() < 10 || normalizedReason.length() > 500) {
+            return ResponseDTO.userErrorParam("降级原因需要10至500个字符");
+        }
+        QuantStrategyVersionEntity current = quantStrategyVersionDao.selectById(versionId);
+        if (current == null || !Boolean.TRUE.equals(current.getActiveFlag())) {
+            return ResponseDTO.userErrorParam("只能降级当前正式启用版本");
+        }
+        if (fallbackVersionId == null || versionId.equals(fallbackVersionId)) {
+            return ResponseDTO.userErrorParam("必须选择不同的已验证回退版本");
+        }
+        QuantStrategyVersionEntity fallback = quantStrategyVersionDao.selectById(fallbackVersionId);
+        if (fallback == null || Boolean.TRUE.equals(fallback.getActiveFlag())
+                || !VALIDATION_PAPER_VALIDATED.equals(fallback.getValidationStatus())) {
+            return ResponseDTO.userErrorParam("回退版本必须已完成模拟验证且当前未启用");
+        }
+        Map<String, Object> before = transitionSnapshot(current, java.util.Collections.singletonList(fallback));
+        LocalDateTime now = LocalDateTime.now().withNano(0);
+        current.setActiveFlag(false);
+        current.setValidationStatus(VALIDATION_DEMOTED);
+        current.setValidationTime(now);
+        current.setValidationNote("正式降级：" + normalizedReason);
+        current.setUpdateTime(now);
+        fallback.setActiveFlag(true);
+        fallback.setUpdateTime(now);
+        quantStrategyVersionDao.updateById(current);
+        quantStrategyVersionDao.updateById(fallback);
+        quantFactorConfigService.applyVersion(fallback);
+        governanceAuditService.syncLifecycle(employeeId, current, "RETIRED", current.getValidationNote());
+        governanceAuditService.syncLifecycle(employeeId, fallback, "ACTIVE",
+                "由版本#" + versionId + "正式降级后回退启用");
+        governanceAuditService.record(employeeId, "STRATEGY_DEMOTE", versionId,
+                before, transitionSnapshot(current, java.util.Collections.singletonList(fallback)), normalizedReason);
         return ResponseDTO.ok();
     }
 
@@ -228,15 +340,86 @@ public class QuantStrategyVersionService {
             version.setActivationBlockReason("最近一次滚动验证未通过，后端禁止启用；人工确认不能绕过失败证据");
         } else if (VALIDATION_LEGACY_ACTIVE.equals(status)) {
             version.setActivationBlockReason("历史版本缺少可追溯验证证据，请重新执行组合滚动验证后再启用");
+        } else if (VALIDATION_RUNNING.equals(status)) {
+            version.setActivationBlockReason("该版本正在执行组合滚动验证，请等待任务结束");
+        } else if (VALIDATION_DEMOTED.equals(status)) {
+            version.setActivationBlockReason("该版本已正式降级并冻结，不能再次启用；如需重用请复制为新版本重新验证");
         } else {
             version.setActivationBlockReason("该版本尚未通过组合滚动验证，请先在个股决策中心选择该版本执行滚动验证");
         }
+    }
+
+    private void decorateGovernanceStatus(QuantStrategyVersionEntity version,
+            net.lab1024.sa.admin.module.business.quant.decision.domain.vo.ResearchPromotionReadinessVO readiness) {
+        if (Boolean.TRUE.equals(version.getActiveFlag())) {
+            setGovernance(version, "PROMOTED", "已正式启用", "当前生产冠军");
+            return;
+        }
+        String validation = version.getValidationStatus() == null
+                ? VALIDATION_UNVALIDATED : version.getValidationStatus();
+        if (VALIDATION_DEMOTED.equals(validation)) {
+            setGovernance(version, "DEMOTED", "已正式降级", version.getValidationNote());
+        } else if (VALIDATION_RUNNING.equals(validation)) {
+            setGovernance(version, "HISTORICAL_VALIDATING", "历史验证中", version.getValidationNote());
+        } else if (VALIDATION_FAILED.equals(validation)) {
+            setGovernance(version, "HISTORICAL_FAILED", "历史验证失败", version.getValidationNote());
+        } else if (VALIDATION_PAPER_VALIDATED.equals(validation)) {
+            setGovernance(version, "READY_FOR_PROMOTION", "待正式启用", "模拟验证已登记，等待人工执行正式切换");
+        } else if (VALIDATION_READY_FOR_PAPER.equals(validation)) {
+            if (readiness != null && version.getVersionId().equals(readiness.getStrategyVersionId())) {
+                setGovernance(version, readiness.getGovernanceStage(), readiness.getGovernanceStageLabel(), readiness.getNote());
+            } else {
+                setGovernance(version, "WAITING_FORWARD", "等待前向证据", "滚动验证已通过，需建立同版本冻结前向证据");
+            }
+        } else {
+            setGovernance(version, "DRAFT", "草稿", version.getValidationNote());
+        }
+    }
+
+    private void setGovernance(QuantStrategyVersionEntity version, String status, String label, String reason) {
+        version.setGovernanceStatus(status);
+        version.setGovernanceStatusLabel(label);
+        version.setGovernanceReason(reason);
+    }
+
+    private String lifecycleState(QuantStrategyVersionEntity version) {
+        if (Boolean.TRUE.equals(version.getActiveFlag())) return "ACTIVE";
+        if (VALIDATION_DEMOTED.equals(version.getValidationStatus())) return "RETIRED";
+        if (VALIDATION_READY_FOR_PAPER.equals(version.getValidationStatus())
+                || VALIDATION_PAPER_VALIDATED.equals(version.getValidationStatus())) return "PAPER";
+        return "TESTING";
+    }
+
+    private Map<String, Object> versionSnapshot(QuantStrategyVersionEntity version) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (version == null) return result;
+        result.put("versionId", version.getVersionId());
+        result.put("versionName", version.getVersionName());
+        result.put("activeFlag", version.getActiveFlag());
+        result.put("validationStatus", version.getValidationStatus());
+        result.put("validationRunId", version.getValidationRunId());
+        result.put("validationTime", version.getValidationTime());
+        result.put("validationNote", version.getValidationNote());
+        return result;
+    }
+
+    private Map<String, Object> transitionSnapshot(QuantStrategyVersionEntity target,
+                                                    List<QuantStrategyVersionEntity> related) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("target", versionSnapshot(target));
+        List<Map<String, Object>> versions = new ArrayList<>();
+        if (related != null) for (QuantStrategyVersionEntity item : related) versions.add(versionSnapshot(item));
+        result.put("relatedVersions", versions);
+        return result;
     }
 
     public ResponseDTO<String> delete(Long versionId) {
         QuantStrategyVersionEntity version = quantStrategyVersionDao.selectById(versionId);
         if (version == null) return ResponseDTO.ok();
         if (Boolean.TRUE.equals(version.getActiveFlag())) return ResponseDTO.userErrorParam("当前启用版本不能删除");
+        if (VALIDATION_DEMOTED.equals(version.getValidationStatus())) {
+            return ResponseDTO.userErrorParam("已正式降级版本属于治理审计证据，不能删除；如需重用请复制为新版本");
+        }
         quantStrategyVersionDao.deleteById(versionId);
         return ResponseDTO.ok();
     }

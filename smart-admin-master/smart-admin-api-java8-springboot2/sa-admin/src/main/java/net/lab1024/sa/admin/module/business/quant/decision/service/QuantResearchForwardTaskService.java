@@ -3,6 +3,7 @@ package net.lab1024.sa.admin.module.business.quant.decision.service;
 import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.ResearchChampionForwardResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.ResearchChampionForwardTaskStatusVO;
+import net.lab1024.sa.admin.module.business.quant.decision.job.QuantLongTaskLimits;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
@@ -29,6 +30,7 @@ public class QuantResearchForwardTaskService {
     private volatile LocalDateTime startTime;
     private volatile LocalDateTime finishTime;
     private volatile ResearchChampionForwardResultVO result;
+    private volatile boolean shuttingDown;
 
     public synchronized boolean startAsync(Long employeeId) {
         if (running) return false;
@@ -50,9 +52,13 @@ public class QuantResearchForwardTaskService {
             value.setMessage(running ? "其他用户正在执行冻结研究前向检查" : "尚未执行冻结研究前向检查");
             return value;
         }
+        boolean timedOut = QuantLongTaskLimits.isBackgroundTaskTimedOut(running, startTime, LocalDateTime.now());
         value.setRunning(running);
-        value.setStatus(status);
-        value.setMessage(message);
+        value.setStatus(timedOut ? "TIMEOUT" : status);
+        value.setMessage(timedOut
+                ? "冻结研究冠军前向检查已运行超过" + QuantLongTaskLimits.BACKGROUND_TASK_TIMEOUT_MINUTES
+                + "分钟，任务仍在执行，请检查数据库和计算日志"
+                : message);
         value.setStartTime(startTime);
         value.setFinishTime(finishTime);
         value.setResult(result);
@@ -72,18 +78,31 @@ public class QuantResearchForwardTaskService {
                         : StringUtils.defaultIfBlank(response.getMsg(), "冻结研究前向检查失败");
             }
         } catch (Exception exception) {
-            status = "FAILED";
-            message = StringUtils.abbreviate(StringUtils.defaultIfBlank(
-                    exception.getMessage(), exception.getClass().getSimpleName()), 500);
-            log.error("冻结研究冠军前向检查失败，employeeId={}", employeeId, exception);
+            if (!shuttingDown) {
+                status = "FAILED";
+                message = StringUtils.abbreviate(StringUtils.defaultIfBlank(
+                        exception.getMessage(), exception.getClass().getSimpleName()), 500);
+                log.error("冻结研究冠军前向检查失败，employeeId={}", employeeId, exception);
+            }
         } finally {
             finishTime = LocalDateTime.now();
+            if (shuttingDown) {
+                status = "PAUSED";
+                message = "服务关闭，冻结研究前向检查已中断；重启后请人工重新运行";
+            }
             running = false;
         }
     }
 
     @PreDestroy
-    public void shutdown() {
+    public synchronized void shutdown() {
+        shuttingDown = true;
         executor.shutdownNow();
+        if (running) {
+            status = "PAUSED";
+            message = "服务关闭，冻结研究前向检查已中断；重启后请人工重新运行";
+            finishTime = LocalDateTime.now();
+            running = false;
+        }
     }
 }

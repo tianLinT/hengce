@@ -12,6 +12,8 @@ public class RollingBacktestResultVO {
     private Long runId;
     private Long strategyVersionId;
     private String strategyVersionName;
+    /** 本次全部窗口实际使用的统一因子配置指纹。 */
+    private String factorConfigFingerprint;
     private String poolDescription;
     private Integer securityCount;
     private String benchmarkCode;

@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantStrategyVersionDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidateForwardValidationVO;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantCandidateForwardValidationService;
+import net.lab1024.sa.admin.module.business.quant.decision.service.QuantStrategyVersionService;
 import net.lab1024.sa.admin.module.business.quant.market.client.AkshareMarketDataClient;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceHealthService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataSourceRepresentativeProbeService;
@@ -104,6 +105,9 @@ public class QuantMonitorService {
         String scope = form.getStrategyScope().toUpperCase();
         String state = form.getStrategyState().toUpperCase();
         if (!Arrays.asList("FACTOR_VERSION", "CUSTOM").contains(scope)) return ResponseDTO.userErrorParam("策略范围不正确");
+        if ("FACTOR_VERSION".equals(scope)) {
+            return ResponseDTO.userErrorParam("因子策略版本状态由验证、启用和降级证据自动维护，请在因子配置页执行对应操作");
+        }
         if (!STATES.contains(state)) return ResponseDTO.userErrorParam("策略状态不正确");
         syncStrategyLifecycles(employeeId, true);
         QuantStrategyLifecycleEntity lifecycle = lifecycleDao.selectOne(new LambdaQueryWrapper<QuantStrategyLifecycleEntity>()
@@ -274,15 +278,18 @@ public class QuantMonitorService {
         }
         for (QuantStrategyVersionEntity version : strategyVersionDao.selectList(new LambdaQueryWrapper<QuantStrategyVersionEntity>()
                 .orderByDesc(QuantStrategyVersionEntity::getVersionId))) {
+            String lifecycleState = strategyLifecycleState(version);
             ensureLifecycle(employeeId, "FACTOR_VERSION", version.getVersionId(), version.getVersionName(),
-                    Boolean.TRUE.equals(version.getActiveFlag()) ? "ACTIVE" : "TESTING");
+                    lifecycleState, version.getValidationNote() == null
+                            ? "系统按策略版本证据同步状态" : version.getValidationNote(), true);
         }
         for (QuantStrategyEntity strategy : strategyDao.selectList(new LambdaQueryWrapper<QuantStrategyEntity>()
                 .eq(QuantStrategyEntity::getEmployeeId, employeeId)
                 .eq(QuantStrategyEntity::getDeletedFlag, false)
                 .orderByDesc(QuantStrategyEntity::getStrategyId))) {
             ensureLifecycle(employeeId, "CUSTOM", strategy.getStrategyId(), strategy.getStrategyName(),
-                    Boolean.TRUE.equals(strategy.getEnabledFlag()) ? "PAPER" : "PAUSED");
+                    Boolean.TRUE.equals(strategy.getEnabledFlag()) ? "PAPER" : "PAUSED",
+                    "系统首次纳入运行监控", false);
         }
     }
 
@@ -301,24 +308,44 @@ public class QuantMonitorService {
         }
     }
 
-    private void ensureLifecycle(Long employeeId, String scope, Long refId, String name, String initialState) {
-        Long count = lifecycleDao.selectCount(new LambdaQueryWrapper<QuantStrategyLifecycleEntity>()
+    private void ensureLifecycle(Long employeeId, String scope, Long refId, String name,
+                                 String expectedState, String reason, boolean authoritative) {
+        QuantStrategyLifecycleEntity lifecycle = lifecycleDao.selectOne(new LambdaQueryWrapper<QuantStrategyLifecycleEntity>()
                 .eq(QuantStrategyLifecycleEntity::getEmployeeId, employeeId)
                 .eq(QuantStrategyLifecycleEntity::getStrategyScope, scope)
-                .eq(QuantStrategyLifecycleEntity::getStrategyRefId, refId));
-        if (count > 0) return;
-        QuantStrategyLifecycleEntity lifecycle = new QuantStrategyLifecycleEntity();
+                .eq(QuantStrategyLifecycleEntity::getStrategyRefId, refId).last("LIMIT 1"));
+        if (lifecycle != null) {
+            if (!authoritative || expectedState.equals(lifecycle.getStrategyState())) return;
+            lifecycle.setStrategyState(expectedState);
+            lifecycle.setStateReason(reason);
+            lifecycle.setChangedBy(employeeId);
+            lifecycle.setStateChangedTime(LocalDateTime.now());
+            lifecycle.setUpdateTime(LocalDateTime.now());
+            lifecycleDao.updateById(lifecycle);
+            return;
+        }
+        lifecycle = new QuantStrategyLifecycleEntity();
         lifecycle.setEmployeeId(employeeId);
         lifecycle.setStrategyScope(scope);
         lifecycle.setStrategyRefId(refId);
         lifecycle.setStrategyName(name);
-        lifecycle.setStrategyState(initialState);
-        lifecycle.setStateReason("系统首次纳入运行监控");
+        lifecycle.setStrategyState(expectedState);
+        lifecycle.setStateReason(reason);
         lifecycle.setChangedBy(employeeId);
         lifecycle.setStateChangedTime(LocalDateTime.now());
         lifecycle.setCreateTime(LocalDateTime.now());
         lifecycle.setUpdateTime(LocalDateTime.now());
         lifecycleDao.insert(lifecycle);
+    }
+
+    private String strategyLifecycleState(QuantStrategyVersionEntity version) {
+        if (Boolean.TRUE.equals(version.getActiveFlag())) return "ACTIVE";
+        if (QuantStrategyVersionService.VALIDATION_DEMOTED.equals(version.getValidationStatus())) return "RETIRED";
+        if (QuantStrategyVersionService.VALIDATION_READY_FOR_PAPER.equals(version.getValidationStatus())
+                || QuantStrategyVersionService.VALIDATION_PAPER_VALIDATED.equals(version.getValidationStatus())) {
+            return "PAPER";
+        }
+        return "TESTING";
     }
 
     private String buildReportSummary(QuantMonitorOverviewVO overview,

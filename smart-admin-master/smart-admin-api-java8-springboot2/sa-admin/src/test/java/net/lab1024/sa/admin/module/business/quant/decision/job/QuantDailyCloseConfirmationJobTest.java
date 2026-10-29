@@ -1,6 +1,7 @@
 package net.lab1024.sa.admin.module.business.quant.decision.job;
 
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
+import net.lab1024.sa.admin.module.business.quant.monitor.service.QuantTaskRunRecorder;
 import net.lab1024.sa.admin.module.business.quant.strategy.service.QuantStrategyCloseSignalService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,9 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 
 @ExtendWith(MockitoExtension.class)
@@ -28,6 +32,7 @@ class QuantDailyCloseConfirmationJobTest {
     @Mock private QuantCandidateDailySnapshotJob candidateSnapshotJob;
     @Mock private QuantCandidateOutcomeFillJob outcomeFillJob;
     @Mock private QuantStrategyCloseSignalService closeSignalService;
+    @Mock private QuantTaskRunRecorder taskRunRecorder;
     @InjectMocks private QuantDailyCloseConfirmationJob job;
 
     @BeforeEach
@@ -35,6 +40,7 @@ class QuantDailyCloseConfirmationJobTest {
         QuantStrategyCloseSignalService.Summary summary = new QuantStrategyCloseSignalService.Summary();
         summary.setMessage("收盘策略信号：生成或更新2条，失败0条");
         lenient().when(closeSignalService.generate(any(LocalDate.class))).thenReturn(summary);
+        lenient().when(taskRunRecorder.begin(anyString(), anyString())).thenReturn(101L, 102L);
     }
 
     @Test
@@ -45,6 +51,7 @@ class QuantDailyCloseConfirmationJobTest {
 
         assertTrue(result.contains("收盘确认暂停"));
         verifyNoInteractions(candidateSnapshotJob, outcomeFillJob, closeSignalService);
+        verify(taskRunRecorder).finish(eq(101L), eq("PAUSED"), eq(0), eq(0), eq(0), contains("日K尚未就绪"));
     }
 
     @Test
@@ -59,6 +66,8 @@ class QuantDailyCloseConfirmationJobTest {
         verify(candidateSnapshotJob).run("2000");
         verify(closeSignalService).generate(LocalDate.now());
         verify(outcomeFillJob).run("2000");
+        verify(taskRunRecorder).finish(eq(102L), eq("SUCCESS"), eq(2), eq(2), eq(0), contains("扫描2条"));
+        verify(taskRunRecorder).finish(eq(101L), eq("SUCCESS"), eq(3), eq(3), eq(0), contains("收盘确认完成"));
     }
 
     @Test
@@ -71,6 +80,8 @@ class QuantDailyCloseConfirmationJobTest {
 
         assertTrue(result.contains("收盘确认完成"));
         verify(outcomeFillJob).run("2000");
+        verify(taskRunRecorder).finish(eq(102L), eq("SUCCESS"), eq(10), eq(8), eq(0), contains("失败0条"));
+        verify(taskRunRecorder).finish(eq(101L), eq("SUCCESS"), eq(3), eq(3), eq(0), contains("收盘确认完成"));
     }
 
     @Test
@@ -83,6 +94,8 @@ class QuantDailyCloseConfirmationJobTest {
 
         assertTrue(result.contains("收盘确认完成"));
         verify(outcomeFillJob).run("2000");
+        verify(taskRunRecorder).finish(eq(102L), eq("PARTIAL_SUCCESS"), eq(20), eq(10), eq(10), contains("失败10条"));
+        verify(taskRunRecorder).finish(eq(101L), eq("PARTIAL_SUCCESS"), eq(3), eq(2), eq(1), contains("收盘确认完成"));
     }
 
     @Test
@@ -110,6 +123,7 @@ class QuantDailyCloseConfirmationJobTest {
         assertTrue(result.contains("连续2次未成功"));
         verify(candidateSnapshotJob, times(2)).run("2000");
         verifyNoInteractions(outcomeFillJob, closeSignalService);
+        verify(taskRunRecorder).finish(eq(101L), eq("FAILED"), eq(3), eq(0), eq(1), contains("未生成候选"));
     }
 
     @Test
@@ -126,6 +140,7 @@ class QuantDailyCloseConfirmationJobTest {
         assertTrue(result.contains("收盘策略信号失败"));
         verify(closeSignalService, times(2)).generate(LocalDate.now());
         verify(outcomeFillJob).run("2000");
+        verify(taskRunRecorder).finish(eq(101L), eq("PARTIAL_SUCCESS"), eq(3), eq(2), eq(1), contains("收盘策略信号失败"));
     }
 
     @Test

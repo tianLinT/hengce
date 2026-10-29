@@ -15,6 +15,9 @@ public class QuantMlTrainingStatusVO {
     private String unavailableReason;
     private boolean running;
     private boolean success;
+    /** IDLE / RUNNING / TIMEOUT / SUCCESS / FAILED / PAUSED。 */
+    private String status;
+    private Integer maxRunMinutes;
     private String mode;
     private LocalDate startDate;
     private LocalDate endDate;

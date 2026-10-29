@@ -80,6 +80,26 @@ class QuantFactorLayerValidationTaskServiceTest {
         awaitFinished(9L);
     }
 
+    @Test
+    void shutdownMustExposePausedInsteadOfFalseSuccess() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(validationService.validate(any(FactorLayerValidationForm.class), eq(11L))).thenAnswer(invocation -> {
+            entered.countDown();
+            release.await(5, TimeUnit.SECONDS);
+            return ResponseDTO.ok(new FactorLayerValidationResultVO());
+        });
+
+        assertTrue(taskService.startAsync(new FactorLayerValidationForm(), 11L));
+        assertTrue(entered.await(1, TimeUnit.SECONDS));
+        taskService.shutdown();
+
+        FactorLayerValidationTaskStatusVO status = taskService.getStatus(11L);
+        assertFalse(status.isRunning());
+        assertEquals("PAUSED", status.getStatus());
+        assertTrue(status.getMessage().contains("服务关闭"));
+    }
+
     private FactorLayerValidationTaskStatusVO awaitFinished(Long employeeId) throws Exception {
         for (int i = 0; i < 100; i++) {
             FactorLayerValidationTaskStatusVO status = taskService.getStatus(employeeId);

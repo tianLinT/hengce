@@ -184,12 +184,7 @@ public class QuantCandidateRankSnapshotService {
                                    int selectedIndustryCount, int industrySelectedCount,
                                    Integer diversifiedDisplayRank, BigDecimal minimumAverageAmount20) {
         Map<String, Object> normalized = new LinkedHashMap<>();
-        putNormalized(normalized, "TREND", candidate.getTrendScore(), candidate.getTrendMaxScore());
-        putNormalized(normalized, "MOMENTUM", candidate.getMomentumScore(), candidate.getMomentumMaxScore());
-        putNormalized(normalized, "VOLUME", candidate.getVolumeScore(), candidate.getVolumeMaxScore());
-        putNormalized(normalized, "RISK", candidate.getRiskScore(), candidate.getRiskMaxScore());
-        putNormalized(normalized, "STABILITY", candidate.getStabilityScore(), candidate.getStabilityMaxScore());
-        putNormalized(normalized, "FUNDAMENTAL", candidate.getFundamentalScore(), candidate.getFundamentalMaxScore());
+        normalized.putAll(QuantScoringEvidenceNormalizer.fromCandidate(candidate));
         Map<String, Object> ranking = new LinkedHashMap<>();
         ranking.put("fm", fullMarketComparable);
         ranking.put("mr", candidate.getStabilityRank());
@@ -249,12 +244,6 @@ public class QuantCandidateRankSnapshotService {
                 ? "通过候选池上市、状态、行情新鲜度、历史长度、流动性和数据质量门禁"
                 : "已有持仓仅保留用于减仓、止损和退出管理，不具备新增买入资格");
         return admission;
-    }
-
-    private void putNormalized(Map<String, Object> target, String code, Integer score, Integer maximum) {
-        if (score == null || maximum == null || maximum <= 0) return;
-        int value = (int) Math.round(score * 100D / maximum);
-        target.put(code, Math.max(0, Math.min(100, value)));
     }
 
     public RankingAuditResult loadRankingAudit(Long ownerId, Long strategyVersionId, String securityType,

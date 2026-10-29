@@ -19,6 +19,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.PreDestroy;
+import javax.annotation.PostConstruct;
 import javax.annotation.Resource;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -58,6 +59,16 @@ public class QuantPatternStratifiedSampleService {
     private volatile QuantPatternSampleTaskEntity currentTask;
     private volatile boolean pauseRequested;
     private volatile boolean paused;
+
+    @PostConstruct
+    public void recoverInterruptedTasks() {
+        try {
+            int recovered = taskDao.markInterruptedTasksPaused("服务重启，任务已暂停；可从未处理标的继续执行");
+            if (recovered > 0) log.warn("服务启动时将{}个行业均衡样本任务恢复为可继续状态", recovered);
+        } catch (RuntimeException exception) {
+            log.warn("恢复行业均衡样本中断任务失败：{}", exception.getMessage());
+        }
+    }
 
     public ResponseDTO<QuantPatternSamplePreviewVO> preview(Integer targetCount, LocalDate sampleDate, String ruleVersion) {
         int target = safeTarget(targetCount);
@@ -143,7 +154,15 @@ public class QuantPatternStratifiedSampleService {
     }
 
     public synchronized ResponseDTO<String> resume() {
-        if (running.get() || !paused || currentTask == null) return ResponseDTO.userErrorParam("当前没有可继续的暂停任务");
+        if (running.get() || currentTask == null
+                || !(paused || "PAUSED".equalsIgnoreCase(currentTask.getTaskStatus()))) {
+            return ResponseDTO.userErrorParam("当前没有可继续的暂停任务");
+        }
+        List<QuantPatternSampleMemberEntity> pending = memberDao.selectPendingByTask(currentTask.getTaskId());
+        if (pending == null || pending.isEmpty()) return ResponseDTO.userErrorParam("暂停任务没有待处理标的");
+        queue.clear();
+        queue.addAll(pending);
+        paused = true;
         submit(true);
         return ResponseDTO.ok("行业均衡样本任务已继续");
     }
@@ -193,9 +212,11 @@ public class QuantPatternStratifiedSampleService {
             return vo;
         }
         copyStatus(vo, task);
+        boolean persistedPaused = "PAUSED".equalsIgnoreCase(task.getTaskStatus());
+        if (persistedPaused) paused = true;
         vo.setRunning(running.get());
-        vo.setPaused(paused);
-        vo.setCanResume(paused && !running.get());
+        vo.setPaused(paused || persistedPaused);
+        vo.setCanResume((paused || persistedPaused) && !running.get());
         vo.setCanRetry(!running.get() && task.getFailedCount() != null && task.getFailedCount() > 0);
         return vo;
     }
@@ -374,5 +395,17 @@ public class QuantPatternStratifiedSampleService {
     private boolean isUnknownIndustry(String value) { String s = StringUtils.trimToEmpty(value); return s.isEmpty() || "其他".equals(s) || "其它".equals(s) || "未知".equals(s) || "未分类".equals(s) || "待补充".equals(s); }
 
     @PreDestroy
-    public void shutdown() { executor.shutdownNow(); }
+    public void shutdown() {
+        if (running.get() && currentTask != null) {
+            pauseRequested = true;
+            paused = true;
+            currentTask.setTaskStatus("PAUSED");
+            currentTask.setCurrentSymbol(null);
+            currentTask.setMessage("服务关闭，任务已暂停；重启后可继续执行");
+            currentTask.setFinishTime(null);
+            currentTask.setUpdateTime(LocalDateTime.now());
+            persistTask();
+        }
+        executor.shutdownNow();
+    }
 }

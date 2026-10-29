@@ -8,6 +8,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.ResearchCha
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -28,6 +29,9 @@ class QuantResearchEvidenceChecksumTest {
         FactorLayerValidationResultVO restored = JSON.parseObject(
                 JSON.toJSONString(result), FactorLayerValidationResultVO.class);
         assertTrue(QuantResearchEvidenceChecksum.verifyBaseline(form, restored).valid);
+        result.getExperimentContext().setDataCutoffDate(LocalDate.of(2026, 10, 26));
+        assertFalse(QuantResearchEvidenceChecksum.verifyBaseline(form, result).valid);
+        result.getExperimentContext().setDataCutoffDate(LocalDate.of(2026, 10, 27));
         result.setConclusion("TAMPERED");
         assertFalse(QuantResearchEvidenceChecksum.verifyBaseline(form, result).valid);
         result.setConclusion("READY_FOR_FORWARD");
@@ -72,6 +76,14 @@ class QuantResearchEvidenceChecksumTest {
         result.setStrategyVersionId(7L);
         result.setEndDate(LocalDate.of(2026, 10, 27));
         result.setConclusion("READY_FOR_FORWARD");
+        FactorLayerValidationResultVO.ExperimentContextVO context =
+                new FactorLayerValidationResultVO.ExperimentContextVO();
+        context.setProtocolVersion(QuantFactorExperimentContextFactory.PROTOCOL_VERSION);
+        context.setMethodVersion(QuantFactorLayerValidationService.METHOD_VERSION);
+        context.setStrategyVersionId(7L);
+        context.setDataCutoffDate(LocalDate.of(2026, 10, 27));
+        context.setGeneratedTime(LocalDateTime.of(2026, 10, 29, 15, 0));
+        result.setExperimentContext(context);
         FactorLayerValidationResultVO.TechnicalChallengerValidationVO challenger =
                 new FactorLayerValidationResultVO.TechnicalChallengerValidationVO();
         FactorLayerValidationResultVO.TechnicalChallengerHoldoutVO frozen =

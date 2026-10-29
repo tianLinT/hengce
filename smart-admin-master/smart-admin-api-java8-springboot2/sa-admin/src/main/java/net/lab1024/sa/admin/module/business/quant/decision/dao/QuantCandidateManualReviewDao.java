@@ -34,6 +34,13 @@ public interface QuantCandidateManualReviewDao extends BaseMapper<QuantCandidate
                                                               @Param("quoteDate") LocalDate quoteDate);
 
     @Select("SELECT * FROM t_quant_candidate_manual_review WHERE employee_id=#{employeeId} " +
+            "AND security_type=#{securityType} AND quote_date=#{quoteDate} AND security_id=#{securityId} LIMIT 1")
+    QuantCandidateManualReviewEntity selectOneByKey(@Param("employeeId") Long employeeId,
+                                                     @Param("securityType") String securityType,
+                                                     @Param("quoteDate") LocalDate quoteDate,
+                                                     @Param("securityId") Long securityId);
+
+    @Select("SELECT * FROM t_quant_candidate_manual_review WHERE employee_id=#{employeeId} " +
             "AND security_type=#{securityType} AND quote_date >= #{startDate} ORDER BY quote_date, review_id")
     List<QuantCandidateManualReviewEntity> selectByDateRange(@Param("employeeId") Long employeeId,
                                                               @Param("securityType") String securityType,

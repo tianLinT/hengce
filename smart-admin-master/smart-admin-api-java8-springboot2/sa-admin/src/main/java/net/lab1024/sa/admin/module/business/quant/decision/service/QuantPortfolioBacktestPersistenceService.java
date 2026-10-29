@@ -1,8 +1,10 @@
 package net.lab1024.sa.admin.module.business.quant.decision.service;
 
 import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONObject;
 import net.lab1024.sa.admin.module.business.quant.decision.dao.QuantPortfolioBacktestRunDao;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioBacktestHoldingEntity;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFactorConfigEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioBacktestOrderEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioBacktestRunEntity;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantPortfolioBacktestSnapshotEntity;
@@ -41,8 +43,9 @@ public class QuantPortfolioBacktestPersistenceService {
 
     /** 使用独立短事务批量保存一次完整的组合回测结果。 */
     @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = Exception.class)
-    public void persist(Long employeeId, PortfolioBacktestForm form, PortfolioBacktestResultVO result) {
-        QuantPortfolioBacktestRunEntity run = buildRun(employeeId, form, result);
+    public void persist(Long employeeId, PortfolioBacktestForm form, QuantFactorConfigEntity config,
+                        PortfolioBacktestResultVO result) {
+        QuantPortfolioBacktestRunEntity run = buildRun(employeeId, form, config, result);
         runDao.insert(run);
         result.setRunId(run.getRunId());
         saveOrders(run.getRunId(), result.getOrders());
@@ -50,7 +53,9 @@ public class QuantPortfolioBacktestPersistenceService {
         saveHoldings(run.getRunId(), result.getHoldings());
     }
 
-    private QuantPortfolioBacktestRunEntity buildRun(Long employeeId, PortfolioBacktestForm form, PortfolioBacktestResultVO result) {
+    private QuantPortfolioBacktestRunEntity buildRun(Long employeeId, PortfolioBacktestForm form,
+                                                      QuantFactorConfigEntity config,
+                                                      PortfolioBacktestResultVO result) {
         QuantPortfolioBacktestRunEntity run = new QuantPortfolioBacktestRunEntity();
         run.setEmployeeId(employeeId); run.setStrategyVersionId(form.getStrategyVersionId());
         run.setStrategyVersionName(result.getStrategyVersionName()); run.setPoolType(form.getPoolType());
@@ -70,7 +75,11 @@ public class QuantPortfolioBacktestPersistenceService {
         run.setBenchmarkReturnPct(result.getBenchmarkReturnPct()); run.setExcessReturnPct(result.getExcessReturnPct());
         run.setBenchmarkNote(result.getBenchmarkNote()); run.setIndustryConcentrationStatus(result.getIndustryConcentrationStatus());
         run.setExecutionAuditNote(result.getExecutionAuditNote());
-        run.setParametersJson(JSON.toJSONString(form)); run.setCreateTime(LocalDateTime.now());
+        JSONObject parameters = (JSONObject) JSON.toJSON(form);
+        parameters.put("strategyConfig", config);
+        parameters.put("factorConfigFingerprint", result.getFactorConfigFingerprint());
+        parameters.put("dataCutoffDate", result.getDataCutoffDate());
+        run.setParametersJson(parameters.toJSONString()); run.setCreateTime(LocalDateTime.now());
         return run;
     }
 

@@ -13,6 +13,7 @@ public class ResearchPromotionReadinessVO {
     private String protocolVersion = "FROZEN_PROMOTION_REVIEW_V1";
     private Long baselineValidationRunId;
     private Long forwardRunId;
+    private Long strategyVersionId;
     private String readinessStatus;
     private String readinessStatusLabel;
     /** WAITING_FORWARD / FORWARD_OBSERVING / PENDING_REVIEW / FORWARD_BLOCKED / REJECTED / LIMITED_TRIAL_APPROVED / EVIDENCE_INVALID。 */

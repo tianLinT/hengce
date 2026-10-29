@@ -172,7 +172,7 @@
         </div>
         <a-alert type="info" show-icon :message="forwardObservation.note || '前向样本只用于观察，不作为自动调参依据。'" />
       </section>
-      <section v-if="researchForwardLoaded" class="forward-readiness-panel research-forward-panel">
+      <section v-if="researchForwardLoaded || researchForwardLoading || !['IDLE', 'SUCCESS'].includes(researchForwardTaskStatus.status)" class="forward-readiness-panel research-forward-panel">
         <header>
           <div class="forward-panel-heading">
             <strong>冻结研究冠军前向检查</strong>
@@ -190,6 +190,14 @@
             <a-button size="small" :loading="researchForwardLoading" @click="startResearchForward"><PlayCircleOutlined />运行检查</a-button>
           </a-space>
         </header>
+        <a-alert
+          v-if="researchForwardTaskStatus.status && !['IDLE', 'SUCCESS'].includes(researchForwardTaskStatus.status)"
+          class="research-forward-legacy-alert"
+          show-icon
+          :type="backgroundTaskAlertType(researchForwardTaskStatus.status)"
+          :message="backgroundTaskStatusText(researchForwardTaskStatus.status)"
+          :description="researchForwardTaskStatus.message || '正在读取冻结研究前向检查状态'"
+        />
         <a-alert
           v-if="isLegacyResearchForward(researchForward)"
           class="research-forward-legacy-alert"
@@ -518,6 +526,7 @@
           </template>
           <template v-else-if="column.dataIndex === 'validationStatus'">
             <div class="version-status-tags">
+              <a-tag :color="governanceColor(record.governanceStatus)">{{ record.governanceStatusLabel || '草稿' }}</a-tag>
               <a-tag :color="validationColor(record.validationStatus)">{{ validationLabel(record.validationStatus) }}</a-tag>
               <a-tag v-for="risk in record.evidenceRiskTags || []" :key="risk" :color="riskTagColor(risk)">{{ risk }}</a-tag>
             </div>
@@ -544,10 +553,11 @@
               <a-button type="link" size="small" @click="loadVersion(record)">载入参数</a-button>
               <a-button v-if="!record.activeFlag && record.validationStatus === 'READY_FOR_PAPER'" type="link" size="small" @click="openPaperValidation(record)">登记模拟验证</a-button>
               <a-tooltip v-if="!record.activeFlag" :title="record.activationBlockReason || '模拟验证已登记，可正式启用'">
-                <span><a-button type="link" size="small" :disabled="!record.activationAllowed" @click="activateVersion(record)">正式启用</a-button></span>
+                <span><a-button type="link" size="small" :disabled="!canActivateStrategyVersion(record)" @click="activateVersion(record)">正式启用</a-button></span>
               </a-tooltip>
+              <a-button v-if="record.activeFlag" type="link" danger size="small" :disabled="!demotionFallbackVersions.length" @click="openDemotion(record)">正式降级</a-button>
               <a-button type="link" size="small" @click="copyVersion(record)">复制</a-button>
-              <a-popconfirm v-if="!record.activeFlag" title="确认删除该策略版本吗？" @confirm="deleteVersion(record)"><a-button type="link" danger size="small">删除</a-button></a-popconfirm>
+              <a-popconfirm v-if="!record.activeFlag && record.validationStatus !== 'DEMOTED'" title="确认删除该策略版本吗？" @confirm="deleteVersion(record)"><a-button type="link" danger size="small">删除</a-button></a-popconfirm>
             </a-space>
           </template>
         </template>
@@ -580,17 +590,17 @@
         <a-input-number v-model:value="layerForm.sampleLimit" class="layer-control" :min="20" :max="1000" addon-before="样本" />
         <a-input-number v-model:value="layerForm.layerCount" class="layer-control" :min="3" :max="10" addon-before="分层" />
         <a-tooltip title="单组从买入到卖出的预计总成本，包含佣金、印花税和滑点">
-          <a-input-number v-model:value="layerCostPct" class="layer-cost-control" :min="0" :max="5" :step="0.05" :precision="2" addon-before="往返成本" addon-after="%" />
+          <a-input-number v-model:value="layerCostPct" class="layer-cost-control" :min="0" :max="5" :step="0.01" :precision="3" addon-before="往返成本" addon-after="%" />
         </a-tooltip>
         <a-button type="primary" :loading="layerLoading" @click="runLayerValidation">开始验证</a-button>
       </div>
       <a-alert
-        v-if="layerLoading"
+        v-if="layerLoading || ['PAUSED', 'FAILED'].includes(layerTaskStatus.status)"
         class="layer-running-alert"
-        type="info"
+        :type="backgroundTaskAlertType(layerTaskStatus.status)"
         show-icon
-        :message="layerTaskStatus.message || '横截面因子验证正在后台运行'"
-        description="页面可以停留或刷新，任务完成后会自动更新最近验证批次。"
+        :message="backgroundTaskStatusText(layerTaskStatus.status)"
+        :description="layerTaskStatus.message || '页面可以停留或刷新，任务完成后会自动更新最近验证批次。'"
       />
       <a-alert
         v-if="layerResult"
@@ -1137,7 +1147,7 @@
           :data-source="layerHistory"
           :loading="layerHistoryLoading"
           :pagination="layerHistoryPagination"
-          :scroll="{ x: 980 }"
+          :scroll="{ x: 1280 }"
           @change="handleLayerHistoryTableChange"
         >
           <template #headerCell="{ column }">
@@ -1158,6 +1168,16 @@
               <div v-if="isCrossSectionMethod(record)" class="history-sub">IC {{ metricNumber(record.totalRankIcMean) }} / IR {{ metricNumber(record.totalIcir) }}</div>
             </template>
             <template v-else-if="column.dataIndex === 'returnRange'">高{{ signedPct(record.totalTopReturnPct) }} / 低{{ signedPct(record.totalBottomReturnPct) }}</template>
+            <template v-else-if="column.dataIndex === 'experimentContext'">
+              <div class="history-method-row">
+                <a-tag :color="record.experimentProtocolVersion ? 'cyan' : 'default'">{{ record.experimentProtocolVersion ? '上下文已固化' : '旧批次' }}</a-tag>
+                <span>截止 {{ record.dataCutoffDate || '--' }}</span>
+              </div>
+              <div class="history-sub">实际 {{ record.effectiveStartDate || record.startDate }} 至 {{ record.effectiveEndDate || record.endDate }} · {{ durationText(record.executionDurationMillis) }}</div>
+              <a-tooltip :title="record.experimentParameterSummary || '旧批次没有统一参数快照'">
+                <div class="history-sub">配置 {{ shortFingerprint(record.factorConfigFingerprint) }} · 成本 {{ ratePct(record.experimentRoundTripCostRate) }}</div>
+              </a-tooltip>
+            </template>
             <template v-else-if="column.dataIndex === 'conclusion'">
               <a-tooltip :title="record.conclusion"><span class="history-conclusion">{{ record.conclusion || '--' }}</span></a-tooltip>
             </template>
@@ -1279,8 +1299,8 @@
         <section class="ml-console-section">
           <div class="ml-section-head">
             <div><h3>离线训练</h3><p>Ridge 生成可校验制品；LightGBM 只生成同窗口对照报告。</p></div>
-            <a-tag :color="mlTrainingStatus.running ? 'processing' : mlTrainingStatus.success ? 'success' : 'default'">
-              {{ mlTrainingStatus.running ? '运行中' : mlTrainingStatus.finishTime ? (mlTrainingStatus.success ? '已完成' : '失败') : '未运行' }}
+            <a-tag :color="backgroundTaskTagColor(mlTrainingStatus.status)">
+              {{ backgroundTaskStatusText(mlTrainingStatus.status) }}
             </a-tag>
           </div>
           <a-form layout="vertical" class="ml-training-form">
@@ -1307,10 +1327,20 @@
             </a-row>
           </a-form>
 
+          <a-alert
+            v-if="['TIMEOUT', 'PAUSED', 'FAILED'].includes(mlTrainingStatus.status)"
+            class="ml-validation-alert"
+            show-icon
+            :type="backgroundTaskAlertType(mlTrainingStatus.status)"
+            :message="backgroundTaskStatusText(mlTrainingStatus.status)"
+            :description="mlTrainingStatus.message || '请检查训练日志后重新执行。'"
+          />
+
           <div class="ml-task-summary" v-if="mlTrainingStatus.startTime || mlTrainingStatus.message">
             <span><em>任务</em><b>{{ mlTrainingStatus.message || '--' }}</b></span>
             <span><em>开始</em><b>{{ formatDateTime(mlTrainingStatus.startTime) }}</b></span>
             <span><em>完成</em><b>{{ formatDateTime(mlTrainingStatus.finishTime) }}</b></span>
+            <span><em>最长运行</em><b>{{ mlTrainingStatus.maxRunMinutes ? `${mlTrainingStatus.maxRunMinutes} 分钟` : '--' }}</b></span>
             <span><em>退出码</em><b>{{ mlTrainingStatus.exitCode ?? '--' }}</b></span>
           </div>
           <a-alert
@@ -1408,12 +1438,32 @@
         </a-form-item>
       </a-form>
     </a-modal>
+    <a-modal v-model:open="demotionVisible" title="正式降级策略版本" :confirm-loading="demotionSaving" ok-text="确认降级并回退" ok-type="danger" cancel-text="取消" @ok="submitDemotion">
+      <a-alert type="error" show-icon message="降级会立即停用当前冠军并切回所选的已验证版本。当前版本将冻结为“已正式降级”，不能再次直接启用。" />
+      <a-form class="promotion-review-form" :label-col="{ span: 6 }">
+        <a-form-item label="当前版本"><strong>{{ demotionRecord?.versionName || '--' }}</strong></a-form-item>
+        <a-form-item label="回退版本" required>
+          <a-select v-model:value="demotionForm.fallbackVersionId" placeholder="选择已完成模拟验证的历史版本">
+            <a-select-option v-for="item in demotionFallbackVersions" :key="item.versionId" :value="item.versionId">{{ item.versionName }}（#{{ item.versionId }}）</a-select-option>
+          </a-select>
+        </a-form-item>
+        <a-form-item label="降级原因" required>
+          <a-textarea v-model:value="demotionForm.reason" :rows="4" :maxlength="500" show-count placeholder="至少10个字符：说明触发降级的回撤、漂移、数据或执行证据" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
   </div>
 </template>
 
 <script setup>
   import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
   import { message } from 'ant-design-vue';
+  import {
+    backgroundTaskAlertType, backgroundTaskStatusText, backgroundTaskTagColor, canActivateStrategyVersion,
+    factorAblationColor, factorAblationLabel, factorDiagnosticColor,
+    factorDiagnosticLabel, factorDirectionConsistencyLabel, governanceColor, validationColor,
+    normalizePaginationChange, runPreservingRequest, validateReviewComment, validationGateLabel, validationLabel,
+  } from '/@/views/business/quant/shared/quant-status';
   import dayjs from 'dayjs';
   import { LineChartOutlined, ThunderboltOutlined, BarChartOutlined, SafetyOutlined, FundOutlined, AuditOutlined, ReloadOutlined, SaveOutlined, QuestionCircleOutlined, SearchOutlined, ExperimentOutlined, UploadOutlined, DownloadOutlined, PlayCircleOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons-vue';
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
@@ -1422,7 +1472,7 @@
 
   const versionVisible = ref(false);
   const mlConsoleVisible = ref(false);
-  const mlTrainingStatus = ref({ available: false, running: false, logs: [] });
+  const mlTrainingStatus = ref({ available: false, running: false, status: 'IDLE', logs: [] });
   const mlTrainingMode = ref('RIDGE');
   const mlTrainingDateRange = ref(['2022-01-01', dayjs().subtract(1, 'day').format('YYYY-MM-DD')]);
   const mlArtifactFiles = ref([]);
@@ -1448,7 +1498,7 @@
   const layerHistoryPageSize = ref(10);
   const selectedHorizon = ref(5);
   const selectedGroupFactor = ref('TREND');
-  const layerCostPct = ref(0.3);
+  const layerCostPct = ref(0.302);
   const recommendationLoading = ref(false);
   const recommendationResult = ref({ recommendations: [] });
   const recommendationRuns = ref([]);
@@ -1456,6 +1506,7 @@
   const forwardObservationLoaded = ref(false);
   const forwardObservation = ref({ horizons: [] });
   const researchForwardLoading = ref(false);
+  const researchForwardTaskStatus = ref({ running: false, status: 'IDLE', message: '' });
   const researchForwardLoaded = ref(false);
   const researchForward = ref({ horizonResults: [] });
   const promotionReadinessLoading = ref(false);
@@ -1468,6 +1519,10 @@
   const paperValidationSaving = ref(false);
   const paperValidationRecord = ref(null);
   const paperValidationForm = reactive({ reviewComment: '' });
+  const demotionVisible = ref(false);
+  const demotionSaving = ref(false);
+  const demotionRecord = ref(null);
+  const demotionForm = reactive({ fallbackVersionId: null, reason: '' });
   const defaultLayerEndDate = dayjs().subtract(21, 'day');
   const layerDateRange = ref([
     defaultLayerEndDate.subtract(4, 'year').format('YYYY-MM-DD'),
@@ -1509,6 +1564,8 @@
   ];
   const total = computed(() => factors.reduce((sum, item) => sum + Number(form[item.key] || 0), 0));
   const activeVersion = computed(() => versions.value.find((item) => item.activeFlag));
+  const demotionFallbackVersions = computed(() => versions.value.filter((item) =>
+    !item.activeFlag && item.validationStatus === 'PAPER_VALIDATED'));
   const activeHorizonResult = computed(() => {
     const horizons = layerResult.value?.horizonResults || [];
     return horizons.find((item) => Number(item.holdingDays) === Number(selectedHorizon.value))
@@ -1624,6 +1681,7 @@
     { title: '样本', dataIndex: 'sample', width: 150 },
     { title: '净高低差', dataIndex: 'totalSpreadPct', width: 110 },
     { title: '高/低分组', dataIndex: 'returnRange', width: 150 },
+    { title: '实验上下文', dataIndex: 'experimentContext', width: 310, help: '固化请求与实际执行区间、数据截止日、配置指纹、交易成本、参数和运行耗时，用于复现实验。' },
     { title: '结论', dataIndex: 'conclusion', width: 260 },
     { title: '时间', dataIndex: 'createTime', width: 160 },
   ]);
@@ -1650,15 +1708,8 @@
     { title: '最低要求', dataIndex: 'requiredValue', width: 210 },
     { title: '说明', dataIndex: 'note', width: 300 },
   ];
-  function validationLabel(value) { return ({ UNVALIDATED: '未验证', FAILED: '滚动验证失败（禁止启用）', READY_FOR_PAPER: '可进入模拟盘', PAPER_VALIDATED: '模拟验证通过', LEGACY_ACTIVE: '历史启用版本' })[value] || '未验证'; }
-  function validationColor(value) { return ({ UNVALIDATED: 'default', FAILED: 'error', READY_FOR_PAPER: 'processing', PAPER_VALIDATED: 'success', LEGACY_ACTIVE: 'warning' })[value] || 'default'; }
   function fixedHoldoutColor(value) { return value?.status === 'INSUFFICIENT_DATA' ? 'orange' : value?.qualified ? 'green' : 'red'; }
   function fixedHorizonLabel(value) { return value?.status === 'INSUFFICIENT_DATA' ? '数据不足' : value?.qualified ? '通过' : '未通过'; }
-  function validationGateLabel(qualified, status) {
-    if (qualified) return '通过';
-    if (status === 'INSUFFICIENT_DATA') return '数据不足';
-    return status === 'MISSING' || !status ? '缺少结果' : '未通过';
-  }
   function walkForwardColor(value) { return ({ READY_FOR_FORWARD: 'green', UNSTABLE: 'red', NEED_MORE_DATA: 'orange', SEARCH_FROZEN: 'gold', DISABLED: 'default' })[value] || 'default'; }
   function walkForwardLabel(value) { return ({ READY_FOR_FORWARD: '可前向观察', UNSTABLE: '未通过', NEED_MORE_DATA: '数据不足', SEARCH_FROZEN: '覆盖不足已冻结', DISABLED: '未启用' })[value] || '待确认'; }
   function walkWindowColor(status, qualified) { return status === 'INSUFFICIENT_DATA' ? 'orange' : qualified ? 'green' : 'red'; }
@@ -1743,6 +1794,7 @@
   async function loadResearchForwardTaskStatus(notify = false) {
     try {
       const task = (await quantDecisionApi.getResearchForwardValidationStatus()).data || {};
+      researchForwardTaskStatus.value = task;
       researchForwardLoading.value = Boolean(task.running);
       if (task.running) return scheduleResearchForwardPolling();
       stopResearchForwardPolling();
@@ -1751,8 +1803,8 @@
         researchForwardLoaded.value = true;
         await loadPromotionReadiness();
         if (notify) message.success(task.message || '冻结研究前向检查完成');
-      } else if (task.status === 'FAILED' && notify) {
-        message.error(task.message || '冻结研究前向检查失败');
+      } else if (['FAILED', 'PAUSED'].includes(task.status) && notify) {
+        message[task.status === 'FAILED' ? 'error' : 'warning'](task.message || backgroundTaskStatusText(task.status));
       }
     } catch (error) {
       if (researchForwardLoading.value) scheduleResearchForwardPolling();
@@ -1762,6 +1814,7 @@
     researchForwardLoading.value = true;
     try {
       const response = await quantDecisionApi.startResearchForwardValidation();
+      researchForwardTaskStatus.value = response.data || { running: true, status: 'RUNNING', message: '冻结研究前向检查正在后台运行' };
       if (!response?.data?.running) researchForwardLoading.value = false;
       message.success('冻结研究前向检查已提交');
       scheduleResearchForwardPolling();
@@ -1785,10 +1838,10 @@
   }
   async function loadMlTrainingStatus() {
     try {
-      mlTrainingStatus.value = (await quantDecisionApi.getMlTrainingStatus()).data || { available: false, running: false, logs: [] };
+      mlTrainingStatus.value = (await quantDecisionApi.getMlTrainingStatus()).data || { available: false, running: false, status: 'IDLE', logs: [] };
       if (mlTrainingStatus.value.running && mlConsoleVisible.value) scheduleMlPolling();
     } catch (error) {
-      mlTrainingStatus.value = { available: false, running: false, logs: [], unavailableReason: '训练状态读取失败' };
+      mlTrainingStatus.value = { available: false, running: false, status: 'IDLE', logs: [], unavailableReason: '训练状态读取失败' };
     }
   }
   function scheduleMlPolling() {
@@ -1960,6 +2013,15 @@
   function metricNumber(value) { return value === undefined || value === null ? '--' : Number(value).toFixed(2); }
   function metricFour(value) { return value === undefined || value === null ? '--' : Number(value).toFixed(4); }
   function pctText(value) { return value === undefined || value === null ? '--' : Number(value).toFixed(2) + '%'; }
+  function ratePct(value) { return value === undefined || value === null ? '--' : (Number(value) * 100).toFixed(3) + '%'; }
+  function shortFingerprint(value) { return value ? `${String(value).slice(0, 10)}…` : '--'; }
+  function durationText(value) {
+    const milliseconds = Number(value);
+    if (!Number.isFinite(milliseconds) || milliseconds < 0) return '耗时未记录';
+    if (milliseconds < 1000) return `耗时 ${milliseconds}ms`;
+    if (milliseconds < 60000) return `耗时 ${(milliseconds / 1000).toFixed(1)}秒`;
+    return `耗时 ${(milliseconds / 60000).toFixed(1)}分钟`;
+  }
   function horizonTotal(horizon) { return (horizon?.factors || []).find((item) => item.factorCode === 'TOTAL'); }
   function effectiveSpread(item) { return item?.netSpreadPct ?? item?.spreadPct; }
   function benchmarkName(value) {
@@ -1989,12 +2051,7 @@
   function tradingCalendarLabel(status) { return status === 'QUOTE_RECOVERED' ? '行情恢复' : status === 'OFFICIAL_WITH_QUOTE_REPAIR' ? '正式日历' : '待确认'; }
   function factorAuditLabel(status) { return ({ CONSISTENT_POSITIVE: '持续正向', MIXED: '方向混合', NEGATIVE: '持续负向', INSUFFICIENT: '样本不足' })[status] || '待确认'; }
   function factorAuditColor(status) { return ({ CONSISTENT_POSITIVE: 'green', MIXED: 'orange', NEGATIVE: 'red', INSUFFICIENT: 'default' })[status] || 'default'; }
-  function factorDiagnosticLabel(status) { return ({ POSITIVE: '正向', INEFFECTIVE: '无效/不稳定', REVERSED: '反向', INSUFFICIENT: '样本不足' })[status] || factorAuditLabel(status); }
-  function factorDiagnosticColor(status) { return ({ POSITIVE: 'green', INEFFECTIVE: 'orange', REVERSED: 'red', INSUFFICIENT: 'default' })[status] || factorAuditColor(status); }
   function factorWindowDirectionLabel(status) { return ({ POSITIVE: '正向', NEUTRAL: '接近零', NEGATIVE: '反向', INSUFFICIENT: '样本不足' })[status] || '旧批次未计算'; }
-  function factorDirectionConsistencyLabel(status) { return ({ CONSISTENT_POSITIVE: '长短期同为正向', CONSISTENT_NEGATIVE: '长短期同为反向', DIVERGED: '长短期方向相反', WEAK: '至少一个窗口接近零', INSUFFICIENT: '窗口样本不足' })[status] || '旧批次未计算'; }
-  function factorAblationLabel(status) { return ({ REMOVAL_HURTS: '移除后变差', REMOVAL_IMPROVES: '移除后改善', NEUTRAL: '近似中性', INSUFFICIENT: '样本不足' })[status] || '待确认'; }
-  function factorAblationColor(status) { return ({ REMOVAL_HURTS: 'green', REMOVAL_IMPROVES: 'red', NEUTRAL: 'orange', INSUFFICIENT: 'default' })[status] || 'default'; }
   function layerAlertType(result) {
     const totalItem = horizonTotal(activeHorizonResult.value);
     const walkForwardReady = result?.walkForwardValidation?.conclusion === 'READY_FOR_FORWARD';
@@ -2011,6 +2068,7 @@
     const result = safeJson(run.resultJson);
     const resultParseFailed = Boolean(run.resultJson) && !result;
     const totalItem = (result?.factors || []).find((item) => item.factorCode === 'TOTAL');
+    const experimentContext = result?.experimentContext || null;
     const riskTags = [];
     if (resultParseFailed) riskTags.push('结果解析失败');
     if (Number(run.totalObservationCount || 0) < 100) riskTags.push('样本不足');
@@ -2036,6 +2094,16 @@
       methodName: resultParseFailed ? '结果解析失败' : result?.methodName || '历史绝对收益口径',
       benchmarkCode: result?.benchmarkCode,
       benchmarkStatus: result?.benchmarkStatus,
+      factorConfigFingerprint: experimentContext?.factorConfigFingerprint || result?.factorConfigFingerprint,
+      experimentProtocolVersion: experimentContext?.protocolVersion,
+      dataCutoffDate: experimentContext?.dataCutoffDate,
+      effectiveStartDate: experimentContext?.effectiveStartDate,
+      effectiveEndDate: experimentContext?.effectiveEndDate,
+      executionDurationMillis: experimentContext?.executionDurationMillis,
+      experimentRoundTripCostRate: experimentContext?.parameterSnapshot?.roundTripCostRate ?? result?.roundTripCostRate,
+      experimentParameterSummary: experimentContext?.parameterSnapshot
+        ? JSON.stringify(experimentContext.parameterSnapshot)
+        : null,
       totalRankIcMean: totalItem?.rankIcMean,
       totalIcir: totalItem?.icir,
       totalPositiveIcRatePct: totalItem?.positiveIcRatePct,
@@ -2050,13 +2118,20 @@
   }
   function riskTagColor(value) { return ({ 样本不足: 'orange', 高分未跑赢: 'red', 结果解析失败: 'red', RankIC为负: 'red', ICIR为负: 'volcano', 参数敏感: 'volcano', 分组不稳: 'purple', 因子消融改善: 'volcano', 'Walk-forward窗口不足': 'orange', 'Walk-forward未通过': 'red', 存在持续负向因子: 'red', 因子标准化异常: 'volcano', 缺少滚动验证: 'orange', 滚动验证未通过: 'red', 滚动参数敏感: 'volcano', 超额收益不足: 'red', 缺少分层验证: 'orange', 分层样本不足: 'orange', 分层参数敏感: 'volcano', '环境/行业不稳': 'purple', 本地回测样本不足: 'orange', 回测验证失败: 'red', 回测标的样本偏少: 'orange', 回测天数偏少: 'orange', 交易样本偏少: 'orange', 收益依赖少数交易: 'volcano', 回撤偏大: 'red', 样本外回撤偏大: 'red', 盈亏结构偏弱: 'purple', 盈亏比样本偏少: 'volcano', 历史未跑赢基准: 'red', 样本外收益偏弱: 'red', 样本外未跑赢基准: 'red', 样本外交易偏少: 'orange', 更容易集中到热门行业: 'volcano' })[value] || 'default'; }
   async function loadVersions() {
-    versions.value = (await quantDecisionApi.listStrategyVersions()).data || [];
+    const result = await runPreservingRequest(
+      () => quantDecisionApi.listStrategyVersions(),
+      versions.value,
+      '策略版本加载失败，已保留当前列表',
+    );
+    versions.value = result.data || [];
+    if (!result.ok) message.error(result.message);
     const maxPage = Math.max(1, Math.ceil(filteredVersions.value.length / versionPageSize.value));
     versionPage.value = Math.min(versionPage.value, maxPage);
   }
   function handleVersionTableChange(pagination) {
-    versionPage.value = pagination.current || 1;
-    versionPageSize.value = pagination.pageSize || 5;
+    const next = normalizePaginationChange(pagination, 1, 5);
+    versionPage.value = next.page;
+    versionPageSize.value = next.pageSize;
   }
   function buildDefaultVersionName() {
     const now = new Date();
@@ -2153,8 +2228,8 @@
         applyLayerValidationResult(task.result);
         await loadLayerHistory();
         if (notify) message.success(task.message || '横截面因子验证完成');
-      } else if (task.status === 'FAILED' && notify) {
-        message.error(task.message || '横截面因子验证失败');
+      } else if (['FAILED', 'PAUSED'].includes(task.status) && notify) {
+        message[task.status === 'FAILED' ? 'error' : 'warning'](task.message || backgroundTaskStatusText(task.status));
       }
     } catch (error) {
       if (layerLoading.value) scheduleLayerPolling();
@@ -2185,21 +2260,28 @@
   async function loadLayerHistory() {
     layerHistoryLoading.value = true;
     try {
-      layerHistory.value = ((await quantDecisionApi.getFactorLayerHistory(60)).data || []).map(decorateLayerRunEvidence);
+      const result = await runPreservingRequest(
+        () => quantDecisionApi.getFactorLayerHistory(60),
+        layerHistory.value,
+        '验证批次加载失败，已保留当前列表',
+      );
+      layerHistory.value = result.ok ? (result.data || []).map(decorateLayerRunEvidence) : result.data;
+      if (!result.ok) message.error(result.message);
       const maxPage = Math.max(1, Math.ceil(layerHistory.value.length / layerHistoryPageSize.value));
       layerHistoryPage.value = Math.min(layerHistoryPage.value, maxPage);
     }
     finally { layerHistoryLoading.value = false; }
   }
   function handleLayerHistoryTableChange(pagination) {
-    layerHistoryPage.value = pagination.current || 1;
-    layerHistoryPageSize.value = pagination.pageSize || 10;
+    const next = normalizePaginationChange(pagination, 1, 10);
+    layerHistoryPage.value = next.page;
+    layerHistoryPageSize.value = next.pageSize;
   }
   function securityTypeLabel(value) { return ({ STOCK: '股票', ETF: 'ETF', CONVERTIBLE_BOND: '可转债', ALL: '全部' })[value] || value || '--'; }
   function signedPct(value) { return value === undefined || value === null ? '--' : `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%`; }
   function formatDateTime(value) { return value ? dayjs(value).format('YYYY-MM-DD HH:mm') : '--'; }
   async function activateVersion(record) {
-    if (!record.activationAllowed) return message.warning(record.activationBlockReason || '该版本尚未完成模拟验证登记');
+    if (!canActivateStrategyVersion(record)) return message.warning(record.activationBlockReason || '该版本尚未完成模拟验证登记');
     await doActivateVersion(record);
   }
   function openPaperValidation(record) {
@@ -2211,7 +2293,8 @@
     const record = paperValidationRecord.value;
     const comment = paperValidationForm.reviewComment.trim();
     if (!record) return message.warning('请选择策略版本');
-    if (comment.length < 10) return message.warning('请填写至少10个字符的模拟验证结论');
+    const validationMessage = validateReviewComment(comment);
+    if (validationMessage) return message.warning(validationMessage);
     paperValidationSaving.value = true;
     try {
       await quantDecisionApi.markStrategyPaperValidated(record.versionId, { reviewComment: comment });
@@ -2220,6 +2303,31 @@
       await loadVersions();
     } finally {
       paperValidationSaving.value = false;
+    }
+  }
+  function openDemotion(record) {
+    if (!demotionFallbackVersions.value.length) return message.warning('没有可回退的模拟验证通过版本');
+    demotionRecord.value = record;
+    demotionForm.fallbackVersionId = demotionFallbackVersions.value[0].versionId;
+    demotionForm.reason = '';
+    demotionVisible.value = true;
+  }
+  async function submitDemotion() {
+    const record = demotionRecord.value;
+    const reason = demotionForm.reason.trim();
+    if (!record || !demotionForm.fallbackVersionId) return message.warning('请选择回退版本');
+    if (reason.length < 10) return message.warning('请填写至少10个字符的降级原因');
+    demotionSaving.value = true;
+    try {
+      await quantDecisionApi.demoteStrategyVersion(record.versionId, {
+        fallbackVersionId: demotionForm.fallbackVersionId,
+        reason,
+      });
+      message.success(`“${record.versionName}”已降级并切换到回退版本`);
+      demotionVisible.value = false;
+      await load();
+    } finally {
+      demotionSaving.value = false;
     }
   }
   async function doActivateVersion(record) {
@@ -2270,7 +2378,7 @@
   .ml-section-head h3 { margin: 0; font-size: 16px; }
   .ml-section-head p { margin: 4px 0 0; color: #737b86; }
   .ml-training-form :deep(.ant-form-item) { margin-bottom: 10px; }
-  .ml-task-summary { display: grid; grid-template-columns: 2fr 1fr 1fr .65fr; margin-top: 4px; border: 1px solid #e4e8ed; border-radius: 6px; overflow: hidden; }
+  .ml-task-summary { display: grid; grid-template-columns: 2fr repeat(4, minmax(0, 1fr)); margin-top: 4px; border: 1px solid #e4e8ed; border-radius: 6px; overflow: hidden; }
   .ml-task-summary span { min-width: 0; padding: 10px 12px; border-right: 1px solid #edf0f3; }
   .ml-task-summary span:last-child { border-right: 0; }
   .ml-task-summary em { display: block; color: #818995; font-size: 12px; font-style: normal; }

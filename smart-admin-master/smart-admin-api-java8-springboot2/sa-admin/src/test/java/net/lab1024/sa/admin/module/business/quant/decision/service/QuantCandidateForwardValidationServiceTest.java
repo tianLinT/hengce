@@ -120,6 +120,33 @@ class QuantCandidateForwardValidationServiceTest {
     }
 
     @Test
+    void summaryMustNotMixDifferentFactorConfigWithinSameStrategyVersion() {
+        LocalDate oldDate = LocalDate.now().minusDays(40);
+        LocalDate latestDate = LocalDate.now().minusDays(20);
+        QuantCandidateRankSnapshotEntity oldCurrent = row(oldDate, "银行", "1", "2", "1");
+        QuantCandidateRankSnapshotEntity oldOther = row(oldDate, "软件", "9", "10", "1");
+        QuantCandidateRankSnapshotEntity latestFirst = row(latestDate, "医药", "2", "3", "1");
+        QuantCandidateRankSnapshotEntity latestSecond = row(latestDate, "电力", "3", "4", "1");
+        for (QuantCandidateRankSnapshotEntity item :
+                Arrays.asList(oldCurrent, oldOther, latestFirst, latestSecond)) item.setStrategyVersionId(3L);
+        oldCurrent.setFactorScoreJson(factorScores("config-a"));
+        oldOther.setFactorScoreJson(factorScores("config-b"));
+        latestFirst.setFactorScoreJson(factorScores("config-a"));
+        latestSecond.setFactorScoreJson(factorScores("config-a"));
+        when(snapshotDao.selectForwardValidationRows(eq("STOCK"), any(LocalDate.class)))
+                .thenReturn(Arrays.asList(oldCurrent, oldOther, latestFirst, latestSecond));
+
+        CandidateForwardValidationVO result = service.summary("STOCK", 180);
+
+        assertEquals(3L, result.getStrategyVersionId());
+        assertEquals("config-a", result.getFactorConfigFingerprint());
+        assertEquals(3, result.getSelectedCount());
+        assertEquals(1, result.getExcludedOtherConfigCount());
+        assertEquals(0, result.getExcludedOtherVersionCount());
+        assertEquals(2, result.getSnapshotDays());
+    }
+
+    @Test
     void scoreIndustryAndFactorShiftMustTriggerDriftAlert() {
         LocalDate firstDate = LocalDate.now().minusDays(60);
         List<QuantCandidateRankSnapshotEntity> rows = new ArrayList<>();
@@ -456,5 +483,9 @@ class QuantCandidateForwardValidationServiceTest {
         review.setSecurityId(securityId);
         review.setReviewStatus(status);
         return review;
+    }
+
+    private String factorScores(String fingerprint) {
+        return "{\"TREND\":50,\"_c\":{\"fp\":\"" + fingerprint + "\"}}";
     }
 }

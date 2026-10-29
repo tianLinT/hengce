@@ -1,6 +1,7 @@
 package net.lab1024.sa.admin.module.business.quant.decision.domain.form;
 
 import lombok.Data;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.QuantTradingCostDefaults;
 
 import javax.validation.constraints.DecimalMax;
 import javax.validation.constraints.DecimalMin;
@@ -38,15 +39,15 @@ public class BatchBacktestForm {
     @DecimalMin("0.01") @DecimalMax("20")
     private BigDecimal riskBudgetPct = new BigDecimal("1");
     @DecimalMin("0") @DecimalMax("0.02")
-    private BigDecimal commissionRate = new BigDecimal("0.00025");
+    private BigDecimal commissionRate = QuantTradingCostDefaults.COMMISSION_RATE;
     @DecimalMin("0") @DecimalMax("100")
-    private BigDecimal minimumCommission = new BigDecimal("5");
+    private BigDecimal minimumCommission = QuantTradingCostDefaults.MINIMUM_COMMISSION;
     @DecimalMin("0") @DecimalMax("0.02")
-    private BigDecimal stampDutyRate = new BigDecimal("0.0005");
+    private BigDecimal stampDutyRate = QuantTradingCostDefaults.STAMP_DUTY_RATE;
     @DecimalMin("0") @DecimalMax("0.02")
-    private BigDecimal transferFeeRate = new BigDecimal("0.00001");
+    private BigDecimal transferFeeRate = QuantTradingCostDefaults.TRANSFER_FEE_RATE;
     @DecimalMin("0") @DecimalMax("0.02")
-    private BigDecimal slippageRate = new BigDecimal("0.001");
+    private BigDecimal slippageRate = QuantTradingCostDefaults.SLIPPAGE_RATE;
     @DecimalMin("0.01") @DecimalMax("100")
     private BigDecimal maxParticipationPct = new BigDecimal("5");
 

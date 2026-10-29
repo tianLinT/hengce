@@ -2,6 +2,7 @@ package net.lab1024.sa.admin.module.business.quant.decision.service;
 
 import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.FactorLayerValidationForm;
+import net.lab1024.sa.admin.module.business.quant.decision.job.QuantLongTaskLimits;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayerValidationResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayerValidationTaskStatusVO;
 import net.lab1024.sa.base.common.domain.ResponseDTO;
@@ -30,6 +31,7 @@ public class QuantFactorLayerValidationTaskService {
     private volatile LocalDateTime startTime;
     private volatile LocalDateTime finishTime;
     private volatile FactorLayerValidationResultVO result;
+    private volatile boolean shuttingDown;
 
     public synchronized boolean startAsync(FactorLayerValidationForm form, Long employeeId) {
         if (running) return false;
@@ -52,9 +54,13 @@ public class QuantFactorLayerValidationTaskService {
             return idle;
         }
         FactorLayerValidationTaskStatusVO taskStatus = new FactorLayerValidationTaskStatusVO();
+        boolean timedOut = QuantLongTaskLimits.isBackgroundTaskTimedOut(running, startTime, LocalDateTime.now());
         taskStatus.setRunning(running);
-        taskStatus.setStatus(status);
-        taskStatus.setMessage(message);
+        taskStatus.setStatus(timedOut ? "TIMEOUT" : status);
+        taskStatus.setMessage(timedOut
+                ? "横截面因子验证已运行超过" + QuantLongTaskLimits.BACKGROUND_TASK_TIMEOUT_MINUTES
+                + "分钟，任务仍在执行，请检查数据库和计算日志"
+                : message);
         taskStatus.setStartTime(startTime);
         taskStatus.setFinishTime(finishTime);
         taskStatus.setResult(result);
@@ -74,11 +80,17 @@ public class QuantFactorLayerValidationTaskService {
                         : StringUtils.defaultIfBlank(response.getMsg(), "横截面因子验证失败");
             }
         } catch (Exception exception) {
-            status = "FAILED";
-            message = safeMessage(exception);
-            log.error("横截面因子验证后台任务失败，employeeId={}", employeeId, exception);
+            if (!shuttingDown) {
+                status = "FAILED";
+                message = safeMessage(exception);
+                log.error("横截面因子验证后台任务失败，employeeId={}", employeeId, exception);
+            }
         } finally {
             finishTime = LocalDateTime.now();
+            if (shuttingDown) {
+                status = "PAUSED";
+                message = "服务关闭，横截面因子验证已中断；重启后请人工重新运行";
+            }
             running = false;
         }
     }
@@ -89,7 +101,14 @@ public class QuantFactorLayerValidationTaskService {
     }
 
     @PreDestroy
-    public void shutdown() {
+    public synchronized void shutdown() {
+        shuttingDown = true;
         executor.shutdownNow();
+        if (running) {
+            status = "PAUSED";
+            message = "服务关闭，横截面因子验证已中断；重启后请人工重新运行";
+            finishTime = LocalDateTime.now();
+            running = false;
+        }
     }
 }

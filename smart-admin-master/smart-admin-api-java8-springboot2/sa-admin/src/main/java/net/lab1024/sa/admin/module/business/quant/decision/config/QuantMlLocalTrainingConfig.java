@@ -24,4 +24,10 @@ public class QuantMlLocalTrainingConfig {
 
     /** 页面最多保留的最近日志行数。 */
     private int maxLogLines = 240;
+
+    /** 单次训练允许的最长运行分钟数，包含Python依赖预检。 */
+    private int maxRunMinutes = 120;
+
+    /** 停止或超时后等待子进程正常退出的秒数，超过后强制结束。 */
+    private int terminationGraceSeconds = 5;
 }

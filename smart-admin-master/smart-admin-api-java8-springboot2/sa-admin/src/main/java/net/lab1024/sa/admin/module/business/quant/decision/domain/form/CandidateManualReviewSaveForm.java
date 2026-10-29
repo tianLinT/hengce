@@ -7,6 +7,8 @@ import javax.validation.constraints.NotBlank;
 import javax.validation.constraints.NotNull;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 
 @Data
 public class CandidateManualReviewSaveForm {
@@ -36,6 +38,13 @@ public class CandidateManualReviewSaveForm {
 
     @Length(max = 500, message = "复核备注最多500字")
     private String reviewNote;
+
+    /** CORRECT / INCORRECT / MISSED / UNDETERMINED；空表示只更新复核进度。 */
+    @Length(max = 32, message = "复盘结论过长")
+    private String reviewOutcome;
+
+    /** 统一错误原因码；只作为研究归因，不参与正式评分。 */
+    private List<String> errorReasonCodes = new ArrayList<>();
 
     @Length(max = 32, message = "推荐行动状态过长")
     private String recommendationActionStatus;

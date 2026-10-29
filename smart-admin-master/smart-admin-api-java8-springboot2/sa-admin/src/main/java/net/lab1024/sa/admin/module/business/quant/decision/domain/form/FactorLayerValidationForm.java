@@ -1,9 +1,11 @@
 package net.lab1024.sa.admin.module.business.quant.decision.domain.form;
 
 import lombok.Data;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.QuantTradingCostDefaults;
 
 import javax.validation.constraints.Max;
 import javax.validation.constraints.Min;
+import javax.validation.constraints.Size;
 import javax.validation.constraints.DecimalMax;
 import javax.validation.constraints.DecimalMin;
 import java.math.BigDecimal;
@@ -35,13 +37,15 @@ public class FactorLayerValidationForm {
     @Max(60)
     private Integer holdingDays = 5;
     /** 同时验证的未来交易日周期，holdingDays 会自动合并进该列表。 */
-    private List<Integer> horizons = Arrays.asList(5, 10, 20);
+    @Size(min = 1, max = 4, message = "验证周期只能选择1至4项")
+    private List<@Min(value = 1, message = "验证周期不能小于1")
+            @Max(value = 60, message = "验证周期不能大于60") Integer> horizons = Arrays.asList(5, 10, 20);
     /** 宽基超额收益基准，默认沪深300。 */
     private String benchmarkCode = "000300.SH";
-    /** 单组持仓买入到卖出的往返成本率，默认0.30%。Top-Bottom双组净差会扣除两组成本。 */
+    /** 单组持仓买入到卖出的比例往返成本率，默认与组合回测的比例参数合计一致。 */
     @DecimalMin("0")
     @DecimalMax("0.05")
-    private BigDecimal roundTripCostRate = new BigDecimal("0.003");
+    private BigDecimal roundTripCostRate = QuantTradingCostDefaults.PROPORTIONAL_ROUND_TRIP_RATE;
     /** 分层数量。 */
     @Min(3)
     @Max(10)

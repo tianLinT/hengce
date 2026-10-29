@@ -38,6 +38,10 @@ public interface QuantSecurityConceptDao extends BaseMapper<QuantSecurityConcept
     @Select("SELECT * FROM t_quant_security_concept_sync_task ORDER BY task_id DESC LIMIT 1")
     net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityConceptSyncTaskEntity selectLatestTask();
 
+    @Select("SELECT * FROM t_quant_security_concept_sync_task ORDER BY task_id DESC LIMIT #{limit}")
+    List<net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityConceptSyncTaskEntity> selectRecentTasks(
+            @Param("limit") int limit);
+
     @Insert("INSERT INTO t_quant_security_concept_sync_task (task_status,snapshot_date,total_concept_count,processed_concept_count,success_concept_count,failed_concept_count,constituent_count,processed_concept_codes,failed_concept_codes,active_slot,message,start_time,create_time,update_time) VALUES (#{taskStatus},#{snapshotDate},#{totalConceptCount},#{processedConceptCount},#{successConceptCount},#{failedConceptCount},#{constituentCount},#{processedConceptCodes},#{failedConceptCodes},#{activeSlot},#{message},#{startTime},NOW(),NOW())")
     @Options(useGeneratedKeys = true, keyProperty = "taskId")
     int insertTask(net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityConceptSyncTaskEntity task);

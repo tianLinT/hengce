@@ -59,6 +59,15 @@ public class QuantStrategyVersionEntity {
     /** 最近因子分层验证运行ID，仅用于接口展示。 */
     @TableField(exist = false)
     private Long latestFactorLayerRunId;
+    /** 统一治理状态，仅用于接口展示。 */
+    @TableField(exist = false)
+    private String governanceStatus;
+    /** 统一治理状态中文名称，仅用于接口展示。 */
+    @TableField(exist = false)
+    private String governanceStatusLabel;
+    /** 当前治理状态的证据或阻断原因，仅用于接口展示。 */
+    @TableField(exist = false)
+    private String governanceReason;
     /**
      * 趋势因子权重。
      */

@@ -87,8 +87,15 @@ public class QuantCandidateForwardValidationService {
             return result;
         }
         result.setStrategyVersionId(latestStrategyVersionId);
+        int versionSelectedCount = rows.size();
+        String factorConfigFingerprint = latestFactorConfigFingerprint(rows);
+        rows = rows.stream()
+                .filter(row -> Objects.equals(factorConfigFingerprint, factorConfigFingerprint(row)))
+                .collect(java.util.stream.Collectors.toList());
+        result.setFactorConfigFingerprint(factorConfigFingerprint);
+        result.setExcludedOtherConfigCount(versionSelectedCount - rows.size());
         result.setSelectedCount(rows.size());
-        result.setExcludedOtherVersionCount(queriedCount - rows.size());
+        result.setExcludedOtherVersionCount(queriedCount - versionSelectedCount);
 
         Map<LocalDate, List<QuantCandidateRankSnapshotEntity>> byDate = new TreeMap<>();
         for (QuantCandidateRankSnapshotEntity row : rows) {
@@ -110,6 +117,37 @@ public class QuantCandidateForwardValidationService {
         fillConclusion(result);
         applyDriftConclusion(result);
         return result;
+    }
+
+    private String latestFactorConfigFingerprint(List<QuantCandidateRankSnapshotEntity> rows) {
+        LocalDate latestDate = rows.stream().map(QuantCandidateRankSnapshotEntity::getQuoteDate)
+                .filter(Objects::nonNull).max(LocalDate::compareTo).orElse(null);
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        rows.stream().filter(row -> Objects.equals(latestDate, row.getQuoteDate()))
+                .sorted(Comparator.comparing(QuantCandidateRankSnapshotEntity::getRankNo,
+                        Comparator.nullsLast(Integer::compareTo)))
+                .map(this::factorConfigFingerprint).filter(StringUtils::isNotBlank)
+                .forEach(value -> counts.put(value, counts.getOrDefault(value, 0) + 1));
+        String selected = null;
+        int maximum = 0;
+        for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+            if (entry.getValue() > maximum) {
+                selected = entry.getKey();
+                maximum = entry.getValue();
+            }
+        }
+        return selected;
+    }
+
+    private String factorConfigFingerprint(QuantCandidateRankSnapshotEntity row) {
+        if (row == null || StringUtils.isBlank(row.getFactorScoreJson())) return null;
+        try {
+            JSONObject scores = JSON.parseObject(row.getFactorScoreJson());
+            JSONObject context = scores == null ? null : scores.getJSONObject("_c");
+            return context == null ? null : StringUtils.trimToNull(context.getString("fp"));
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     private String normalizeType(String value) {

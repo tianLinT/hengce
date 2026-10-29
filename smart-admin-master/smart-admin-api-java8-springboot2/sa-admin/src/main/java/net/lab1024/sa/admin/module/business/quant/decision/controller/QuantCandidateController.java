@@ -9,6 +9,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidateFo
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidateManualReviewListVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidateManualReviewVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.CandidatePoolVO;
+import net.lab1024.sa.admin.module.business.quant.decision.job.QuantLongTaskLimits;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantCandidateOutcomeService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantCandidateForwardValidationService;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantCandidateManualReviewService;
@@ -65,7 +66,8 @@ public class QuantCandidateController {
     @SaCheckPermission("quant:decision:analyze")
     public ResponseDTO<QuantCandidateOutcomeService.FillResult> fillForwardOutcomes(
             @RequestParam(defaultValue = "2000") Integer limit) {
-        int safeLimit = limit == null ? 2000 : Math.max(100, Math.min(limit, 5000));
+        int safeLimit = QuantLongTaskLimits.outcomeFillLimit(
+                limit == null ? QuantLongTaskLimits.OUTCOME_FILL_DEFAULT : limit);
         return ResponseDTO.ok(outcomeService.fillPending(safeLimit));
     }
 

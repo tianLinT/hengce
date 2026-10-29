@@ -6,6 +6,7 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantSt
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.QuantFactorConfigForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.StrategyVersionSaveForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.form.StrategyPaperValidationForm;
+import net.lab1024.sa.admin.module.business.quant.decision.domain.form.StrategyVersionDemotionForm;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactorRecommendationResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactorRecommendationRunVO;
 import net.lab1024.sa.admin.module.business.quant.decision.service.QuantFactorConfigService;
@@ -54,7 +55,9 @@ public class QuantFactorConfigController {
 
     @GetMapping("/version/list")
     @SaCheckPermission("quant:factor:query")
-    public ResponseDTO<List<QuantStrategyVersionEntity>> listVersions() { return ResponseDTO.ok(quantStrategyVersionService.list()); }
+    public ResponseDTO<List<QuantStrategyVersionEntity>> listVersions() {
+        return ResponseDTO.ok(quantStrategyVersionService.list(AdminRequestUtil.getRequestUserId()));
+    }
 
     @PostMapping("/version/save")
     @SaCheckPermission("quant:factor:update")
@@ -66,7 +69,9 @@ public class QuantFactorConfigController {
 
     @GetMapping("/version/activate/{versionId}")
     @SaCheckPermission("quant:factor:update")
-    public ResponseDTO<String> activateVersion(@PathVariable Long versionId) { return quantStrategyVersionService.activate(versionId); }
+    public ResponseDTO<String> activateVersion(@PathVariable Long versionId) {
+        return quantStrategyVersionService.activate(AdminRequestUtil.getRequestUserId(), versionId);
+    }
 
     @PostMapping("/version/paper-validation/{versionId}")
     @SaCheckPermission("quant:factor:update")
@@ -74,6 +79,14 @@ public class QuantFactorConfigController {
                                                    @Valid @RequestBody StrategyPaperValidationForm form) {
         return quantStrategyVersionService.markPaperValidated(
                 AdminRequestUtil.getRequestUserId(), versionId, form.getReviewComment());
+    }
+
+    @PostMapping("/version/demote/{versionId}")
+    @SaCheckPermission("quant:factor:update")
+    public ResponseDTO<String> demoteVersion(@PathVariable Long versionId,
+                                              @Valid @RequestBody StrategyVersionDemotionForm form) {
+        return quantStrategyVersionService.demote(AdminRequestUtil.getRequestUserId(), versionId,
+                form.getFallbackVersionId(), form.getReason());
     }
 
     @GetMapping("/version/delete/{versionId}")

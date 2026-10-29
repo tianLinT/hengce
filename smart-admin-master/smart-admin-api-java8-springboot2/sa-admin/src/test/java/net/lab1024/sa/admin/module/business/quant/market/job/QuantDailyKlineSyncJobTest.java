@@ -137,4 +137,43 @@ class QuantDailyKlineSyncJobTest {
         detail.setErrorMessage("no data for symbol");
         assertTrue(QuantDailyKlineSyncJob.retrySuggestion(detail).contains("行情"));
     }
+
+    @Test
+    void remoteFetchTimeoutShouldFailOnlyCurrentSecurityAndFinishTask() {
+        QuantKlineSyncTaskEntity task = new QuantKlineSyncTaskEntity();
+        task.setTaskId(3L);
+        task.setTaskType("INCREMENTAL");
+        task.setTargetCount(100);
+        task.setTaskStatus("RUNNING");
+        task.setTotalCount(0);
+        task.setCompletedCount(0);
+        task.setSuccessCount(0);
+        task.setFailedCount(0);
+        task.setSkippedCount(0);
+        task.setStartTime(LocalDateTime.now());
+        QuantSecurityEntity security = new QuantSecurityEntity();
+        security.setSecurityId(17L);
+        security.setSecurityName("超时测试股票");
+        security.setSymbol("000017.SZ");
+
+        when(taskDao.selectById(3L)).thenReturn(task);
+        when(securityDao.selectList(any())).thenReturn(Collections.singletonList(security));
+        when(marketService.fetchDailyKlinesForTask(any(QuantSecurityEntity.class), any(KlineQueryForm.class), eq(true)))
+                .thenAnswer(invocation -> {
+                    Thread.sleep(5_000L);
+                    throw new IllegalStateException("should have been interrupted");
+                });
+        ReflectionTestUtils.setField(job, "fetchBatchTimeoutMillis", 20L);
+
+        long started = System.currentTimeMillis();
+        String result = ReflectionTestUtils.invokeMethod(job, "execute", 3L, false);
+        job.shutdown();
+
+        assertTrue(System.currentTimeMillis() - started < 1_000L);
+        assertEquals("PARTIAL_SUCCESS", task.getTaskStatus());
+        assertEquals(1, task.getFailedCount());
+        assertEquals(1, task.getCompletedCount());
+        assertTrue(result.contains("失败1只"));
+        verify(detailDao).insert(any(QuantKlineSyncDetailEntity.class));
+    }
 }

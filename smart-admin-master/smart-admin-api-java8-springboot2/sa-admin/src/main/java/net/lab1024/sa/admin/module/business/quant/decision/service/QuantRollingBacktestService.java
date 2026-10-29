@@ -35,17 +35,23 @@ public class QuantRollingBacktestService {
     @Resource private QuantRollingBacktestWindowDao windowDao;
     @Resource private QuantRollingBacktestSensitivityDao sensitivityDao;
     @Resource private QuantRollingBacktestPersistenceService persistenceService;
+    @Resource private QuantStrategyVersionService strategyVersionService;
     private final QuantRollingBacktestEngine rollingEngine = new QuantRollingBacktestEngine();
     private final QuantRollingStrategyTuningEngine tuningEngine = new QuantRollingStrategyTuningEngine();
 
     public ResponseDTO<RollingBacktestResultVO> run(RollingBacktestForm form) {
         String validation = validate(form);
         if (validation != null) return ResponseDTO.userErrorParam(validation);
+        Long employeeId = currentEmployeeId();
+        ResponseDTO<String> started = strategyVersionService.beginHistoricalValidation(
+                employeeId, form.getStrategyVersionId());
+        if (!started.getOk()) return ResponseDTO.userErrorParam(started.getMsg());
         try {
             QuantPortfolioBacktestService.PreparedBacktest prepared = portfolioBacktestService.prepare(form);
             List<QuantRollingBacktestEngine.WindowRange> ranges = rollingEngine.buildWindows(form.getStartDate(), form.getEndDate(),
                     form.getTrainingMonths(), form.getValidationMonths(), form.getStepMonths(), form.getMaxWindows());
-            if (ranges.size() < 3) return ResponseDTO.userErrorParam("当前日期范围只能生成" + ranges.size() + "个完整窗口，至少需要3个");
+            if (ranges.size() < 3) return validationFailed(employeeId, form.getStrategyVersionId(),
+                    "当前日期范围只能生成" + ranges.size() + "个完整窗口，至少需要3个");
 
             RollingBacktestResultVO result = initializeResult(form, prepared);
             QuantFactorConfigEntity baseConfig = copyConfig(prepared.getConfig());
@@ -68,8 +74,18 @@ public class QuantRollingBacktestService {
             persistenceService.persist(prepared.getEmployeeId(), form, prepared.getConfig(), result);
             return ResponseDTO.ok(result);
         } catch (IllegalArgumentException | BusinessException ex) {
-            return ResponseDTO.userErrorParam(ex.getMessage());
+            return validationFailed(employeeId, form.getStrategyVersionId(), ex.getMessage());
+        } catch (RuntimeException ex) {
+            strategyVersionService.markHistoricalValidationFailed(
+                    employeeId, form.getStrategyVersionId(), "系统异常，请查看后台日志");
+            throw ex;
         }
+    }
+
+    private ResponseDTO<RollingBacktestResultVO> validationFailed(Long employeeId,
+            Long strategyVersionId, String reason) {
+        strategyVersionService.markHistoricalValidationFailed(employeeId, strategyVersionId, reason);
+        return ResponseDTO.userErrorParam(reason);
     }
 
     public ResponseDTO<List<QuantRollingBacktestRunEntity>> history(int limit) {
@@ -98,7 +114,7 @@ public class QuantRollingBacktestService {
                 .eq(QuantRollingBacktestSensitivityEntity::getRunId, runId).orderByAsc(QuantRollingBacktestSensitivityEntity::getSensitivityId))) {
             result.getSensitivities().add(SmartBeanUtil.copy(entity, RollingBacktestSensitivityVO.class));
         }
-        restoreAdjustmentSuggestions(run.getParametersJson(), result);
+        restoreRunContext(run.getParametersJson(), run.getStrategyConfigJson(), result);
         return ResponseDTO.ok(result);
     }
 
@@ -114,6 +130,7 @@ public class QuantRollingBacktestService {
     private RollingBacktestResultVO initializeResult(RollingBacktestForm form, QuantPortfolioBacktestService.PreparedBacktest prepared) {
         RollingBacktestResultVO result = new RollingBacktestResultVO();
         result.setStrategyVersionId(form.getStrategyVersionId()); result.setStrategyVersionName(prepared.getStrategyVersionName());
+        result.setFactorConfigFingerprint(QuantFactorConfigFingerprint.of(prepared.getConfig()));
         result.setPoolDescription(prepared.getPoolDescription()); result.setSecurityCount(prepared.getSecurityCount());
         result.setBenchmarkCode(form.getBenchmarkCode()); result.setBenchmarkName(benchmarkName(form.getBenchmarkCode()));
         result.setStartDate(form.getStartDate()); result.setEndDate(form.getEndDate()); result.setDataCutoffDate(prepared.getDataCutoffDate());
@@ -220,17 +237,36 @@ public class QuantRollingBacktestService {
         return SmartBeanUtil.copy(source, QuantFactorConfigEntity.class);
     }
 
-    private void restoreAdjustmentSuggestions(String parametersJson, RollingBacktestResultVO result) {
-        if (parametersJson == null || parametersJson.trim().isEmpty()) return;
+    private void restoreRunContext(String parametersJson, String strategyConfigJson,
+                                   RollingBacktestResultVO result) {
+        if (parametersJson == null || parametersJson.trim().isEmpty()) {
+            restoreFingerprintFromConfig(strategyConfigJson, result);
+            return;
+        }
         try {
             JSONObject parameters = JSON.parseObject(parametersJson);
+            String fingerprint = parameters.getString("factorConfigFingerprint");
+            if (fingerprint != null) result.setFactorConfigFingerprint(fingerprint);
             String suggestions = parameters.getString("adjustmentSuggestions");
             if (suggestions != null) {
                 result.setAdjustmentSuggestions(JSON.parseObject(suggestions,
                         new TypeReference<List<StrategyAdjustmentSuggestionVO>>() {}));
             }
+            if (result.getFactorConfigFingerprint() == null) restoreFingerprintFromConfig(strategyConfigJson, result);
         } catch (Exception ignored) {
             // Older records contain only the rolling form snapshot and intentionally have no suggestions.
+            restoreFingerprintFromConfig(strategyConfigJson, result);
+        }
+    }
+
+    private void restoreFingerprintFromConfig(String strategyConfigJson, RollingBacktestResultVO result) {
+        if (result.getFactorConfigFingerprint() != null || strategyConfigJson == null
+                || strategyConfigJson.trim().isEmpty()) return;
+        try {
+            QuantFactorConfigEntity config = JSON.parseObject(strategyConfigJson, QuantFactorConfigEntity.class);
+            if (config != null) result.setFactorConfigFingerprint(QuantFactorConfigFingerprint.of(config));
+        } catch (RuntimeException ignored) {
+            // 损坏的旧配置快照不影响其余历史结果展示。
         }
     }
 

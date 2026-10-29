@@ -121,6 +121,17 @@ class QuantCandidateOutcomeServiceTest {
     }
 
     @Test
+    void outcomeMustRemainPartialWhenTwentyDayResultExistsButEarlierHorizonIsMissing() {
+        QuantCandidateRankSnapshotEntity snapshot = snapshot(LocalDate.of(2026, 7, 1), "银行");
+        snapshot.setForward10ReturnPct(new BigDecimal("2.0"));
+        snapshot.setForward20ReturnPct(new BigDecimal("3.0"));
+
+        assertEquals("PARTIAL", service.outcomeStatus(snapshot));
+        snapshot.setForward5ReturnPct(new BigDecimal("1.0"));
+        assertEquals("COMPLETE", service.outcomeStatus(snapshot));
+    }
+
+    @Test
     void maturedCandidateMustFillFiveTenTwentyDayIndustryExcessReturns() {
         LocalDate start = LocalDate.of(2026, 7, 1);
         List<LocalDate> dates = dates(start, 21);

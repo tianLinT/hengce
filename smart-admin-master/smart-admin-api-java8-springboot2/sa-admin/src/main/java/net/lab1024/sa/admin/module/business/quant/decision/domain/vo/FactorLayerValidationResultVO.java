@@ -6,7 +6,9 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 因子分层收益验证结果。
@@ -27,6 +29,10 @@ public class FactorLayerValidationResultVO {
     private String securityType;
     private Long strategyVersionId;
     private String strategyVersionName;
+    /** 与正式候选和组合回测共用算法生成的配置指纹。 */
+    private String factorConfigFingerprint;
+    /** 本批全部诊断、敏感性、Walk-forward、消融和挑战者共用的版本化运行上下文。 */
+    private ExperimentContextVO experimentContext;
     private LocalDate startDate;
     private LocalDate endDate;
     private String adjustType;
@@ -84,6 +90,8 @@ public class FactorLayerValidationResultVO {
     private Integer labelEmbargoTradingDays;
     private String leakageControlNote;
     private BigDecimal roundTripCostRate;
+    private String costModelCode;
+    private Boolean portfolioDefaultCostAligned;
     private String costAssumptionNote;
     private Integer listedStockCount;
     private Integer financialCoveredStockCount;
@@ -104,6 +112,8 @@ public class FactorLayerValidationResultVO {
     private List<FactorDirectionAuditVO> factorDirectionAudits = new ArrayList<>();
     /** 逐因子标准化分数覆盖、区分度、边界饱和与越界审计。 */
     private List<FactorScoreDistributionAuditVO> factorScoreDistributionAudits = new ArrayList<>();
+    /** 最新评分日的高分样本，用于与正式候选快照做同证券、同日期直接对照。 */
+    private List<ScoringConsistencySampleVO> scoringConsistencySamples = new ArrayList<>();
     private List<FactorLayerItemVO> factors = new ArrayList<>();
     /** 基本面总因子之外，金融行业与普通企业两套口径的独立诊断结果。 */
     private List<FactorLayerItemVO> fundamentalSegmentValidations = new ArrayList<>();
@@ -236,6 +246,41 @@ public class FactorLayerValidationResultVO {
         /** HEALTHY / LOW_VARIANCE / SATURATED / LOW_COVERAGE / INVALID_RANGE / INSUFFICIENT。 */
         private String status;
         private String conclusion;
+    }
+
+    @Data
+    public static class ScoringConsistencySampleVO {
+        private Long securityId;
+        private String symbol;
+        private String securityName;
+        private LocalDate scoreDate;
+        private Long strategyVersionId;
+        private String factorConfigFingerprint;
+        private Integer totalScore;
+        private Map<String, Integer> normalizedFactorScores = new LinkedHashMap<>();
+    }
+
+    @Data
+    public static class ExperimentContextVO {
+        private String protocolVersion;
+        private String methodVersion;
+        private Long strategyVersionId;
+        private String strategyVersionName;
+        private String factorConfigFingerprint;
+        /** 页面提交的原始区间；可能晚于本地最后可用交易日。 */
+        private LocalDate requestedStartDate;
+        private LocalDate requestedEndDate;
+        /** 本次研究真正使用的评分区间。 */
+        private LocalDate effectiveStartDate;
+        private LocalDate effectiveEndDate;
+        private LocalDate dataCutoffDate;
+        private java.time.LocalDateTime executionStartedTime;
+        private java.time.LocalDateTime executionCompletedTime;
+        private Long executionDurationMillis;
+        /** 兼容旧批次字段，值与 executionCompletedTime 相同。 */
+        private java.time.LocalDateTime generatedTime;
+        private List<String> experimentTypes = new ArrayList<>();
+        private Map<String, Object> parameterSnapshot = new LinkedHashMap<>();
     }
 
     @Data

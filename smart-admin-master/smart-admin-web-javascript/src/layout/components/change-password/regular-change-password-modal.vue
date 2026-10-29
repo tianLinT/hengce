@@ -14,12 +14,13 @@
   </a-modal>
 </template>
 <script setup>
-  import { computed } from 'vue';
-  import Password from '/@/views/system/account/components/password/index.vue';
+  import { computed, defineAsyncComponent } from 'vue';
   import { useUserStore } from '/@/store/modules/system/user.js';
   import { loginApi } from '/@/api/system/login-api.js';
   import { smartSentry } from '/@/lib/smart-sentry.js';
   import { SmartLoading } from '/@/components/framework/smart-loading/index.js';
+
+  const Password = defineAsyncComponent(() => import('/@/views/system/account/components/password/index.vue'));
 
   /**
    * 修改密码弹窗

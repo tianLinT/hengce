@@ -76,6 +76,8 @@ quant:
   # 生产环境禁止训练，避免与Java/MySQL/AKShare争抢资源。
   ml-local-training:
     enabled: false
+    max-run-minutes: ${QUANT_ML_MAX_RUN_MINUTES:120}
+    termination-grace-seconds: ${QUANT_ML_TERMINATION_GRACE_SECONDS:5}
   notification:
     pushplus:
       enabled: true

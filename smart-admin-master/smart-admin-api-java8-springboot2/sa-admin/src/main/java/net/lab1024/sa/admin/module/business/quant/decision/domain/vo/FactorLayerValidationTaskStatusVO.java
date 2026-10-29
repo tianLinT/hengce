@@ -10,7 +10,7 @@ public class FactorLayerValidationTaskStatusVO {
 
     private boolean running;
 
-    /** IDLE / RUNNING / SUCCESS / FAILED。 */
+    /** IDLE / RUNNING / TIMEOUT / SUCCESS / FAILED / PAUSED。 */
     private String status;
 
     private String message;

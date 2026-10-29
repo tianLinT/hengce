@@ -12,9 +12,14 @@ public class PortfolioBacktestResultVO {
     private Long runId;
     private LocalDate startDate;
     private LocalDate endDate;
+    /** 回测运行实际可见的最后行情日期。 */
+    private LocalDate dataCutoffDate;
     private String poolDescription;
     private Integer securityCount;
+    private Long strategyVersionId;
     private String strategyVersionName;
+    /** 与正式候选、横截面和滚动验证可直接比较的统一配置指纹。 */
+    private String factorConfigFingerprint;
     private BigDecimal initialCapital;
     private BigDecimal finalEquity;
     private BigDecimal finalCash;

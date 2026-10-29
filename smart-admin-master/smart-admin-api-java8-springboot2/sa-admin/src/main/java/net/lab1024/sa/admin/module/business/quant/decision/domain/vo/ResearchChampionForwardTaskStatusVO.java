@@ -7,6 +7,7 @@ import java.time.LocalDateTime;
 @Data
 public class ResearchChampionForwardTaskStatusVO {
     private boolean running;
+    /** IDLE / RUNNING / TIMEOUT / SUCCESS / FAILED / PAUSED。 */
     private String status;
     private String message;
     private LocalDateTime startTime;

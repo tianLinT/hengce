@@ -22,6 +22,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import javax.annotation.Resource;
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * 保存滚动验证结果。
@@ -36,6 +38,7 @@ public class QuantRollingBacktestPersistenceService {
     @Resource private QuantRollingBacktestWindowDao windowDao;
     @Resource private QuantRollingBacktestSensitivityDao sensitivityDao;
     @Resource private QuantStrategyVersionDao strategyVersionDao;
+    @Resource private QuantStrategyGovernanceAuditService governanceAuditService;
 
     /** 使用独立短事务保存一次完整的滚动验证证据。 */
     @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = Exception.class)
@@ -47,6 +50,8 @@ public class QuantRollingBacktestPersistenceService {
         run.setEmployeeId(employeeId);
         run.setStrategyConfigJson(JSON.toJSONString(config));
         JSONObject parameters = (JSONObject) JSON.toJSON(form);
+        parameters.put("strategyConfig", config);
+        parameters.put("factorConfigFingerprint", result.getFactorConfigFingerprint());
         parameters.put("adjustmentSuggestions", result.getAdjustmentSuggestions());
         run.setParametersJson(parameters.toJSONString());
         run.setCreateTime(LocalDateTime.now());
@@ -64,13 +69,15 @@ public class QuantRollingBacktestPersistenceService {
             entity.setRunId(run.getRunId());
             sensitivityDao.insert(entity);
         }
-        updateStrategyValidation(form.getStrategyVersionId(), run.getRunId(), result);
+        updateStrategyValidation(employeeId, form.getStrategyVersionId(), run.getRunId(), result);
     }
 
-    private void updateStrategyValidation(Long strategyVersionId, Long runId, RollingBacktestResultVO result) {
+    private void updateStrategyValidation(Long employeeId, Long strategyVersionId, Long runId,
+                                          RollingBacktestResultVO result) {
         if (strategyVersionId == null) return;
         QuantStrategyVersionEntity version = strategyVersionDao.selectById(strategyVersionId);
         if (version == null) return;
+        Map<String, Object> before = snapshot(version);
         boolean ready = "READY_FOR_PAPER".equals(result.getConclusion());
         version.setValidationStatus(ready ? QuantStrategyVersionService.VALIDATION_READY_FOR_PAPER
                 : QuantStrategyVersionService.VALIDATION_FAILED);
@@ -79,5 +86,21 @@ public class QuantRollingBacktestPersistenceService {
         version.setValidationNote(result.getConclusionLabel() + "：" + result.getDescription());
         version.setUpdateTime(LocalDateTime.now());
         strategyVersionDao.updateById(version);
+        governanceAuditService.syncLifecycle(employeeId, version, ready ? "PAPER" : "TESTING",
+                version.getValidationNote());
+        governanceAuditService.record(employeeId,
+                ready ? "HISTORICAL_VALIDATION_PASSED" : "HISTORICAL_VALIDATION_FAILED",
+                strategyVersionId, before, snapshot(version), version.getValidationNote());
+    }
+
+    private Map<String, Object> snapshot(QuantStrategyVersionEntity version) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("versionId", version.getVersionId());
+        result.put("activeFlag", version.getActiveFlag());
+        result.put("validationStatus", version.getValidationStatus());
+        result.put("validationRunId", version.getValidationRunId());
+        result.put("validationTime", version.getValidationTime());
+        result.put("validationNote", version.getValidationNote());
+        return result;
     }
 }

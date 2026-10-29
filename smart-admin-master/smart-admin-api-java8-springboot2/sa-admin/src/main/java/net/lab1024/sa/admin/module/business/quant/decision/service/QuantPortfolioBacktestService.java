@@ -1,5 +1,7 @@
 package net.lab1024.sa.admin.module.business.quant.decision.service;
 
+import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONObject;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.Getter;
 import net.lab1024.sa.admin.module.business.quant.analysis.client.QuantIndexClient;
@@ -83,7 +85,7 @@ public class QuantPortfolioBacktestService {
         try {
             PreparedBacktest prepared = prepare(form);
             PortfolioBacktestResultVO result = executePrepared(prepared, form, prepared.config);
-            persistenceService.persist(prepared.employeeId, form, result);
+            persistenceService.persist(prepared.employeeId, form, prepared.config, result);
             return ResponseDTO.ok(result);
         } catch (IllegalArgumentException | BusinessException ex) {
             return ResponseDTO.userErrorParam(ex.getMessage());
@@ -112,8 +114,11 @@ public class QuantPortfolioBacktestService {
     PortfolioBacktestResultVO executePrepared(PreparedBacktest prepared, PortfolioBacktestForm form,
                                                QuantFactorConfigEntity config) {
         PortfolioBacktestResultVO result = engine().run(prepared.data, config, form, prepared.benchmark, prepared.corporateActions);
+        result.setDataCutoffDate(prepared.dataCutoffDate);
         result.setPoolDescription(prepared.poolDescription); result.setSecurityCount(prepared.securityCount);
+        result.setStrategyVersionId(form.getStrategyVersionId());
         result.setStrategyVersionName(prepared.strategyVersionName);
+        result.setFactorConfigFingerprint(QuantFactorConfigFingerprint.of(config));
         result.setBenchmarkCode(form.getBenchmarkCode()); result.setBenchmarkName(benchmarkName(form.getBenchmarkCode()));
         return result;
     }
@@ -133,6 +138,7 @@ public class QuantPortfolioBacktestService {
         PortfolioBacktestResultVO result = new PortfolioBacktestResultVO();
         result.setRunId(run.getRunId()); result.setStartDate(run.getStartDate()); result.setEndDate(run.getEndDate());
         result.setPoolDescription(run.getPoolDescription()); result.setSecurityCount(run.getSecurityCount());
+        result.setStrategyVersionId(run.getStrategyVersionId());
         result.setStrategyVersionName(run.getStrategyVersionName()); result.setInitialCapital(run.getInitialCapital());
         result.setFinalEquity(run.getFinalEquity()); result.setFinalCash(run.getFinalCash()); result.setTotalReturnPct(run.getTotalReturnPct());
         result.setAnnualizedReturnPct(run.getAnnualizedReturnPct()); result.setMaxDrawdownPct(run.getMaxDrawdownPct());
@@ -147,6 +153,7 @@ public class QuantPortfolioBacktestService {
         result.setBenchmarkReturnPct(run.getBenchmarkReturnPct()); result.setExcessReturnPct(run.getExcessReturnPct());
         result.setBenchmarkNote(run.getBenchmarkNote()); result.setIndustryConcentrationStatus(run.getIndustryConcentrationStatus());
         result.setExecutionAuditNote(run.getExecutionAuditNote());
+        restoreFactorConfigFingerprint(run.getParametersJson(), result);
         for (QuantPortfolioBacktestSnapshotEntity item : snapshotDao.selectList(new LambdaQueryWrapper<QuantPortfolioBacktestSnapshotEntity>()
                 .eq(QuantPortfolioBacktestSnapshotEntity::getRunId, runId).orderByAsc(QuantPortfolioBacktestSnapshotEntity::getTradeDate))) {
             PortfolioBacktestPointVO point = new PortfolioBacktestPointVO();
@@ -162,6 +169,22 @@ public class QuantPortfolioBacktestService {
                 .eq(QuantPortfolioBacktestHoldingEntity::getRunId, runId).orderByAsc(QuantPortfolioBacktestHoldingEntity::getTradeDate)
                 .orderByAsc(QuantPortfolioBacktestHoldingEntity::getSecurityId))) result.getHoldings().add(toHoldingVO(item));
         return ResponseDTO.ok(result);
+    }
+
+    private void restoreFactorConfigFingerprint(String parametersJson, PortfolioBacktestResultVO result) {
+        if (StringUtils.isBlank(parametersJson)) return;
+        try {
+            JSONObject parameters = JSON.parseObject(parametersJson);
+            result.setDataCutoffDate(parameters.getObject("dataCutoffDate", LocalDate.class));
+            String fingerprint = parameters.getString("factorConfigFingerprint");
+            if (StringUtils.isBlank(fingerprint)) {
+                QuantFactorConfigEntity config = parameters.getObject("strategyConfig", QuantFactorConfigEntity.class);
+                if (config != null) fingerprint = QuantFactorConfigFingerprint.of(config);
+            }
+            result.setFactorConfigFingerprint(fingerprint);
+        } catch (RuntimeException ignored) {
+            // 旧记录仅保存表单，详情仍可正常查看。
+        }
     }
 
 
