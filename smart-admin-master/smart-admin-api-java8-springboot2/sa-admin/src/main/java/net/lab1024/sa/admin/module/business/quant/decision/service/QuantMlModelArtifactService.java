@@ -240,7 +240,8 @@ public class QuantMlModelArtifactService {
         vo.setStatus(entity.getStatus());
         vo.setPredictionHorizonDays(entity.getPredictionHorizonDays());
         try {
-            vo.setFeatureNames(strings(JSON.parseArray(entity.getFeatureNamesJson())));
+            List<String> featureNames = JSON.parseArray(entity.getFeatureNamesJson(), String.class);
+            vo.setFeatureNames(featureNames == null ? new ArrayList<>() : featureNames);
         } catch (Exception ignored) {
             vo.setFeatureNames(new ArrayList<>());
         }

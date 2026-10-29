@@ -5,11 +5,13 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.entity.QuantFa
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.FactorLayerValidationResultVO;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantFactorRecommendationResultVO;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -50,6 +52,14 @@ class QuantFactorRecommendationServiceTest {
         result.setTrainingQualified(true);
         result.setFixedHoldoutQualified(false);
         assertFalse(service.canGenerateObservationCandidates(result));
+    }
+
+    @Test
+    void recommendationCountUsesRuntimeCompatibleTypedJsonArrayParsing() {
+        Integer count = ReflectionTestUtils.invokeMethod(
+                service, "countRecommendations", "[{\"name\":\"稳健\"},{\"name\":\"进攻\"}]");
+
+        assertEquals(Integer.valueOf(2), count);
     }
 
     private QuantFactorLayerValidationRunEntity run(Long strategyVersionId) {

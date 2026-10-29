@@ -617,7 +617,8 @@ public class QuantFactorRecommendationService {
     private int countRecommendations(String json) {
         if (json == null || json.trim().isEmpty()) return 0;
         try {
-            return JSON.parseArray(json).size();
+            List<Object> recommendations = JSON.parseArray(json, Object.class);
+            return recommendations == null ? 0 : recommendations.size();
         } catch (Exception e) {
             return 0;
         }
