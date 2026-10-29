@@ -173,6 +173,7 @@ public class QuantIndustryHistoryBackfillService {
 
     @PreDestroy
     public void shutdown() {
+        stopRequested = true;
         executor.shutdownNow();
     }
 }

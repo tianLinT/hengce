@@ -5,6 +5,9 @@ import com.alibaba.fastjson.JSONObject;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantSecurityStatusHistoryBatchDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowInstrumentDTO;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.client.RestTemplate;
 
 import java.time.LocalDate;
 
@@ -14,6 +17,21 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AkshareSecurityDataClientTest {
+
+    @Test
+    void shouldApplyBoundedHttpTimeouts() {
+        RestTemplate minimums = AkshareSecurityDataClient.createRestTemplate(10, 10);
+        SimpleClientHttpRequestFactory minimumFactory =
+                (SimpleClientHttpRequestFactory) minimums.getRequestFactory();
+        assertEquals(1000, ReflectionTestUtils.getField(minimumFactory, "connectTimeout"));
+        assertEquals(20000, ReflectionTestUtils.getField(minimumFactory, "readTimeout"));
+
+        RestTemplate configured = AkshareSecurityDataClient.createRestTemplate(3500, 60000);
+        SimpleClientHttpRequestFactory configuredFactory =
+                (SimpleClientHttpRequestFactory) configured.getRequestFactory();
+        assertEquals(3500, ReflectionTestUtils.getField(configuredFactory, "connectTimeout"));
+        assertEquals(60000, ReflectionTestUtils.getField(configuredFactory, "readTimeout"));
+    }
 
     @Test
     void shouldParseOfficialDelistingDateFromUniverseItem() {

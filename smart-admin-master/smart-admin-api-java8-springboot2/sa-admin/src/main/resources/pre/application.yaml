@@ -24,9 +24,10 @@ spring:
 akshare-market:
   enabled: ${AKSHARE_MARKET_ENABLED:true}
   base-url: ${AKSHARE_MARKET_BASE_URL:http://127.0.0.1:18081}
-  connect-timeout-millis: 3000
-  read-timeout-millis: 12000
-  industry-read-timeout-millis: 180000
+  connect-timeout-millis: ${AKSHARE_CONNECT_TIMEOUT_MILLIS:3000}
+  read-timeout-millis: ${AKSHARE_READ_TIMEOUT_MILLIS:20000}
+  directory-read-timeout-millis: ${AKSHARE_DIRECTORY_READ_TIMEOUT_MILLIS:60000}
+  industry-read-timeout-millis: ${AKSHARE_INDUSTRY_READ_TIMEOUT_MILLIS:180000}
   cache-seconds: 5
   health-probe-cache-seconds: 30
   health-snapshot-stale-minutes: ${AKSHARE_HEALTH_SNAPSHOT_STALE_MINUTES:30}

@@ -57,23 +57,28 @@ public class AkshareSecurityDataClient {
     private QuantDataSourceHealthService dataSourceHealthService;
 
     private RestTemplate restTemplate;
+    private RestTemplate directoryRestTemplate;
     private RestTemplate industryRestTemplate;
 
     @PostConstruct
     public void init() {
+        restTemplate = createRestTemplate(config.getConnectTimeoutMillis(), config.getReadTimeoutMillis());
+        directoryRestTemplate = createRestTemplate(
+                config.getConnectTimeoutMillis(), config.getDirectoryReadTimeoutMillis());
+        industryRestTemplate = createRestTemplate(
+                config.getConnectTimeoutMillis(), config.getIndustryReadTimeoutMillis());
+    }
+
+    static RestTemplate createRestTemplate(int connectTimeoutMillis, int readTimeoutMillis) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Math.max(1000, config.getConnectTimeoutMillis()));
-        factory.setReadTimeout(Math.max(20000, config.getReadTimeoutMillis()));
-        restTemplate = new RestTemplate(factory);
-        SimpleClientHttpRequestFactory industryFactory = new SimpleClientHttpRequestFactory();
-        industryFactory.setConnectTimeout(Math.max(1000, config.getConnectTimeoutMillis()));
-        industryFactory.setReadTimeout(Math.max(20000, config.getIndustryReadTimeoutMillis()));
-        industryRestTemplate = new RestTemplate(industryFactory);
+        factory.setConnectTimeout(Math.max(1000, connectTimeoutMillis));
+        factory.setReadTimeout(Math.max(20000, readTimeoutMillis));
+        return new RestTemplate(factory);
     }
 
     /** 一次读取全部A股和ETF主数据。 */
     public List<TickFlowInstrumentDTO> getAllInstruments() {
-        JSONObject root = exchange("/api/security/universe", null, null, null, null);
+        JSONObject root = exchange("/api/security/universe", null, null, null, null, directoryRestTemplate);
         JSONArray items = root.getJSONArray("items");
         if (items == null) {
             return Collections.emptyList();
@@ -112,7 +117,8 @@ public class AkshareSecurityDataClient {
 
     /** 读取可转债主数据清单。 */
     public List<TickFlowInstrumentDTO> getConvertibleBonds() {
-        JSONObject root = exchange("/api/security/convertible-bonds", null, null, null, false);
+        JSONObject root = exchange(
+                "/api/security/convertible-bonds", null, null, null, false, directoryRestTemplate);
         JSONArray items = root.getJSONArray("items");
         if (items == null) {
             return Collections.emptyList();
@@ -150,7 +156,7 @@ public class AkshareSecurityDataClient {
 
     /** 读取主要指数主数据清单。 */
     public List<TickFlowInstrumentDTO> getIndexInstruments() {
-        JSONObject root = exchange("/api/security/indexes", null, null, null, false);
+        JSONObject root = exchange("/api/security/indexes", null, null, null, false, directoryRestTemplate);
         JSONArray items = root.getJSONArray("items");
         if (items == null) {
             return Collections.emptyList();

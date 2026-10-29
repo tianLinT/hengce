@@ -537,6 +537,7 @@ public class QuantSecurityStatusHistoryBackfillService {
 
     @PreDestroy
     public void shutdown() {
+        pauseRequested = true;
         executor.shutdownNow();
     }
 }

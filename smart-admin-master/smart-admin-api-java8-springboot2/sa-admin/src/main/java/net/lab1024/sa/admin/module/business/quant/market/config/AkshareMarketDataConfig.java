@@ -24,7 +24,10 @@ public class AkshareMarketDataConfig {
     private int connectTimeoutMillis = 3000;
 
     /** 读取行情响应超时毫秒数。 */
-    private int readTimeoutMillis = 12000;
+    private int readTimeoutMillis = 20000;
+
+    /** 股票、可转债和指数目录可能聚合多个公开源，使用独立目录超时。 */
+    private int directoryReadTimeoutMillis = 60000;
 
     /** 批量行业板块降级可能需要多次公开源请求，使用独立长超时。 */
     private int industryReadTimeoutMillis = 180000;
