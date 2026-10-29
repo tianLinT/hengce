@@ -12,6 +12,7 @@ $backendDir = Join-Path $root 'smart-admin-api-java8-springboot2'
 $pcDir = Join-Path $root 'smart-admin-web-javascript'
 $akshareDir = Join-Path $root 'akshare-service'
 $packageScript = Join-Path $root 'deploy\scripts\package-update.ps1'
+$javaDependencyAuditScript = Join-Path $root 'tools\audit-java-dependencies.ps1'
 
 function Resolve-RequiredCommand {
     param([string[]]$Names)
@@ -83,14 +84,18 @@ function Test-ReleaseInputs {
     Write-Host '[OK] Release notes, server commands, SQL files and package list are complete.' -ForegroundColor Green
 }
 
+Write-Host "`n=== Java dependency security baseline ===" -ForegroundColor Cyan
+& $javaDependencyAuditScript
+Write-Host '[OK] Java dependency security baseline' -ForegroundColor Green
+
 $maven = Resolve-RequiredCommand @('mvn.cmd', 'mvn')
 if ($Mode -eq 'Full') {
     Invoke-NativeStep 'Backend full regression' $backendDir {
         & $maven '-pl' 'sa-admin' '-am' 'test'
     }
 } else {
-    Invoke-NativeStep 'SmartJob distributed lock regression' $backendDir {
-        & $maven '-pl' 'sa-base' '-Dtest=SmartJobExecutorTest' 'test'
+    Invoke-NativeStep 'Backend base security and lock regression' $backendDir {
+        & $maven '-pl' 'sa-base' '-Dtest=SmartJobExecutorTest,ApiEncryptServiceCompatibilityTest' 'test'
     }
     $quickTests = @(
         'QuantCandidateServiceTest',
