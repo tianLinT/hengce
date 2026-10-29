@@ -146,6 +146,149 @@ class SecuritySyncDataService:
             ),
         )
 
+    def market_cap_history(
+        self, symbol: str, count: int = 1500, force_refresh: bool = False
+    ) -> Dict[str, Any]:
+        """Return dated market-cap snapshots without leaking current shares into history."""
+        _, normalized_symbol = normalize_symbol(symbol)
+        safe_count = max(1, min(int(count), 5000))
+        return self._cached(
+            key=f"security-market-cap:{normalized_symbol}:{safe_count}",
+            ttl=CONFIG.market.security_sync_cache_seconds,
+            force_refresh=force_refresh,
+            loader=lambda: self._load_market_cap_history(
+                normalized_symbol, safe_count, force_refresh
+            ),
+        )
+
+    def _load_market_cap_history(
+        self, symbol: str, count: int, force_refresh: bool
+    ) -> Dict[str, Any]:
+        raw_daily = self._load_daily(
+            symbol=symbol,
+            security_type="STOCK",
+            count=count,
+            adjust_type="none",
+            force_refresh=force_refresh,
+        )
+        self._throttle()
+        try:
+            share_frame = self._with_retries(
+                lambda: ak.stock_zh_a_gbjg_em(symbol=symbol)
+            )
+        except Exception as exc:
+            raise SecuritySyncDataError(f"东方财富股本结构历史读取失败：{exc}") from exc
+        items = self._merge_market_cap_snapshots(
+            raw_daily.get("items") or [], share_frame
+        )
+        if not items:
+            raise SecuritySyncDataError(
+                "未形成可靠市值快照：原始收盘价与生效日股本历史没有可匹配区间"
+            )
+        return {
+            "provider": "AKShare",
+            "source": "东方财富股本结构历史+未复权日K",
+            "symbol": symbol,
+            "priceBasis": "RAW",
+            "dataTime": iso_datetime(datetime.now(self._zone)),
+            "itemCount": len(items),
+            "items": items,
+            "warnings": [],
+        }
+
+    @classmethod
+    def _merge_market_cap_snapshots(
+        cls, daily_items: List[Dict[str, Any]], share_frame: Optional[pd.DataFrame]
+    ) -> List[Dict[str, Any]]:
+        """As-of join uses only share records whose effective date is not after trade date."""
+        if not daily_items or share_frame is None or share_frame.empty:
+            return []
+        share_rows: List[Dict[str, Any]] = []
+        for _, row in share_frame.iterrows():
+            effective = cls._row_date(
+                row, ["变动日期", "股本变动日期", "CHANGE_DATE", "END_DATE"]
+            )
+            total_shares = cls._row_number(
+                row, ["总股本", "总股本(股)", "TOTAL_SHARES"]
+            )
+            float_shares = cls._row_number(
+                row,
+                [
+                    "已上市流通A股",
+                    "流通A股",
+                    "流通股本",
+                    "LISTED_A_SHARES",
+                    "FREE_SHARES",
+                ],
+            )
+            # Some Windows AKShare builds expose the documented Chinese headers as
+            # mojibake. stock_zh_a_gbjg_em has a stable public output order:
+            # change date, total shares, ..., listed circulating A shares (index 7).
+            # Position fallback is deliberately limited to this endpoint schema.
+            if not effective and len(row.index) >= 1:
+                parsed = pd.to_datetime(row.iloc[0], errors="coerce")
+                effective = None if pd.isna(parsed) else str(parsed.date())
+            if total_shares is None and len(row.index) >= 2:
+                total_shares = number(row.iloc[1])
+            if float_shares is None and len(row.index) >= 8:
+                float_shares = number(row.iloc[7])
+            if not effective or not total_shares or total_shares <= 0:
+                continue
+            share_rows.append(
+                {
+                    "effectiveDate": date.fromisoformat(effective),
+                    "totalShares": float(total_shares),
+                    "floatShares": None
+                    if float_shares is None or float_shares <= 0
+                    else float(float_shares),
+                }
+            )
+        share_rows.sort(key=lambda item: item["effectiveDate"])
+        if not share_rows:
+            return []
+        result: List[Dict[str, Any]] = []
+        share_index = -1
+        ordered_daily = sorted(
+            daily_items, key=lambda item: str(item.get("tradeDate") or "")
+        )
+        for daily in ordered_daily:
+            try:
+                trade_date = date.fromisoformat(str(daily.get("tradeDate") or ""))
+            except ValueError:
+                continue
+            raw_close = number(daily.get("closePrice"))
+            if raw_close is None or raw_close <= 0:
+                continue
+            while (
+                share_index + 1 < len(share_rows)
+                and share_rows[share_index + 1]["effectiveDate"] <= trade_date
+            ):
+                share_index += 1
+            if share_index < 0:
+                # Never backfill today's/next-period shares into an earlier score date.
+                continue
+            shares = share_rows[share_index]
+            float_shares = shares["floatShares"]
+            result.append(
+                {
+                    "tradeDate": trade_date.isoformat(),
+                    "shareEffectiveDate": shares["effectiveDate"].isoformat(),
+                    "totalShares": shares["totalShares"],
+                    "floatShares": float_shares,
+                    "rawClosePrice": raw_close,
+                    "totalMarketValue": raw_close * shares["totalShares"],
+                    "floatMarketValue": None
+                    if float_shares is None
+                    else raw_close * float_shares,
+                    "priceBasis": "RAW",
+                    "reliableFlag": float_shares is not None,
+                    "qualityMessage": "可靠：评分日未复权收盘价×当日已生效股本"
+                    if float_shares is not None
+                    else "总市值可用，流通A股股本缺失",
+                }
+            )
+        return result
+
     @staticmethod
     def _normalize_concept_symbol(symbol: str) -> str:
         raw = str(symbol or "").strip().upper()

@@ -9,6 +9,50 @@ from app.market_service import normalize_symbol
 
 
 class SecuritySyncDataServiceTest(unittest.TestCase):
+    def test_market_cap_snapshot_uses_only_effective_shares_and_raw_close(self):
+        daily = [
+            {"tradeDate": "2024-01-02", "closePrice": 10},
+            {"tradeDate": "2024-01-05", "closePrice": 11},
+            {"tradeDate": "2024-01-09", "closePrice": 12},
+        ]
+        shares = pd.DataFrame([
+            {"变动日期": "2024-01-03", "总股本": 100, "已上市流通A股": 80},
+            {"变动日期": "2024-01-08", "总股本": 120, "已上市流通A股": 90},
+        ])
+
+        items = SecuritySyncDataService._merge_market_cap_snapshots(daily, shares)
+
+        self.assertEqual(2, len(items))
+        self.assertEqual("2024-01-03", items[0]["shareEffectiveDate"])
+        self.assertEqual(1100, items[0]["totalMarketValue"])
+        self.assertEqual("2024-01-08", items[1]["shareEffectiveDate"])
+        self.assertEqual(1080, items[1]["floatMarketValue"])
+        self.assertEqual("RAW", items[1]["priceBasis"])
+
+    def test_market_cap_snapshot_marks_missing_float_shares_unreliable(self):
+        daily = [{"tradeDate": "2024-01-05", "closePrice": 11}]
+        shares = pd.DataFrame([
+            {"变动日期": "2024-01-03", "总股本": 100},
+        ])
+
+        items = SecuritySyncDataService._merge_market_cap_snapshots(daily, shares)
+
+        self.assertEqual(1, len(items))
+        self.assertFalse(items[0]["reliableFlag"])
+        self.assertIsNone(items[0]["floatMarketValue"])
+
+    def test_market_cap_snapshot_accepts_akshare_mojibake_columns_by_position(self):
+        daily = [{"tradeDate": "2024-01-05", "closePrice": 11}]
+        shares = pd.DataFrame([
+            ["2024-01-03", 100, None, None, None, None, 90, 80, "reason"],
+        ], columns=[f"broken_{index}" for index in range(9)])
+
+        items = SecuritySyncDataService._merge_market_cap_snapshots(daily, shares)
+
+        self.assertEqual(1, len(items))
+        self.assertEqual(880, items[0]["floatMarketValue"])
+        self.assertTrue(items[0]["reliableFlag"])
+
     def test_concept_symbol_accepts_independent_board_code(self):
         self.assertEqual(
             "CONCEPT.BK0877",

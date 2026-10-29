@@ -201,6 +201,23 @@ def security_enrichment(
     except SecuritySyncDataError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+
+@app.get("/api/security/{symbol}/market-cap-history")
+def security_market_cap_history(
+    symbol: str,
+    count: int = Query(1500, ge=1, le=5000),
+    force_refresh: bool = Query(False, alias="forceRefresh"),
+) -> dict:
+    """Build point-in-time market-cap snapshots from raw close and dated share capital."""
+    try:
+        return SECURITY_SYNC_DATA_SERVICE.market_cap_history(
+            symbol=symbol,
+            count=count,
+            force_refresh=force_refresh,
+        )
+    except SecuritySyncDataError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
 @app.get("/api/security/{symbol}/daily")
 def security_daily(
     symbol: str,

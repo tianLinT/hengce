@@ -56,6 +56,7 @@ import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecuritySt
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityStatusHistoryBackfillService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityConceptSyncService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketCapSnapshotService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituBatchRefreshService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantZhituDataService;
 import net.lab1024.sa.admin.module.business.quant.market.job.QuantDailyKlineSyncJob;
@@ -122,6 +123,8 @@ public class QuantMarketController {
     private QuantSecurityStatusHistoryBackfillService securityStatusHistoryBackfillService;
     @Resource
     private QuantSecurityConceptSyncService securityConceptSyncService;
+    @Resource
+    private QuantMarketCapSnapshotService marketCapSnapshotService;
 
     @PostMapping("/query")
     @Operation(summary = "分页查询标的", description = "按代码、名称、证券类型和市场查询本地A股、ETF、可转债及指数主数据。")
@@ -136,6 +139,17 @@ public class QuantMarketController {
     @SaCheckPermission("quant:security:query")
     public ResponseDTO<SecurityCoverageVO> coverage() {
         return marketService.coverage();
+    }
+
+    @PostMapping("/masterData/market-cap/history/sync/{securityId}")
+    @Operation(summary = "同步单只股票评分日市值历史",
+            description = "手动读取未复权日K和股本生效历史并保存；不会使用当前股本倒填历史，也不会由日K任务自动触发。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<Integer> syncMarketCapHistory(
+            @PathVariable Long securityId,
+            @RequestParam(defaultValue = "1500") Integer count,
+            @RequestParam(defaultValue = "false") boolean forceRefresh) {
+        return ResponseDTO.ok(marketCapSnapshotService.syncSecurity(securityId, count, forceRefresh));
     }
     @GetMapping("/sync")
     @Operation(summary = "增量同步A股、ETF、可转债与指数标的", description = "AKShare优先、TickFlow降级拉取A股/ETF/可转债/指数资料；只写入新增或变更标的，并保留任务与失败明细。")

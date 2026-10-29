@@ -759,7 +759,7 @@
       </section>
       <div v-if="layerResult?.groupStabilities?.length" class="group-stability-block">
         <h3>分组稳定性</h3>
-        <p>按市场环境、行业、风格和“市值/流动性代理”观察综合评分是否在不同样本里都有效。市场环境用同日全样本近20日平均涨跌幅划分，市值区间暂用 T 日成交额代理。</p>
+        <p>按市场环境、行业、风格、评分日流通市值和成交额流动性观察综合评分是否在不同样本里都有效。市值只接受 T 日未复权收盘价乘以当日已生效流通股本，成交额不再冒充市值。</p>
         <div class="group-stability-list">
           <div v-for="item in layerResult.groupStabilities" :key="`${item.dimensionType}-${item.groupCode}`" class="group-stability-item">
             <div class="group-stability-title">
@@ -782,7 +782,7 @@
             <a-radio-button v-for="factor in factorGroupOptions" :key="factor.value" :value="factor.value">{{ factor.label }}</a-radio-button>
           </a-radio-group>
         </div>
-        <a-alert type="info" show-icon message="历史库没有点时市值字段，当前以评分日成交额作为市值/流动性代理，不会把实时市值倒灌进历史验证。" />
+        <a-alert type="info" show-icon message="评分日市值与成交额流动性已分开：市值证据缺失时明确归入“市值未知”，不会使用实时市值或当前股本倒灌历史。" />
         <div class="group-stability-list factor-group-list">
           <div v-for="item in activeFactorGroupItems" :key="`${item.factorCode}-${item.dimensionType}-${item.groupCode}`" class="group-stability-item">
             <div class="group-stability-title">
@@ -2256,7 +2256,7 @@
       throw error;
     }
   }
-  function groupDimensionColor(value) { return ({ MARKET_ENV: 'gold', INDUSTRY: 'blue', STYLE: 'purple', LIQUIDITY_PROXY: 'cyan', SECURITY_TYPE: 'green' })[value] || 'default'; }
+  function groupDimensionColor(value) { return ({ MARKET_ENV: 'gold', INDUSTRY: 'blue', STYLE: 'purple', MARKET_CAP: 'orange', LIQUIDITY: 'cyan', LIQUIDITY_PROXY: 'cyan', SECURITY_TYPE: 'green' })[value] || 'default'; }
   async function loadLayerHistory() {
     layerHistoryLoading.value = true;
     try {

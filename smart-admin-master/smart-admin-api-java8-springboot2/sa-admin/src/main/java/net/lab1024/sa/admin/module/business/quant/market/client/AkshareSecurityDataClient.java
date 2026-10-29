@@ -11,6 +11,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantIndustr
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantSecurityEnrichmentDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantSecurityStatusHistoryBatchDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantFinancialDisclosureBatchDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantMarketCapHistoryDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowInstrumentDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
 import net.lab1024.sa.admin.module.business.quant.analysis.domain.vo.SectorHeatVO;
@@ -350,6 +351,46 @@ public class AkshareSecurityDataClient {
                 symbols, startDate, endDate, forceRefresh, Collections.emptyMap(), Collections.emptyMap());
     }
 
+    /** 读取单只股票评分日点时市值，Python端只返回未复权价格与已生效股本的组合。 */
+    public QuantMarketCapHistoryDTO getMarketCapHistory(
+            String symbol, int count, boolean forceRefresh) {
+        JSONObject root = exchange("/api/security/" + symbol + "/market-cap-history",
+                null, count, null, forceRefresh, industryRestTemplate);
+        return parseMarketCapHistory(root);
+    }
+
+    static QuantMarketCapHistoryDTO parseMarketCapHistory(JSONObject root) {
+        QuantMarketCapHistoryDTO result = new QuantMarketCapHistoryDTO();
+        if (root == null) return result;
+        result.setProvider(root.getString("provider"));
+        result.setSource(root.getString("source"));
+        result.setSymbol(root.getString("symbol"));
+        result.setPriceBasis(root.getString("priceBasis"));
+        result.setItemCount(root.getInteger("itemCount"));
+        JSONArray items = root.getJSONArray("items");
+        if (items == null) return result;
+        for (int index = 0; index < items.size(); index++) {
+            JSONObject row = items.getJSONObject(index);
+            QuantMarketCapHistoryDTO.MarketCapItem item = new QuantMarketCapHistoryDTO.MarketCapItem();
+            if (StringUtils.isNotBlank(row.getString("tradeDate"))) {
+                item.setTradeDate(LocalDate.parse(row.getString("tradeDate")));
+            }
+            if (StringUtils.isNotBlank(row.getString("shareEffectiveDate"))) {
+                item.setShareEffectiveDate(LocalDate.parse(row.getString("shareEffectiveDate")));
+            }
+            item.setTotalShares(row.getBigDecimal("totalShares"));
+            item.setFloatShares(row.getBigDecimal("floatShares"));
+            item.setRawClosePrice(row.getBigDecimal("rawClosePrice"));
+            item.setTotalMarketValue(row.getBigDecimal("totalMarketValue"));
+            item.setFloatMarketValue(row.getBigDecimal("floatMarketValue"));
+            item.setPriceBasis(row.getString("priceBasis"));
+            item.setReliableFlag(row.getBoolean("reliableFlag"));
+            item.setQualityMessage(row.getString("qualityMessage"));
+            result.getItems().add(item);
+        }
+        return result;
+    }
+
     /** 按每只股票的真实上市和退市边界读取历史状态，避免向上市前或退市后请求无效数据。 */
     public QuantSecurityStatusHistoryBatchDTO getSecurityStatusHistories(
             List<String> symbols, LocalDate startDate, LocalDate endDate, boolean forceRefresh,
@@ -539,6 +580,7 @@ public class AkshareSecurityDataClient {
         long start = System.currentTimeMillis();
         String operation = path.contains("/financial-disclosures") ? "FINANCIAL_DISCLOSURE" :
                 path.contains("/status-history") ? "SECURITY_STATUS_HISTORY" :
+                path.contains("/market-cap-history") ? "MARKET_CAP_HISTORY" :
                 path.contains("/enrichment") ? "SECURITY_ENRICHMENT" :
                 (path.contains("/industries") ? "INDUSTRY_UNIVERSE" :
                 (path.contains("convertible-bonds") ? "CONVERTIBLE_BOND_UNIVERSE" :

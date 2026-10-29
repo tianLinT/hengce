@@ -26,12 +26,14 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantFinancia
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantSecurityStatusHistoryCoverageVO;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityIndustryHistoryDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityMarketCapSnapshotDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantTradeCalendarDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantFinancialMetricEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityStatusHistoryEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityIndustryHistoryEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityMarketCapSnapshotEntity;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityStatusHistoryService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantFinancialDataAuditService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantFinancialMetricService;
@@ -87,6 +89,8 @@ public class QuantFactorLayerValidationService {
     private QuantDailyQuoteDao quantDailyQuoteDao;
     @Resource
     private QuantSecurityIndustryHistoryDao industryHistoryDao;
+    @Resource
+    private QuantSecurityMarketCapSnapshotDao marketCapSnapshotDao;
     @Resource
     private QuantTradeCalendarDao tradeCalendarDao;
     @Resource
@@ -178,11 +182,13 @@ public class QuantFactorLayerValidationService {
                 securityIds, normalized.getStartDate(), labelEndDate);
         Map<Long, List<QuantSecurityIndustryHistoryEntity>> industryHistories = loadIndustryHistories(
                 securityIds, normalized.getStartDate(), normalized.getEndDate());
+        Map<Long, Map<LocalDate, QuantSecurityMarketCapSnapshotEntity>> marketCapSnapshots =
+                loadMarketCapSnapshots(securityIds, normalized.getStartDate(), normalized.getEndDate());
         UniverseAudit universeAudit = new UniverseAudit();
         ForwardLabelAudit forwardLabelAudit = new ForwardLabelAudit();
         Map<LocalDate, BigDecimal> marketTrendMap = buildMarketTrendMap(quoteMap, 20);
         List<ScoreSnapshot> snapshots = buildScoreSnapshots(normalized, tradingDates, quoteMap, securityMap, typeMap,
-                statusHistories, industryHistories, universeAudit, forwardLabelAudit, config, true);
+                statusHistories, industryHistories, marketCapSnapshots, universeAudit, forwardLabelAudit, config, true);
         if (snapshots.isEmpty()) {
             return ResponseDTO.userErrorParam("验证区间没有同时满足评分和未来收益要求的横截面样本");
         }
@@ -493,12 +499,14 @@ public class QuantFactorLayerValidationService {
                 securityIds, normalized.getStartDate(), labelEndDate);
         Map<Long, List<QuantSecurityIndustryHistoryEntity>> industryHistories = loadIndustryHistories(
                 securityIds, normalized.getStartDate(), effectiveEndDate);
+        Map<Long, Map<LocalDate, QuantSecurityMarketCapSnapshotEntity>> marketCapSnapshots =
+                loadMarketCapSnapshots(securityIds, normalized.getStartDate(), effectiveEndDate);
         UniverseAudit universeAudit = new UniverseAudit();
         ForwardLabelAudit forwardLabelAudit = new ForwardLabelAudit();
         Map<LocalDate, BigDecimal> marketTrendMap = buildMarketTrendMap(quoteMap, 20);
         List<ScoreSnapshot> snapshots = buildScoreSnapshots(normalized, tradingCalendar.dates, quoteMap,
-                securityMap, typeMap, statusHistories, industryHistories, universeAudit, forwardLabelAudit, config,
-                false);
+                securityMap, typeMap, statusHistories, industryHistories, marketCapSnapshots,
+                universeAudit, forwardLabelAudit, config, false);
         decorateTechnicalChallengerScores(snapshots);
         Map<LocalDate, BigDecimal> benchmarkCloses = loadBenchmark(normalized.getBenchmarkCode());
         Map<Integer, List<QuantTechnicalChallengerValidationEngine.Observation>> horizons = new LinkedHashMap<>();
@@ -912,6 +920,7 @@ public class QuantFactorLayerValidationService {
                                                      Map<Long, String> typeMap,
                                                      Map<Long, List<QuantSecurityStatusHistoryEntity>> statusHistories,
                                                      Map<Long, List<QuantSecurityIndustryHistoryEntity>> industryHistories,
+                                                     Map<Long, Map<LocalDate, QuantSecurityMarketCapSnapshotEntity>> marketCapSnapshots,
                                                      UniverseAudit universeAudit,
                                                      ForwardLabelAudit forwardLabelAudit,
                                                      QuantFactorConfigEntity config,
@@ -983,9 +992,11 @@ public class QuantFactorLayerValidationService {
                 }
                 String historicalIndustry = resolveIndustryName(securityMap.get(entry.getKey()),
                         quote.getTradeDate(), industryHistories.get(entry.getKey()));
+                QuantSecurityMarketCapSnapshotEntity marketCap = resolveMarketCap(
+                        quote.getTradeDate(), marketCapSnapshots.get(entry.getKey()));
                 result.add(new ScoreSnapshot(entry.getKey(), securityMap.get(entry.getKey()), historicalIndustry, quote,
                         factorScores, factorMaxScores, technicalChallengerSignalEngine.signals(metrics),
-                        fundamentalModelCode, horizonReturns));
+                        fundamentalModelCode, horizonReturns, marketCap));
             }
         }
         return result;
@@ -1572,6 +1583,46 @@ public class QuantFactorLayerValidationService {
         return selected == null ? "行业待补齐" : selected.getIndustryName().trim();
     }
 
+    private Map<Long, Map<LocalDate, QuantSecurityMarketCapSnapshotEntity>> loadMarketCapSnapshots(
+            List<Long> securityIds, LocalDate startDate, LocalDate endDate) {
+        if (securityIds == null || securityIds.isEmpty() || startDate == null || endDate == null) {
+            return Collections.emptyMap();
+        }
+        List<QuantSecurityMarketCapSnapshotEntity> rows = new ArrayList<>();
+        for (int from = 0; from < securityIds.size(); from += VALIDATION_METADATA_QUERY_BATCH_SIZE) {
+            int to = Math.min(securityIds.size(), from + VALIDATION_METADATA_QUERY_BATCH_SIZE);
+            try {
+                List<QuantSecurityMarketCapSnapshotEntity> batch = marketCapSnapshotDao.selectRange(
+                        securityIds.subList(from, to), startDate, endDate);
+                if (batch != null) rows.addAll(batch);
+            } catch (Exception exception) {
+                // SQL upgrade is intentionally manual. Missing table must degrade to "market cap unknown"
+                // instead of blocking existing validation runs or falling back to today's market value.
+                log.warn("load point-in-time market cap snapshot failed; market-cap groups stay unknown", exception);
+                return Collections.emptyMap();
+            }
+        }
+        return rows.stream()
+                .filter(item -> item != null && item.getSecurityId() != null && item.getTradeDate() != null)
+                .collect(Collectors.groupingBy(QuantSecurityMarketCapSnapshotEntity::getSecurityId,
+                        LinkedHashMap::new,
+                        Collectors.toMap(QuantSecurityMarketCapSnapshotEntity::getTradeDate, item -> item,
+                                (left, right) -> right, TreeMap::new)));
+    }
+
+    QuantSecurityMarketCapSnapshotEntity resolveMarketCap(
+            LocalDate scoreDate, Map<LocalDate, QuantSecurityMarketCapSnapshotEntity> snapshots) {
+        if (scoreDate == null || snapshots == null) return null;
+        QuantSecurityMarketCapSnapshotEntity item = snapshots.get(scoreDate);
+        if (item == null || !Boolean.TRUE.equals(item.getReliableFlag())
+                || !"RAW".equalsIgnoreCase(trimToDefault(item.getPriceBasis(), ""))
+                || item.getShareEffectiveDate() == null || item.getShareEffectiveDate().isAfter(scoreDate)
+                || item.getFloatMarketValue() == null || item.getFloatMarketValue().signum() <= 0) {
+            return null;
+        }
+        return item;
+    }
+
     private String returnMetricName(String securityType) {
         if ("STOCK".equalsIgnoreCase(securityType)) return "行业相对收益（行业不足时回退宽基）";
         if ("ALL".equalsIgnoreCase(securityType)) return "股票行业相对收益 / 其他标的宽基超额收益";
@@ -1602,7 +1653,12 @@ public class QuantFactorLayerValidationService {
                 "STYLE", "风格", style, styleName(style)), point);
         String liquidity = liquidityBucketCode(snapshot.quote.getAmount());
         addGroupPoint(target, new GroupKey(factorCode, factorName,
-                "LIQUIDITY_PROXY", "成交额/市值代理", liquidity, liquidityBucketName(liquidity)), point);
+                "LIQUIDITY", "成交额流动性", liquidity, liquidityBucketName(liquidity)), point);
+        BigDecimal floatMarketValue = snapshot.marketCap == null
+                ? null : snapshot.marketCap.getFloatMarketValue();
+        String marketCap = marketCapBucketCode(floatMarketValue);
+        addGroupPoint(target, new GroupKey(factorCode, factorName,
+                "MARKET_CAP", "评分日流通市值", marketCap, marketCapBucketName(marketCap)), point);
         String securityType = trimToDefault(snapshot.security.getSecurityType(), "UNKNOWN").toUpperCase();
         addGroupPoint(target, new GroupKey(factorCode, factorName,
                 "SECURITY_TYPE", "标的类型", securityType, securityTypeName(securityType)), point);
@@ -1655,8 +1711,9 @@ public class QuantFactorLayerValidationService {
         if ("MARKET_ENV".equals(type)) return 1;
         if ("INDUSTRY".equals(type)) return 2;
         if ("STYLE".equals(type)) return 3;
-        if ("LIQUIDITY_PROXY".equals(type)) return 4;
-        if ("SECURITY_TYPE".equals(type)) return 5;
+        if ("MARKET_CAP".equals(type)) return 4;
+        if ("LIQUIDITY".equals(type)) return 5;
+        if ("SECURITY_TYPE".equals(type)) return 6;
         return 9;
     }
 
@@ -2086,10 +2143,24 @@ public class QuantFactorLayerValidationService {
     }
 
     private String liquidityBucketName(String code) {
-        if ("HIGH_AMOUNT".equals(code)) return "高成交额/大市值代理";
-        if ("MID_AMOUNT".equals(code)) return "中成交额/中市值代理";
-        if ("LOW_AMOUNT".equals(code)) return "低成交额/小市值代理";
+        if ("HIGH_AMOUNT".equals(code)) return "高成交额";
+        if ("MID_AMOUNT".equals(code)) return "中成交额";
+        if ("LOW_AMOUNT".equals(code)) return "低成交额";
         return "成交额未知";
+    }
+
+    private String marketCapBucketCode(BigDecimal marketValue) {
+        if (marketValue == null || marketValue.signum() <= 0) return "UNKNOWN";
+        if (marketValue.compareTo(new BigDecimal("50000000000")) >= 0) return "LARGE_CAP";
+        if (marketValue.compareTo(new BigDecimal("10000000000")) >= 0) return "MID_CAP";
+        return "SMALL_CAP";
+    }
+
+    private String marketCapBucketName(String code) {
+        if ("LARGE_CAP".equals(code)) return "大市值（≥500亿）";
+        if ("MID_CAP".equals(code)) return "中市值（100亿-500亿）";
+        if ("SMALL_CAP".equals(code)) return "小市值（<100亿）";
+        return "市值未知";
     }
 
     private String styleName(String styleTag) {
@@ -2158,12 +2229,14 @@ public class QuantFactorLayerValidationService {
         private final Map<String, Integer> technicalChallengerScores = new LinkedHashMap<>();
         private final String fundamentalModelCode;
         private final Map<Integer, HorizonReturn> horizonReturns;
+        private final QuantSecurityMarketCapSnapshotEntity marketCap;
 
         private ScoreSnapshot(Long securityId, QuantSecurityEntity security, String industryName,
                               QuantDailyQuoteEntity quote,
                               Map<String, Integer> factorScores, Map<String, Integer> factorMaxScores,
                               Map<String, BigDecimal> technicalChallengerSignals,
-                              String fundamentalModelCode, Map<Integer, HorizonReturn> horizonReturns) {
+                              String fundamentalModelCode, Map<Integer, HorizonReturn> horizonReturns,
+                              QuantSecurityMarketCapSnapshotEntity marketCap) {
             this.securityId = securityId;
             this.security = security;
             this.industryName = industryName;
@@ -2174,6 +2247,7 @@ public class QuantFactorLayerValidationService {
                     ? Collections.emptyMap() : technicalChallengerSignals;
             this.fundamentalModelCode = fundamentalModelCode;
             this.horizonReturns = horizonReturns;
+            this.marketCap = marketCap;
         }
     }
 

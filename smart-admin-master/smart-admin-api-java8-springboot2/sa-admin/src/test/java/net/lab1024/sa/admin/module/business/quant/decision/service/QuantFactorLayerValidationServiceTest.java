@@ -3,6 +3,7 @@ package net.lab1024.sa.admin.module.business.quant.decision.service;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityIndustryHistoryEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityMarketCapSnapshotEntity;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDailyQuoteDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityIndustryHistoryDao;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantSecurityStatusHistoryCoverageVO;
@@ -38,6 +39,26 @@ import static org.mockito.Mockito.when;
 class QuantFactorLayerValidationServiceTest {
 
     private final QuantFactorLayerValidationService service = new QuantFactorLayerValidationService();
+
+    @Test
+    void marketCapMustUseRawReliableSnapshotEffectiveNoLaterThanScoreDate() {
+        LocalDate scoreDate = LocalDate.of(2025, 6, 1);
+        QuantSecurityMarketCapSnapshotEntity valid = marketCap(
+                scoreDate, LocalDate.of(2025, 5, 20), "RAW", true, "12000000000");
+        Map<LocalDate, QuantSecurityMarketCapSnapshotEntity> rows = new LinkedHashMap<>();
+        rows.put(scoreDate, valid);
+
+        assertEquals(valid, service.resolveMarketCap(scoreDate, rows));
+
+        valid.setShareEffectiveDate(scoreDate.plusDays(1));
+        assertNull(service.resolveMarketCap(scoreDate, rows));
+        valid.setShareEffectiveDate(scoreDate.minusDays(1));
+        valid.setPriceBasis("forward");
+        assertNull(service.resolveMarketCap(scoreDate, rows));
+        valid.setPriceBasis("RAW");
+        valid.setReliableFlag(false);
+        assertNull(service.resolveMarketCap(scoreDate, rows));
+    }
 
     @Test
     void missingForwardBaselineMessageMustNameCurrentProtocolInsteadOfLegacyVersion() {
@@ -367,6 +388,18 @@ class QuantFactorLayerValidationServiceTest {
         result.setEffectiveStartDate(start);
         result.setEffectiveEndDate(end);
         result.setReliableFlag(reliable);
+        return result;
+    }
+
+    private QuantSecurityMarketCapSnapshotEntity marketCap(
+            LocalDate tradeDate, LocalDate shareDate, String priceBasis,
+            boolean reliable, String floatMarketValue) {
+        QuantSecurityMarketCapSnapshotEntity result = new QuantSecurityMarketCapSnapshotEntity();
+        result.setTradeDate(tradeDate);
+        result.setShareEffectiveDate(shareDate);
+        result.setPriceBasis(priceBasis);
+        result.setReliableFlag(reliable);
+        result.setFloatMarketValue(new java.math.BigDecimal(floatMarketValue));
         return result;
     }
 }
