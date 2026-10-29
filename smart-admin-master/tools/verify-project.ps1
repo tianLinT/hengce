@@ -12,6 +12,9 @@ $backendDir = Join-Path $root 'smart-admin-api-java8-springboot2'
 $pcDir = Join-Path $root 'smart-admin-web-javascript'
 $akshareDir = Join-Path $root 'akshare-service'
 $packageScript = Join-Path $root 'deploy\scripts\package-update.ps1'
+$sqlUpgradeManifest = Join-Path $root 'deploy\sql-upgrade-manifest.txt'
+$sqlUpgradeAuditScript = Join-Path $root 'tools\verify-sql-upgrades.ps1'
+$sqlUpgradeAuditTestScript = Join-Path $root 'tools\tests\verify-sql-upgrades.test.ps1'
 $javaDependencyAuditScript = Join-Path $root 'tools\audit-java-dependencies.ps1'
 
 function Resolve-RequiredCommand {
@@ -46,40 +49,26 @@ function Invoke-NativeStep {
 
 function Test-ReleaseInputs {
     Write-Host "`n=== Release input completeness ===" -ForegroundColor Cyan
+    & $sqlUpgradeAuditTestScript
+    & $sqlUpgradeAuditScript -ManifestPath $sqlUpgradeManifest -SqlDirectory (Join-Path $root 'sql')
+    $sqlNames = @(Get-Content -LiteralPath $sqlUpgradeManifest -Encoding UTF8 |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { $_ -and -not $_.StartsWith('#') })
     $requiredFiles = @(
         'docs\发布记录-20261015-V63概念板块与智能研判前向路径.md',
         'deploy\SERVER_COMMANDS-20261015-V63.md',
-        'sql\quant_sql_upgrade_record_upgrade.sql',
-        'sql\20260903_quant_candidate_drift_monitor_upgrade.sql',
-        'sql\20260903_quant_intraday_replay_metrics_upgrade.sql',
-        'sql\20260908_quant_close_confirmation_job_upgrade.sql',
-        'sql\20260920_quant_research_forward_run.sql',
-        'sql\20260920_quant_research_portfolio_snapshot.sql',
-        'sql\20260921_quant_research_promotion_review.sql',
-        'sql\20260922_quant_candidate_manual_review.sql',
-        'sql\20260922_quant_pattern_manual_review.sql',
-        'sql\20260922_quant_pattern_manual_review_forward.sql',
-        'sql\20261010_quant_pattern_sample_task.sql',
-        'sql\20261010_quant_pattern_sample_menu.sql',
-        'sql\quant_concept_constituent_sync_upgrade.sql',
-        'sql\20261028_quant_concept_sync_recovery_upgrade.sql'
+        'deploy\sql-upgrade-manifest.txt'
     )
+    $requiredFiles += @($sqlNames | ForEach-Object { "sql\$_" })
     $missing = @($requiredFiles | Where-Object { -not (Test-Path (Join-Path $root $_)) })
     if ($missing.Count -gt 0) {
         throw "Required release inputs are missing:`n$($missing -join "`n")"
     }
 
     $packageContent = Get-Content -LiteralPath $packageScript -Raw -Encoding UTF8
-    $missingFromPackage = @()
-    foreach ($relativePath in $requiredFiles) {
-        if ($relativePath -notlike 'sql\*') { continue }
-        $fileName = Split-Path $relativePath -Leaf
-        if (-not $packageContent.Contains("'$fileName'")) {
-            $missingFromPackage += $fileName
-        }
-    }
-    if ($missingFromPackage.Count -gt 0) {
-        throw "SQL files are not listed in package-update.ps1:`n$($missingFromPackage -join "`n")"
+    if (-not $packageContent.Contains('sql-upgrade-manifest.txt') -or
+        -not $packageContent.Contains('Get-SqlUpgradeNames')) {
+        throw 'package-update.ps1 does not consume the shared SQL upgrade manifest.'
     }
     Write-Host '[OK] Release notes, server commands, SQL files and package list are complete.' -ForegroundColor Green
 }

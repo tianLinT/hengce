@@ -11,6 +11,7 @@ $artifactRoot = Join-Path $deploy 'artifacts'
 $releaseRoot = Join-Path $deploy 'release'
 $stage = Join-Path $releaseRoot 'hengce-update'
 $archive = Join-Path $releaseRoot "hengce-update-$Component.tar.gz"
+$sqlManifest = Join-Path $deploy 'sql-upgrade-manifest.txt'
 $manifestLines = New-Object System.Collections.Generic.List[string]
 $manifestLines.Add("component=$Component")
 $manifestLines.Add("createdAt=$([DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss'))")
@@ -51,6 +52,23 @@ function Add-ManifestPath {
     } else {
         $manifestLines.Add("$Name=missing")
     }
+}
+
+function Get-SqlUpgradeNames {
+    if (-not (Test-Path -LiteralPath $sqlManifest)) {
+        throw "SQL upgrade manifest is missing: $sqlManifest"
+    }
+    $names = @(Get-Content -LiteralPath $sqlManifest -Encoding UTF8 |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { $_ -and -not $_.StartsWith('#') })
+    if ($names.Count -eq 0) {
+        throw 'SQL upgrade manifest is empty.'
+    }
+    $duplicates = @($names | Group-Object | Where-Object Count -gt 1 | ForEach-Object Name)
+    if ($duplicates.Count -gt 0) {
+        throw "SQL upgrade manifest contains duplicates: $($duplicates -join ', ')"
+    }
+    return $names
 }
 
 if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
@@ -121,27 +139,13 @@ if ($Component -in @('all', 'ops')) {
 if ($IncludeSql) {
     $sqlTarget = Join-Path $stage 'sql'
     New-Item -ItemType Directory -Path $sqlTarget -Force | Out-Null
-    $sqlNames = @(
-        'quant_sql_upgrade_record_upgrade.sql',
-        '20260903_quant_candidate_drift_monitor_upgrade.sql',
-        '20260903_quant_intraday_replay_metrics_upgrade.sql',
-        '20260908_quant_close_confirmation_job_upgrade.sql',
-        '20260920_quant_research_forward_run.sql',
-        '20260920_quant_research_portfolio_snapshot.sql',
-        '20260921_quant_research_promotion_review.sql',
-        '20260922_quant_candidate_manual_review.sql',
-        '20260922_quant_pattern_manual_review.sql',
-        '20260922_quant_pattern_manual_review_forward.sql',
-        '20261010_quant_pattern_sample_task.sql',
-        '20261010_quant_pattern_sample_menu.sql',
-        'quant_concept_constituent_sync_upgrade.sql',
-        '20261028_quant_concept_sync_recovery_upgrade.sql'
-    )
+    $sqlNames = @(Get-SqlUpgradeNames)
     foreach ($sqlName in $sqlNames) {
         $sqlSource = Join-Path $root "sql\$sqlName"
         if (-not (Test-Path $sqlSource)) { throw "Required SQL file is missing: $sqlName" }
         Copy-Item $sqlSource (Join-Path $sqlTarget $sqlName)
     }
+    Copy-Item $sqlManifest (Join-Path $sqlTarget 'manifest.txt')
     Add-ManifestPath 'sql' $sqlTarget
     $manifestLines.Add('sql=included; execute each file once with scripts/apply-sql-upgrade.sh after a database backup')
 } else {
