@@ -35,7 +35,7 @@ export const loginApi = {
    * 获取登录信息 @author 卓大
    */
   getLoginInfo: () => {
-    return getRequest('/login/getLoginInfo');
+    return getRequest('/login/getLoginInfo', undefined, { timeout: 15_000 });
   },
 
   /**

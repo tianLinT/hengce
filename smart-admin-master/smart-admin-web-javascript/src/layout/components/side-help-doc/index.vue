@@ -58,7 +58,6 @@
 <script setup>
   import { onMounted, ref, watch, reactive } from 'vue';
   import { useRoute } from 'vue-router';
-  import _ from 'lodash';
   import { helpDocApi } from '/@/api/support/help-doc-api';
   import ContactModal from './components/contact-modal.vue';
   import FeedbackModal from './components/feedback-modal.vue';
@@ -146,7 +145,7 @@
         if (currentRoute.name === HOME_PAGE_NAME) {
           menuId = 0;
         } else {
-          menuId = _.toNumber(currentRoute.name);
+          menuId = Number(currentRoute.name);
         }
       } catch (e) {
         smartSentry.captureError(e);

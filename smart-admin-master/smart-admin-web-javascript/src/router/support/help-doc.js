@@ -7,7 +7,7 @@
  * @Email:     lab1024@163.com
  * @Copyright  1024创新实验室 （ https://1024lab.net ），Since 2012
  */
-import HelpDocLayout from '/@/layout/help-doc-layout.vue';
+const HelpDocLayout = () => import('/@/layout/help-doc-layout.vue');
 
 export const helpDocRouters = [
   {

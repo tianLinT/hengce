@@ -7,7 +7,7 @@
  * @Email:     lab1024@163.com
  * @Copyright  1024创新实验室 （ https://1024lab.net ），Since 2012
  */
-import _ from 'lodash';
+import { cloneDeep, isEmpty, isNull } from '/@/utils/lodash-lite.js';
 import { defineStore } from 'pinia';
 import localKey from '/@/constants/local-storage-key-const';
 import { HOME_PAGE_NAME } from '/@/constants/system/home-const';
@@ -94,7 +94,7 @@ export const useUserStore = defineStore({
     },
     //功能点
     getPointList(state) {
-      if (_.isEmpty(state.pointsList)) {
+      if (isEmpty(state.pointsList)) {
         let localUserPoints = localRead(localKey.USER_POINTS) || '';
         state.pointsList = localUserPoints ? JSON.parse(localUserPoints) : [];
       }
@@ -102,11 +102,11 @@ export const useUserStore = defineStore({
     },
     //标签页
     getTagNav(state) {
-      if (_.isNull(state.tagNav)) {
+      if (isNull(state.tagNav)) {
         let localTagNav = localRead(localKey.USER_TAG_NAV) || '';
         state.tagNav = localTagNav ? JSON.parse(localTagNav) : [];
       }
-      let tagNavList = _.cloneDeep(state.tagNav) || [];
+      let tagNavList = cloneDeep(state.tagNav) || [];
       tagNavList.unshift({
         menuName: HOME_PAGE_NAME,
         menuTitle: '首页',
@@ -195,7 +195,7 @@ export const useUserStore = defineStore({
     },
     //设置标签页
     setTagNav(route, from) {
-      if (_.isNull(this.tagNav)) {
+      if (isNull(this.tagNav)) {
         let localTagNav = localRead(localKey.USER_TAG_NAV) || '';
         this.tagNav = localTagNav ? JSON.parse(localTagNav) : [];
       }
@@ -227,7 +227,7 @@ export const useUserStore = defineStore({
     },
     //关闭标签页
     closeTagNav(menuName, closeAll) {
-      if (_.isEmpty(this.getTagNav)) return;
+      if (isEmpty(this.getTagNav)) return;
       if (closeAll && !menuName) {
         this.tagNav = [];
         this.clearKeepAliveIncludes();
@@ -251,7 +251,7 @@ export const useUserStore = defineStore({
     },
     //关闭页面
     closePage(route, router, path) {
-      if (!this.getTagNav || _.isEmpty(this.getTagNav)) return;
+      if (!this.getTagNav || isEmpty(this.getTagNav)) return;
       if (path) {
         router.push({ path });
       } else {
@@ -341,8 +341,8 @@ function recursiveBuildMenuParentIdListMap(menuList, parentMenuList, menuParentI
       parentMenuList = [];
     }
     let menuIdStr = e.menuId.toString();
-    let cloneParentMenuList = _.cloneDeep(parentMenuList);
-    if (!_.isEmpty(e.children) && e.menuName) {
+    let cloneParentMenuList = cloneDeep(parentMenuList);
+    if (!isEmpty(e.children) && e.menuName) {
       // 递归
       cloneParentMenuList.push({ name: menuIdStr, title: e.menuName });
       recursiveBuildMenuParentIdListMap(e.children, cloneParentMenuList, menuParentIdListMap);

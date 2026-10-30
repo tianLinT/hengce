@@ -14,10 +14,8 @@ import { createRouter, createWebHashHistory } from 'vue-router';
 import { routerArray } from './routers';
 import { PAGE_PATH_404, PAGE_PATH_LOGIN, HOME_PAGE_PATH } from '/@/constants/common-const';
 import { HOME_PAGE_NAME } from '/@/constants/system/home-const';
-import SmartLayout from '../layout/index.vue';
 import { useUserStore } from '/@/store/modules/system/user';
 import { localClear, localRead } from '/@/utils/local-util';
-import _ from 'lodash';
 import LocalStorageKeyConst from '/@/constants/local-storage-key-const.js';
 
 export const router = createRouter({
@@ -64,7 +62,7 @@ router.beforeEach(async (to, from, next) => {
 
   // 下载路由对应的 页面组件，并修改组件的Name，如果修改过，则不需要修改
   let toRouterInfo = routerMap.get(to.name);
-  if (toRouterInfo && _.isFunction(toRouterInfo.component) && toRouterInfo.meta.renameComponentFlag === false) {
+  if (toRouterInfo && typeof toRouterInfo.component === 'function' && toRouterInfo.meta.renameComponentFlag === false) {
     // 因为组件component 为 lazy load是个方法，所以可以直接执行 component()方法
     toRouterInfo.component().then((val) => {
       // 修改组件的name
@@ -94,6 +92,7 @@ router.afterEach(() => {
 
 // ----------------------- 构建router对象 -----------------------
 const routerMap = new Map();
+const SmartLayout = () => import('../layout/index.vue');
 
 export function buildRoutes(menuRouterList) {
   // 登录重建菜单时先移除旧的动态根路由，避免同一页面被挂载多次。

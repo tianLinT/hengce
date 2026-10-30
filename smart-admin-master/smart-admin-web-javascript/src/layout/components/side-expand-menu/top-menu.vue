@@ -30,7 +30,6 @@
   </div>
 </template>
 <script setup>
-  import _ from 'lodash';
   import { computed, ref } from 'vue';
   import { HOME_PAGE_NAME } from '/@/constants/system/home-const';
   import { MENU_TYPE_ENUM } from '/@/constants/system/menu-const';
@@ -55,7 +54,7 @@
   // 选中菜单，页面跳转
   function onSelectMenu(menuItem) {
     selectedKeys.value = [menuItem.menuId.toString()];
-    if (menuItem.menuType === MENU_TYPE_ENUM.MENU.value && (_.isEmpty(menuItem.children) || menuItem.children.every((e) => !e.visibleFlag))) {
+    if (menuItem.menuType === MENU_TYPE_ENUM.MENU.value && (!menuItem.children?.length || menuItem.children.every((e) => !e.visibleFlag))) {
       useUserStore().deleteKeepAliveIncludes(menuItem.menuId.toString());
       router.push({ name: menuItem.menuId.toString() });
     }
@@ -65,7 +64,7 @@
   // 更新选中的菜单
   function updateSelectKey(key) {
     selectedKeys.value = [key];
-    let selectMenu = _.find(menuTree.value, { menuId: Number(key) });
+    let selectMenu = menuTree.value.find((item) => item.menuId === Number(key));
     if (selectMenu) {
       menuEmitter.emit('selectTopMenu', selectMenu);
     }

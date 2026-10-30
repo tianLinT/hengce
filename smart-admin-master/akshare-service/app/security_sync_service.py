@@ -1776,7 +1776,7 @@ class SecuritySyncDataService:
         start = end - timedelta(days=lookback_days)
 
         loaders: List[Tuple[str, Callable[[], pd.DataFrame], float]] = []
-        if security_type == "STOCK" and market in {"sh", "sz"}:
+        if security_type == "STOCK" and market in {"sh", "sz", "bj"}:
             loaders.append(
                 (
                     "AKShare新浪A股日K",
@@ -1789,19 +1789,23 @@ class SecuritySyncDataService:
                     1.0,
                 )
             )
-        loaders.append(
-            (
-                "AKShare腾讯日K",
-                lambda: ak.stock_zh_a_hist_tx(
-                    symbol=public_symbol,
-                    start_date=f"{start:%Y%m%d}",
-                    end_date=f"{end:%Y%m%d}",
-                    adjust=adjust,
-                    timeout=12,
-                ),
-                1.0,
+        # The Tencent history endpoint does not support Beijing Stock Exchange
+        # symbols and currently raises KeyError for 920xxx codes. Skipping that
+        # known-invalid request avoids two retries for every BSE security.
+        if market in {"sh", "sz"}:
+            loaders.append(
+                (
+                    "AKShare腾讯日K",
+                    lambda: ak.stock_zh_a_hist_tx(
+                        symbol=public_symbol,
+                        start_date=f"{start:%Y%m%d}",
+                        end_date=f"{end:%Y%m%d}",
+                        adjust=adjust,
+                        timeout=12,
+                    ),
+                    1.0,
+                )
             )
-        )
         if security_type == "ETF":
             loaders.append(
                 (
@@ -1862,7 +1866,14 @@ class SecuritySyncDataService:
                 if not seek_latest or latest >= end:
                     return current_result
             except Exception as exc:
-                failures.append(f"{source}:{type(exc).__name__}")
+                # Parsing/schema failures belong to the current provider. They
+                # must not prevent the next provider from being attempted.
+                detail = " ".join(str(exc).split())
+                if not detail:
+                    detail = repr(exc)
+                failures.append(
+                    f"{source}:{type(exc).__name__}({detail[:120]})"
+                )
         if best_result is not None:
             return self._append_closed_intraday_bar(
                 best_result,

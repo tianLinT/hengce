@@ -47,7 +47,7 @@
   import { messages } from '/@/i18n';
   import { useAppConfigStore } from '/@/store/modules/system/app-config';
   import { useSpinStore } from '/@/store/modules/system/spin';
-  import { theme } from 'ant-design-vue';
+  import theme from 'ant-design-vue/es/theme';
   import { themeColors } from '/@/theme/color.js';
 
   const antdLocale = computed(() => messages[useAppConfigStore().language].antdLocale);

@@ -13,10 +13,11 @@
     "dev": "vite",
     "test:unit": "node --test test/quant-status.test.mjs",
     "audit:prod": "pnpm audit --prod --audit-level high --registry=https://registry.npmjs.org",
-    "build:test": "npm run test:unit && vite build  --base=/admin/ --mode test && npm run verify:initial-bundle",
-    "build:pre": "npm run test:unit && vite build  --mode pre && npm run verify:initial-bundle",
-    "build:prod": "npm run test:unit && vite build  --mode production && npm run verify:initial-bundle",
-    "verify:initial-bundle": "node scripts/verify-initial-bundle.mjs"
+    "build:test": "npm run test:unit && vite build  --base=/admin/ --mode test && npm run verify:initial-bundle && npm run compress:dist",
+    "build:pre": "npm run test:unit && vite build  --mode pre && npm run verify:initial-bundle && npm run compress:dist",
+    "build:prod": "npm run test:unit && vite build  --mode production && npm run verify:initial-bundle && npm run compress:dist",
+    "verify:initial-bundle": "node scripts/verify-initial-bundle.mjs",
+    "compress:dist": "node scripts/precompress-dist.mjs"
   },
   "type": "module",
   "dependencies": {

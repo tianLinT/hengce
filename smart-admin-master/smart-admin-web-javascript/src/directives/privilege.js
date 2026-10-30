@@ -9,7 +9,6 @@
  */
 
 import { useUserStore } from '/@/store/modules/system/user';
-import _ from 'lodash';
 
 export function privilegeDirective(el, binding) {
   // 超级管理员
@@ -22,7 +21,7 @@ export function privilegeDirective(el, binding) {
     return false;
   }
   // 如果有权限，删除节点
-  if (!_.some(userPointsList, ['webPerms', binding.value])) {
+  if (!userPointsList.some((item) => item?.webPerms === binding.value)) {
     el.parentNode.removeChild(el);
   }
   return true;

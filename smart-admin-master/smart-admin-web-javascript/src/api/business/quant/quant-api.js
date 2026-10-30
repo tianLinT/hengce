@@ -35,7 +35,7 @@ async function requestInsightWithRetry(request, hasContent) {
 export const quantApi = {
   querySecurities: (param) => postRequest('/quant/security/query', param),
   getSecurityCoverage: () => getRequest('/quant/security/coverage'),
-  startMarketCapBackfill: (count = 1500) => postRequest(`/quant/security/masterData/market-cap/history/backfill/start?count=${count}`),
+  startMarketCapBackfill: (count = 2000) => postRequest(`/quant/security/masterData/market-cap/history/backfill/start?count=${count}`),
   pauseMarketCapBackfill: () => postRequest('/quant/security/masterData/market-cap/history/backfill/pause'),
   resumeMarketCapBackfill: () => postRequest('/quant/security/masterData/market-cap/history/backfill/resume'),
   retryMarketCapBackfill: () => postRequest('/quant/security/masterData/market-cap/history/backfill/retry'),

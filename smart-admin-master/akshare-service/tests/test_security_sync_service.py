@@ -874,6 +874,47 @@ class SecuritySyncDataServiceTest(unittest.TestCase):
 
         self.assertEqual("AKShare腾讯日K", result["source"])
 
+    @patch("app.security_sync_service.ak.stock_zh_a_hist")
+    @patch("app.security_sync_service.ak.stock_zh_a_hist_tx")
+    @patch("app.security_sync_service.ak.stock_zh_a_daily")
+    def test_bse_daily_uses_sina_and_skips_unsupported_tencent_source(
+        self, sina_daily, tencent_daily, eastmoney_daily
+    ):
+        sina_daily.return_value = pd.DataFrame(
+            [["2026-10-29", 10, 12, 9, 11, 100, 1000]],
+            columns=["date", "open", "high", "low", "close", "volume", "amount"],
+        )
+        service = SecuritySyncDataService()
+        with patch.object(service, "_should_seek_latest_bar", return_value=False), \
+                patch.object(service, "_throttle"), \
+                patch.object(service, "_with_retries", side_effect=lambda loader: loader()):
+            result = service._load_daily("920001.BJ", "STOCK", 5, "none")
+
+        self.assertEqual("AKShare新浪A股日K", result["source"])
+        tencent_daily.assert_not_called()
+        eastmoney_daily.assert_not_called()
+
+    @patch("app.security_sync_service.ak.stock_zh_a_hist")
+    @patch("app.security_sync_service.ak.stock_zh_a_hist_tx")
+    @patch("app.security_sync_service.ak.stock_zh_a_daily")
+    def test_daily_provider_failure_isolated_and_detailed(
+        self, sina_daily, tencent_daily, eastmoney_daily
+    ):
+        sina_daily.side_effect = KeyError("date")
+        tencent_daily.side_effect = KeyError("qfq_factor")
+        eastmoney_daily.side_effect = ConnectionError("remote closed")
+        service = SecuritySyncDataService()
+        with patch.object(service, "_should_seek_latest_bar", return_value=False), \
+                patch.object(service, "_throttle"), \
+                patch.object(service, "_with_retries", side_effect=lambda loader: loader()):
+            with self.assertRaises(SecuritySyncDataError) as raised:
+                service._load_daily("600519.SH", "STOCK", 5, "none")
+
+        message = str(raised.exception)
+        self.assertIn("AKShare新浪A股日K:KeyError", message)
+        self.assertIn("AKShare腾讯日K:KeyError", message)
+        self.assertIn("AKShare东方财富A股日K:ConnectionError(remote closed)", message)
+
 
     @patch("app.security_sync_service.INDEX_DATA_SERVICE.trend")
     def test_index_daily_uses_index_service_and_preserves_previous_close(

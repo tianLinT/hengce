@@ -7,13 +7,13 @@
  * @Email:     lab1024@163.com
  * @Copyright  1024创新实验室 （ https://1024lab.net ），Since 2012
  */
-import { message, Modal } from 'ant-design-vue';
+import message from 'ant-design-vue/es/message';
+import Modal from 'ant-design-vue/es/modal';
 import axios from 'axios';
 import { localRead } from '/@/utils/local-util';
 import { useUserStore } from '/@/store/modules/system/user';
 import { decryptData, encryptData } from './encrypt';
 import { DATA_TYPE_ENUM } from '../constants/common-const';
-import _ from 'lodash';
 import LocalStorageKeyConst from '/@/constants/local-storage-key-const.js';
 
 // token的消息头
@@ -94,6 +94,9 @@ function showApiErrorToast(rawMessage, fallback = '请求失败') {
 // 创建axios对象
 const smartAxios = axios.create({
   baseURL: import.meta.env.VITE_APP_API_URL,
+  // Prevent a broken upstream connection from leaving the whole page pending
+  // forever. Long-running endpoints can still opt into a larger timeout.
+  timeout: 60_000,
 });
 
 // 退出系统
@@ -199,8 +202,8 @@ smartAxios.interceptors.response.use(
 /**
  * get请求
  */
-export const getRequest = (url, params) => {
-  return request({ url, method: 'get', params });
+export const getRequest = (url, params, config = {}) => {
+  return request({ ...config, url, method: 'get', params });
 };
 
 /**
@@ -290,7 +293,7 @@ function handleDownloadData(response, defaultFilename) {
   }
 
   // 获取返回类型
-  let contentType = _.isUndefined(response.headers['content-type']) ? response.headers['Content-Type'] : response.headers['content-type'];
+  let contentType = response.headers['content-type'] === undefined ? response.headers['Content-Type'] : response.headers['content-type'];
 
   // 构建下载数据
   let url = window.URL.createObjectURL(new Blob([response.data], { type: contentType }));

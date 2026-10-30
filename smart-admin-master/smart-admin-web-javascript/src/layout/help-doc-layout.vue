@@ -63,7 +63,6 @@
 </template>
 
 <script setup>
-  import _ from 'lodash';
   import { computed, onMounted, ref } from 'vue';
   import { useRoute, useRouter } from 'vue-router';
   import { smartSentry } from '../lib/smart-sentry';
@@ -203,12 +202,12 @@
   function buildHelpDocCatalogTree(data, parentId, helpDocMap) {
     let children = data.filter((e) => String(e.parentId) === String(parentId)) || [];
     //排序
-    children = _.sortBy(children, (e) => e.sort);
+    children = [...children].sort((a, b) => Number(a.sort || 0) - Number(b.sort || 0));
 
     let helpDocList = helpDocMap.get(parentId);
     if (helpDocList) {
       //排序
-      helpDocList = _.sortBy(helpDocList, (e) => e.sort);
+      helpDocList = [...helpDocList].sort((a, b) => Number(a.sort || 0) - Number(b.sort || 0));
       if (!firstHelpDocId) {
         firstHelpDocId = helpDocList[0].helpDocId;
       }

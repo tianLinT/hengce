@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { decryptData, encryptData } from '../src/lib/encrypt.js';
+import { cloneDeep, isEmpty, isNull } from '../src/utils/lodash-lite.js';
 
 import {
   actionStatusText,
@@ -105,4 +106,17 @@ test('后台长任务状态明确区分运行、超时、暂停和失败', () =>
   assert.equal(backgroundTaskTagColor('RUNNING'), 'processing');
   assert.equal(backgroundTaskTagColor('PAUSED'), 'warning');
   assert.equal(backgroundTaskStatusText('UNKNOWN'), '任务状态');
+});
+
+test('首屏轻量工具保持菜单与页签所需的 Lodash 兼容行为', () => {
+  assert.equal(isEmpty(null), true);
+  assert.equal(isEmpty([]), true);
+  assert.equal(isEmpty({ menuId: 1 }), false);
+  assert.equal(isNull(null), true);
+  const source = { route: { name: 'home' }, children: [{ id: 1 }] };
+  const cloned = cloneDeep(source);
+  cloned.route.name = 'decision';
+  cloned.children[0].id = 2;
+  assert.equal(source.route.name, 'home');
+  assert.equal(source.children[0].id, 1);
 });

@@ -34,7 +34,6 @@
   </a-menu>
 </template>
 <script setup>
-  import _ from 'lodash';
   import { computed, ref, watch } from 'vue';
   import { useRoute } from 'vue-router';
   import SubMenu from './sub-menu.vue';
@@ -70,7 +69,7 @@
    */
   function updateOpenKeysAndSelectKeys() {
     // 更新选中
-    selectedKeys.value = [_.toNumber(currentRoute.name)];
+    selectedKeys.value = [Number(currentRoute.name)];
 
     /**
      * 更新展开（1、获取新展开的menu key集合；2、保留原有的openkeys，然后把新展开的与之合并）
@@ -82,8 +81,8 @@
     // 如果是折叠菜单的话，则不需要设置openkey
     if(!props.collapsed){
       // 使用lodash的union函数，进行 去重合并两个数组
-      let needOpenKeys = _.map(parentList, 'name').map(Number);
-      openKeys.value = _.union(openKeys.value, needOpenKeys);
+      let needOpenKeys = parentList.map((item) => item.name).map(Number);
+      openKeys.value = [...new Set([...openKeys.value, ...needOpenKeys])];
     }
   }
 

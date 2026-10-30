@@ -82,6 +82,18 @@ public interface QuantSecurityDao extends BaseMapper<QuantSecurityEntity> {
                                                                   @Param("endDate") LocalDate endDate,
                                                                   @Param("adjustType") String adjustType);
 
+    /**
+     * 启动阶段只读取轻量股票主表；历史日K与市值缺口由任务线程逐只按复合索引检查。
+     * 避免一次关联数百万行历史表，导致HTTP启动请求超时后SQL仍在MySQL后台运行。
+     */
+    @Select("SELECT s.* FROM t_quant_security s WHERE s.deleted_flag = 0 " +
+            "AND s.security_type = 'STOCK' AND (s.listing_date IS NULL OR s.listing_date <= #{endDate}) " +
+            "AND NOT (s.market = 'SH' AND s.code LIKE '92%' AND EXISTS (" +
+            "SELECT 1 FROM t_quant_security canonical WHERE canonical.deleted_flag = 0 " +
+            "AND canonical.security_type = 'STOCK' AND canonical.code = s.code AND canonical.market = 'BJ')) " +
+            "ORDER BY s.market, s.symbol")
+    List<QuantSecurityEntity> selectMarketCapBackfillUniverse(@Param("endDate") LocalDate endDate);
+
     /** 旧版代码规则曾把920xxx北交所股票重复保存为沪股；保留记录和外键，仅退出业务全集。 */
     @Update("UPDATE t_quant_security legacy INNER JOIN t_quant_security canonical " +
             "ON canonical.code = legacy.code AND canonical.security_type = 'STOCK' " +

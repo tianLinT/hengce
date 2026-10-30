@@ -8,7 +8,6 @@
  * @Email:     lab1024@163.com
  * @Copyright  1024创新实验室 （ https://1024lab.net ），Since 2012
  */
-import _ from 'lodash';
 import { FLAG_NUMBER_ENUM } from '/@/constants/common-const';
 
 export default {
@@ -26,7 +25,7 @@ export default {
         return '';
       }
       // boolean类型需要做特殊处理
-      if (constantName === 'FLAG_NUMBER_ENUM' && !_.isUndefined(value) && typeof value === 'boolean') {
+      if (constantName === 'FLAG_NUMBER_ENUM' && value !== undefined && typeof value === 'boolean') {
         value = value ? FLAG_NUMBER_ENUM.TRUE.value : FLAG_NUMBER_ENUM.FALSE.value;
       }
 

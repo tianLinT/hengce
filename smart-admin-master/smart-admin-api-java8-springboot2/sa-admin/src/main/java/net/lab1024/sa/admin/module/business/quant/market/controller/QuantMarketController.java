@@ -149,17 +149,17 @@ public class QuantMarketController {
     @SaCheckPermission("quant:security:sync")
     public ResponseDTO<Integer> syncMarketCapHistory(
             @PathVariable Long securityId,
-            @RequestParam(defaultValue = "1500") Integer count,
+              @RequestParam(defaultValue = "2000") Integer count,
             @RequestParam(defaultValue = "false") boolean forceRefresh) {
         return ResponseDTO.ok(marketCapSnapshotService.syncSecurity(securityId, count, forceRefresh));
     }
 
     @PostMapping("/masterData/market-cap/history/backfill/start")
     @Operation(summary = "启动全市场评分日市值回填",
-            description = "手动串行处理近七年历史验证股票（含已退市历史样本）；不会随日K同步或应用启动自动执行。")
+              description = "只处理近七年存在本地日K的历史验证股票；三路抓取、单路分批写库，不会随日K同步或应用启动自动执行。")
     @SaCheckPermission("quant:security:sync")
     public ResponseDTO<String> startMarketCapBackfill(
-            @RequestParam(defaultValue = "1500") Integer count) {
+              @RequestParam(defaultValue = "2000") Integer count) {
         if (!marketCapSnapshotService.startAsync(count)) {
             return ResponseDTO.userErrorParam("评分日市值回填正在执行，请勿重复启动");
         }
@@ -173,7 +173,7 @@ public class QuantMarketController {
         if (!marketCapSnapshotService.pause()) {
             return ResponseDTO.userErrorParam("当前没有运行中的评分日市值回填任务");
         }
-        return ResponseDTO.okMsg("暂停请求已提交，将在当前标的完成后暂停");
+          return ResponseDTO.okMsg("暂停请求已提交，将在当前并发批次完成后暂停");
     }
 
     @PostMapping("/masterData/market-cap/history/backfill/resume")
@@ -208,8 +208,9 @@ public class QuantMarketController {
     @SaCheckPermission("quant:security:query")
     public ResponseDTO<QuantMarketCapCoverageVO> marketCapCoverage(
             @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM-dd") LocalDate startDate,
-            @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM-dd") LocalDate endDate) {
-        return ResponseDTO.ok(marketCapSnapshotService.coverage(startDate, endDate));
+            @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM-dd") LocalDate endDate,
+            @RequestParam(defaultValue = "false") boolean refresh) {
+        return ResponseDTO.ok(marketCapSnapshotService.coverageStatus(startDate, endDate, refresh));
     }
     @GetMapping("/sync")
     @Operation(summary = "增量同步A股、ETF、可转债与指数标的", description = "AKShare优先、TickFlow降级拉取A股/ETF/可转债/指数资料；只写入新增或变更标的，并保留任务与失败明细。")

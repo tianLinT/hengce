@@ -46,25 +46,62 @@ public interface QuantSecurityMarketCapSnapshotDao extends BaseMapper<QuantSecur
             "</script>"})
     int upsertBatch(@Param("items") List<QuantSecurityMarketCapSnapshotEntity> items);
 
+    @Select("SELECT trade_date FROM t_quant_security_market_cap_snapshot " +
+            "WHERE security_id = #{securityId} AND trade_date BETWEEN #{startDate} AND #{endDate} " +
+            "AND reliable_flag = 1 AND price_basis = 'RAW' " +
+            "AND share_effective_date <= trade_date AND float_market_value > 0")
+    List<LocalDate> selectReliableTradeDates(@Param("securityId") Long securityId,
+                                              @Param("startDate") LocalDate startDate,
+                                              @Param("endDate") LocalDate endDate);
+
+    @Select("SELECT q.trade_date FROM t_quant_daily_quote q " +
+            "WHERE q.security_id = #{securityId} AND q.adjust_type = 'forward' " +
+            "AND q.trade_date BETWEEN #{startDate} AND #{endDate} " +
+            "AND NOT EXISTS (SELECT 1 FROM t_quant_security_market_cap_snapshot cap " +
+            "WHERE cap.security_id = q.security_id AND cap.trade_date = q.trade_date " +
+            "AND cap.reliable_flag = 1 AND cap.price_basis = 'RAW' " +
+            "AND cap.share_effective_date <= q.trade_date AND cap.float_market_value > 0) " +
+            "ORDER BY q.trade_date ASC LIMIT 1")
+    LocalDate selectEarliestMissingTradeDate(@Param("securityId") Long securityId,
+                                              @Param("startDate") LocalDate startDate,
+                                              @Param("endDate") LocalDate endDate);
+
     @Select("SELECT COUNT(*) FROM (SELECT 1 FROM t_quant_security_market_cap_snapshot LIMIT 1) market_cap_probe")
     int probeTable();
 
-    @Select("SELECT COUNT(q.daily_quote_id) AS required_observation_count, " +
-            "SUM(CASE WHEN cap.market_cap_snapshot_id IS NOT NULL AND cap.reliable_flag = 1 " +
-            "AND cap.price_basis = 'RAW' AND cap.share_effective_date <= q.trade_date " +
-            "AND cap.float_market_value > 0 THEN 1 ELSE 0 END) AS reliable_observation_count, " +
+    @Select("SELECT COUNT(*) AS required_observation_count, " +
             "COUNT(DISTINCT q.security_id) AS required_security_count, " +
-            "COUNT(DISTINCT CASE WHEN cap.market_cap_snapshot_id IS NOT NULL AND cap.reliable_flag = 1 " +
-            "AND cap.price_basis = 'RAW' AND cap.share_effective_date <= q.trade_date " +
-            "AND cap.float_market_value > 0 THEN q.security_id END) AS covered_security_count, " +
-            "MAX(CASE WHEN cap.reliable_flag = 1 THEN cap.trade_date END) AS latest_business_date " +
+            "SUM(CASE WHEN UPPER(IFNULL(s.market, '')) <> 'BJ' " +
+            "AND UPPER(IFNULL(s.symbol, '')) NOT LIKE '%.BJ' THEN 1 ELSE 0 END) " +
+            "AS supported_required_observation_count, " +
+            "COUNT(DISTINCT CASE WHEN UPPER(IFNULL(s.market, '')) <> 'BJ' " +
+            "AND UPPER(IFNULL(s.symbol, '')) NOT LIKE '%.BJ' THEN q.security_id END) " +
+            "AS supported_required_security_count " +
             "FROM t_quant_daily_quote q INNER JOIN t_quant_security s ON s.security_id = q.security_id " +
-            "LEFT JOIN t_quant_security_market_cap_snapshot cap ON cap.security_id = q.security_id " +
-            "AND cap.trade_date = q.trade_date " +
             "WHERE q.adjust_type = 'forward' AND s.security_type = 'STOCK' AND s.deleted_flag = 0 " +
             "AND q.trade_date BETWEEN #{startDate} AND #{endDate}")
-    QuantMarketCapCoverageVO selectCoverage(@Param("startDate") LocalDate startDate,
-                                             @Param("endDate") LocalDate endDate);
+    QuantMarketCapCoverageVO selectRequiredCoverage(@Param("startDate") LocalDate startDate,
+                                                     @Param("endDate") LocalDate endDate);
+
+    @Select("SELECT COUNT(*) AS reliable_observation_count, " +
+            "COUNT(DISTINCT cap.security_id) AS covered_security_count, " +
+            "SUM(CASE WHEN UPPER(IFNULL(s.market, '')) <> 'BJ' " +
+            "AND UPPER(IFNULL(s.symbol, '')) NOT LIKE '%.BJ' THEN 1 ELSE 0 END) " +
+            "AS supported_reliable_observation_count, " +
+            "COUNT(DISTINCT CASE WHEN UPPER(IFNULL(s.market, '')) <> 'BJ' " +
+            "AND UPPER(IFNULL(s.symbol, '')) NOT LIKE '%.BJ' THEN cap.security_id END) " +
+            "AS supported_covered_security_count, " +
+            "MAX(cap.trade_date) AS latest_business_date " +
+            "FROM t_quant_security s " +
+            "STRAIGHT_JOIN t_quant_daily_quote q FORCE INDEX (idx_quant_daily_quote_security_adjust_date) " +
+            "ON q.security_id = s.security_id " +
+            "STRAIGHT_JOIN t_quant_security_market_cap_snapshot cap " +
+            "FORCE INDEX (idx_quant_market_cap_security_range) " +
+            "ON cap.security_id = q.security_id AND cap.trade_date = q.trade_date AND cap.reliable_flag = 1 " +
+            "WHERE s.security_type = 'STOCK' AND s.deleted_flag = 0 AND q.adjust_type = 'forward' " +
+            "AND q.trade_date BETWEEN #{startDate} AND #{endDate}")
+    QuantMarketCapCoverageVO selectReliableCoverage(@Param("startDate") LocalDate startDate,
+                                                     @Param("endDate") LocalDate endDate);
 
     @Select("SELECT COUNT(*) FROM t_quant_security_market_cap_snapshot " +
             "WHERE trade_date BETWEEN #{startDate} AND #{endDate} AND reliable_flag = 0")

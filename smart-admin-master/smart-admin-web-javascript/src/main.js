@@ -9,7 +9,7 @@
  */
 
 import { createApp } from 'vue';
-import Antd, { message } from 'ant-design-vue';
+import message from 'ant-design-vue/es/message';
 import {
   AlertOutlined, AliwangwangOutlined, AntDesignOutlined, ApartmentOutlined, ApiOutlined,
   AppstoreAddOutlined, AppstoreOutlined, AuditOutlined, BankOutlined, BarChartOutlined,
@@ -23,7 +23,6 @@ import {
   StarOutlined, StockOutlined, ThunderboltOutlined, UserAddOutlined, UserSwitchOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons-vue';
-import lodash from 'lodash';
 import App from './App.vue';
 import { smartSentry } from '/@/lib/smart-sentry';
 import { loginApi } from '/@/api/system/login-api';
@@ -31,6 +30,7 @@ import constantsInfo from '/@/constants/index';
 import { privilegeDirective } from '/@/directives/privilege';
 import i18n from '/@/i18n/index';
 import privilegePlugin from '/@/plugins/privilege-plugin';
+import { installAntdComponents } from '/@/plugins/antd-components';
 import smartEnumPlugin from '/@/plugins/smart-enums-plugin';
 import { buildRoutes, router } from '/@/router';
 import { store } from '/@/store';
@@ -40,6 +40,7 @@ import 'vue3-tabs-chrome/dist/vue3-tabs-chrome.css';
 import '/@/theme/index.less';
 import { localRead } from '/@/utils/local-util.js';
 import LocalStorageKeyConst from '/@/constants/local-storage-key-const.js';
+import { isEmpty } from '/@/utils/lodash-lite.js';
 
 // Menu icons are resolved dynamically from the database. Keep this registry
 // limited to icons used by menus; the admin icon picker loads the full library
@@ -93,7 +94,8 @@ async function getLoginInfo() {
 
 function initVue() {
   let vueApp = createApp(App);
-  let app = vueApp.use(router).use(store).use(i18n).use(Antd).use(smartEnumPlugin, constantsInfo).use(privilegePlugin);
+  let app = vueApp.use(router).use(store).use(i18n).use(smartEnumPlugin, constantsInfo).use(privilegePlugin);
+  installAntdComponents(app);
   //注入权限
   app.directive('privilege', {
     mounted(el, binding) {
@@ -106,7 +108,9 @@ function initVue() {
   });
   //全局
   app.config.globalProperties.$antIcons = antIcons;
-  app.config.globalProperties.$lodash = lodash;
+  // Legacy templates only use `$lodash.isEmpty`; avoid loading the complete
+  // Lodash package before the login screen can render.
+  app.config.globalProperties.$lodash = { isEmpty };
   //挂载
   app.mount('#app');
 }

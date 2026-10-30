@@ -18,13 +18,14 @@
   <RegularChangePasswordModal />
 </template>
 <script setup>
-  import { computed } from 'vue';
+  import { computed, defineAsyncComponent } from 'vue';
   import { LAYOUT_ENUM } from '/@/constants/layout-const';
-  import SideExpandLayout from './side-expand-layout.vue';
-  import SideLayout from './side-layout.vue';
-  import TopLayout from './top-layout.vue';
   import { useAppConfigStore } from '/@/store/modules/system/app-config';
-  import RegularChangePasswordModal from './components/change-password/regular-change-password-modal.vue';
+
+  const SideExpandLayout = defineAsyncComponent(() => import('./side-expand-layout.vue'));
+  const SideLayout = defineAsyncComponent(() => import('./side-layout.vue'));
+  const TopLayout = defineAsyncComponent(() => import('./top-layout.vue'));
+  const RegularChangePasswordModal = defineAsyncComponent(() => import('./components/change-password/regular-change-password-modal.vue'));
 
   const layout = computed(() => useAppConfigStore().$state.layout);
 </script>

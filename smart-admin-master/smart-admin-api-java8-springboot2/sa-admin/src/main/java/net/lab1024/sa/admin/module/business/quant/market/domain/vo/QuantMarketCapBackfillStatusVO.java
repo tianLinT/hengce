@@ -18,6 +18,8 @@ public class QuantMarketCapBackfillStatusVO {
     private int processedCount;
     private int successCount;
     private int failedCount;
+    private int retryableFailureCount;
+    private int skippedCount;
     private int writtenRows;
     private int progressPct;
     private String currentSymbol;
@@ -26,5 +28,6 @@ public class QuantMarketCapBackfillStatusVO {
     private LocalDateTime startTime;
     private LocalDateTime finishTime;
     private List<String> recentFailures = new ArrayList<>();
+    private List<String> recentSkips = new ArrayList<>();
     private QuantMarketCapCoverageVO coverage;
 }

@@ -38,7 +38,6 @@
   import { HOME_PAGE_NAME } from '/@/constants/system/home-const';
   import SubMenu from './sub-menu.vue';
   import { router } from '/@/router';
-  import _ from 'lodash';
   import menuEmitter from './side-expand-menu-mitt';
   import { useUserStore } from '/@/store/modules/system/user';
 
@@ -50,7 +49,7 @@
   function onSelectTopMenu(selectedTopMenu) {
     topMenu.value = selectedTopMenu;
     if (selectedTopMenu.children && selectedTopMenu.children.length > 0) {
-      openKeys.value = _.map(selectedTopMenu.children, 'menuId').map((e) => e.toString());
+      openKeys.value = selectedTopMenu.children.map((item) => item.menuId).map((e) => e.toString());
     } else {
       openKeys.value = [];
     }
@@ -66,7 +65,7 @@
       return;
     }
     //获取需要展开的menu key集合
-    openKeys.value = _.map(parentList, 'name');
+    openKeys.value = parentList.map((item) => item.name);
     selectedKeys.value = [currentSelectKey];
   }
 
