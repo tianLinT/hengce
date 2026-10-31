@@ -9,6 +9,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecu
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantMarketCapBackfillStatusVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantMarketCapCoverageVO;
 import net.lab1024.sa.base.common.exception.BusinessException;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -38,6 +39,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** 手动触发的评分日市值持久化；不会跟随日K同步自动执行。 */
 @Service
+@Slf4j
 public class QuantMarketCapSnapshotService {
     private static final int UPSERT_BATCH_SIZE = 100;
     private static final int FAILURE_MEMORY_LIMIT = 20;
@@ -431,19 +433,29 @@ public class QuantMarketCapSnapshotService {
     public QuantMarketCapCoverageVO coverage(LocalDate startDate, LocalDate endDate) {
         LocalDate safeEnd = endDate == null ? LocalDate.now() : endDate;
         LocalDate safeStart = startDate == null ? safeEnd.minusYears(7) : startDate;
-        QuantMarketCapCoverageVO result;
+        QuantMarketCapCoverageVO result = new QuantMarketCapCoverageVO();
         try {
             marketCapSnapshotDao.probeTable();
         } catch (RuntimeException exception) {
-            result = new QuantMarketCapCoverageVO();
+            log.warn("评分日市值覆盖统计无法访问快照表，区间 {} 至 {}", safeStart, safeEnd, exception);
             result.setTableReady(false);
             result.setMessage("评分日市值表未就绪，请先人工执行独立 SQL 升级文件");
             return finalizeCoverage(result, safeStart, safeEnd);
         }
+
         try {
             QuantMarketCapCoverageVO required = marketCapSnapshotDao.selectRequiredCoverage(safeStart, safeEnd);
-            QuantMarketCapCoverageVO reliable = marketCapSnapshotDao.selectReliableCoverage(safeStart, safeEnd);
             result = required == null ? new QuantMarketCapCoverageVO() : required;
+            result.setTableReady(true);
+        } catch (RuntimeException exception) {
+            log.error("评分日市值覆盖统计分母查询失败，区间 {} 至 {}", safeStart, safeEnd, exception);
+            result.setTableReady(true);
+            result.setMessage("评分日市值覆盖基础统计暂时不可用，请稍后刷新");
+            return finalizeCoverage(result, safeStart, safeEnd);
+        }
+
+        try {
+            QuantMarketCapCoverageVO reliable = marketCapSnapshotDao.selectReliableCoverage(safeStart, safeEnd);
             if (reliable != null) {
                 result.setReliableObservationCount(reliable.getReliableObservationCount());
                 result.setCoveredSecurityCount(reliable.getCoveredSecurityCount());
@@ -451,12 +463,17 @@ public class QuantMarketCapSnapshotService {
                 result.setSupportedCoveredSecurityCount(reliable.getSupportedCoveredSecurityCount());
                 result.setLatestBusinessDate(reliable.getLatestBusinessDate());
             }
-            result.setTableReady(true);
+        } catch (RuntimeException exception) {
+            log.error("评分日市值可靠覆盖查询失败，区间 {} 至 {}", safeStart, safeEnd, exception);
+            result.setMessage("评分日观察总量已统计，但可靠覆盖统计暂时不可用，请稍后刷新");
+            return finalizeCoverage(result, safeStart, safeEnd);
+        }
+
+        try {
             result.setUnreliableSnapshotCount(marketCapSnapshotDao.countUnreliable(safeStart, safeEnd));
         } catch (RuntimeException exception) {
-            result = new QuantMarketCapCoverageVO();
-            result.setTableReady(true);
-            result.setMessage("评分日市值表已就绪，但覆盖统计暂时不可用，请稍后刷新");
+            log.warn("评分日市值异常快照计数失败，区间 {} 至 {}", safeStart, safeEnd, exception);
+            result.setMessage("可靠覆盖已统计；异常快照数量暂时不可用");
         }
         return finalizeCoverage(result, safeStart, safeEnd);
     }
@@ -500,6 +517,7 @@ public class QuantMarketCapSnapshotService {
                 }
             });
         } catch (RuntimeException exception) {
+            log.error("评分日市值覆盖后台任务提交失败，区间 {} 至 {}", startDate, endDate, exception);
             coverageRefreshRunning.set(false);
             pending.setCalculating(false);
             pending.setMessage("覆盖统计任务启动失败，请稍后重试");

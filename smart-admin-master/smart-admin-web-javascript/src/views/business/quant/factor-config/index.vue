@@ -772,7 +772,7 @@
             <a-button
               :loading="marketCapStatusLoading || marketCapStatus.coverage?.calculating"
               :disabled="marketCapStatus.coverage?.calculating"
-              @click="loadMarketCapStatus"
+              @click="loadMarketCapStatus(true)"
             ><ReloadOutlined />{{ marketCapStatus.coverage?.calculating ? '统计中' : '刷新' }}</a-button>
           </div>
         </header>
@@ -783,7 +783,11 @@
           :description="marketCapStatus.coverage?.message"
         />
         <div class="market-cap-summary">
-          <span><em>任务进度</em><b>{{ marketCapStatus.processedCount || 0 }}/{{ marketCapStatus.totalCount || 0 }}（{{ marketCapStatus.progressPct || 0 }}%）</b></span>
+          <span>
+            <em>本次回填任务</em>
+            <b v-if="marketCapStatus.totalCount">{{ marketCapStatus.processedCount || 0 }}/{{ marketCapStatus.totalCount }}（{{ marketCapStatus.progressPct || 0 }}%）</b>
+            <b v-else>本次服务启动后未运行</b>
+          </span>
           <span><em>成功 / 可重试 / 跳过</em><b>{{ marketCapStatus.successCount || 0 }} / {{ marketCapStatus.retryableFailureCount || 0 }} / {{ marketCapStatus.skippedCount || 0 }}</b></span>
           <span><em>全市场真实覆盖</em><b>{{ marketCapStatus.coverage?.coveragePct ?? 0 }}%</b></span>
           <span><em>支持范围覆盖</em><b>{{ marketCapStatus.coverage?.supportedCoveragePct ?? 0 }}%</b></span>
@@ -2399,6 +2403,7 @@
     marketCapPollingTimer = setTimeout(() => loadMarketCapStatus(false), 3000);
   }
   async function loadMarketCapStatus(showLoading = true) {
+    showLoading = showLoading === true;
     if (showLoading) marketCapStatusLoading.value = true;
     try {
       const response = await quantApi.getMarketCapBackfillStatus();

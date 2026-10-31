@@ -614,7 +614,11 @@ public class AkshareSecurityDataClient {
         } catch (HttpStatusCodeException exception) {
             log.warn("AKShare标的同步服务返回HTTP状态：{}", exception.getRawStatusCode());
             String detail = parseDetail(exception.getResponseBodyAsString());
-            recordFailure(baseUrl, operation, start, StringUtils.defaultIfBlank(detail, exception.getMessage()));
+            // A daily K-line 502 is normally limited to one symbol's upstream providers.
+            // The local service is still reachable, so do not open its service-wide circuit.
+            if (shouldRecordHttpFailure(operation)) {
+                recordFailure(baseUrl, operation, start, StringUtils.defaultIfBlank(detail, exception.getMessage()));
+            }
             throw new BusinessException(QuantDataSourceErrorClassifier.format("AKShare本地服务", operation, StringUtils.defaultIfBlank(detail, "AKShare标的同步请求失败")));
         } catch (RestClientException exception) {
             log.warn("无法连接AKShare标的同步服务：{}", exception.getClass().getSimpleName());
@@ -635,6 +639,10 @@ public class AkshareSecurityDataClient {
                 || "EXCHANGE".equalsIgnoreCase(provider)
                 || "SZSE".equalsIgnoreCase(provider)
                 || "SSE".equalsIgnoreCase(provider);
+    }
+
+    static boolean shouldRecordHttpFailure(String operation) {
+        return !"DAILY_KLINE".equalsIgnoreCase(operation);
     }
 
 

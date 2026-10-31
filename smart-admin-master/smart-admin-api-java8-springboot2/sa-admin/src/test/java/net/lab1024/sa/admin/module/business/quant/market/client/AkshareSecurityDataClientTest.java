@@ -116,6 +116,12 @@ class AkshareSecurityDataClientTest {
     }
 
     @Test
+    void shouldNotOpenServiceWideCircuitForPerSymbolDailyKlineHttpFailure() {
+        assertFalse(AkshareSecurityDataClient.shouldRecordHttpFailure("DAILY_KLINE"));
+        assertTrue(AkshareSecurityDataClient.shouldRecordHttpFailure("SECURITY_UNIVERSE"));
+    }
+
+    @Test
     void nullResponseShouldProduceEmptyBatch() {
         QuantSecurityStatusHistoryBatchDTO result =
                 AkshareSecurityDataClient.parseSecurityStatusHistories(null);

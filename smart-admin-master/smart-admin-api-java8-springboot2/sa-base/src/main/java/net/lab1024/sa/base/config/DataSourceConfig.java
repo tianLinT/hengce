@@ -73,6 +73,12 @@ public class DataSourceConfig {
     @Value("${spring.datasource.max-wait}")
     long maxWait;
 
+    @Value("${spring.datasource.connect-timeout:10000}")
+    int connectTimeout;
+
+    @Value("${spring.datasource.socket-timeout:180000}")
+    int socketTimeout;
+
     @Value("${spring.datasource.time-between-eviction-runs-millis}")
     long timeBetweenEvictionRunsMillis;
 
@@ -113,6 +119,10 @@ public class DataSourceConfig {
         druidDataSource.setMinIdle(minIdle);
         druidDataSource.setMaxActive(maxActive);
         druidDataSource.setMaxWait(maxWait);
+        // P6Spy 包装 JDBC URL 后，Druid 不能稳定继承 URL 中的超时参数。
+        // 显式设置，避免长于 10 秒的正常统计被连接池默认 socketTimeout 中断。
+        druidDataSource.setConnectTimeout(connectTimeout);
+        druidDataSource.setSocketTimeout(socketTimeout);
         druidDataSource.setTimeBetweenEvictionRunsMillis(timeBetweenEvictionRunsMillis);
         druidDataSource.setMinEvictableIdleTimeMillis(minEvictableIdleTimeMillis);
         druidDataSource.setValidationQuery("SELECT 1");

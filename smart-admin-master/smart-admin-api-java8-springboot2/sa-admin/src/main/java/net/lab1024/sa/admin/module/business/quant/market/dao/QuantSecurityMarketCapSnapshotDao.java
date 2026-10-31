@@ -5,6 +5,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecu
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantMarketCapCoverageVO;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
@@ -83,6 +84,7 @@ public interface QuantSecurityMarketCapSnapshotDao extends BaseMapper<QuantSecur
     QuantMarketCapCoverageVO selectRequiredCoverage(@Param("startDate") LocalDate startDate,
                                                      @Param("endDate") LocalDate endDate);
 
+    @Options(timeout = 180)
     @Select("SELECT COUNT(*) AS reliable_observation_count, " +
             "COUNT(DISTINCT cap.security_id) AS covered_security_count, " +
             "SUM(CASE WHEN UPPER(IFNULL(s.market, '')) <> 'BJ' " +

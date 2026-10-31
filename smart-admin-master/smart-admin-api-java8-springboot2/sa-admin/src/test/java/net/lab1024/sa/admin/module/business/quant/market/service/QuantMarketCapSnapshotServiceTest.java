@@ -148,6 +148,30 @@ class QuantMarketCapSnapshotServiceTest {
     }
 
     @Test
+    void reliableCoverageFailureKeepsSuccessfullyCalculatedDenominator() {
+        QuantSecurityMarketCapSnapshotDao dao = mock(QuantSecurityMarketCapSnapshotDao.class);
+        LocalDate start = LocalDate.of(2025, 1, 1);
+        LocalDate end = LocalDate.of(2025, 12, 31);
+        QuantMarketCapCoverageVO required = new QuantMarketCapCoverageVO();
+        required.setRequiredObservationCount(100L);
+        required.setRequiredSecurityCount(10L);
+        required.setSupportedRequiredObservationCount(90L);
+        required.setSupportedRequiredSecurityCount(9L);
+        when(dao.selectRequiredCoverage(start, end)).thenReturn(required);
+        when(dao.selectReliableCoverage(start, end)).thenThrow(new IllegalStateException("query timeout"));
+        ReflectionTestUtils.setField(service, "marketCapSnapshotDao", dao);
+
+        QuantMarketCapCoverageVO result = service.coverage(start, end);
+
+        assertTrue(result.isTableReady());
+        assertEquals(100L, result.getRequiredObservationCount().longValue());
+        assertEquals(10L, result.getRequiredSecurityCount().longValue());
+        assertEquals(90L, result.getSupportedRequiredObservationCount().longValue());
+        assertEquals(BigDecimal.ZERO.setScale(2), result.getCoveragePct());
+        assertTrue(result.getMessage().contains("可靠覆盖统计暂时不可用"));
+    }
+
+    @Test
     void asynchronousCoverageRefreshReturnsImmediatelyAndCoalescesRepeatedClicks() throws Exception {
         QuantSecurityMarketCapSnapshotDao dao = mock(QuantSecurityMarketCapSnapshotDao.class);
         LocalDate start = LocalDate.of(2025, 1, 1);
