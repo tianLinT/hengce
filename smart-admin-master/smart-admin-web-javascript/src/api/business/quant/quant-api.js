@@ -60,6 +60,9 @@ export const quantApi = {
   retryConceptSync: () => postRequest('/quant/security/masterData/concept/sync/retry'),
   getConceptSyncStatus: () => getRequest('/quant/security/masterData/concept/sync/status'),
   startFinancialCoverageBackfill: () => postRequest('/quant/security/masterData/financial/backfill/start'),
+  startFinancialReportPeriodBackfill: (reportDate) => postRequest(
+    `/quant/security/masterData/financial/report-period/backfill/start?reportDate=${encodeURIComponent(reportDate)}`,
+  ),
   stopFinancialCoverageBackfill: () => postRequest('/quant/security/masterData/financial/backfill/stop'),
   getFinancialCoverageBackfillStatus: () => getRequest('/quant/security/masterData/financial/backfill/status'),
   startCurrentIndustrySync: () => postRequest('/quant/security/masterData/industry/sync'),

@@ -329,6 +329,11 @@
       >暂停任务</a-button>
       <a-button
         v-else
+        :loading="financialBackfillAction === 'report-period'"
+        @click="startFinancialReportPeriodBackfill"
+      >按报告期增量补齐</a-button>
+      <a-button
+        v-if="!financialBackfillStatus.running"
         type="primary"
         :disabled="financialBackfillStatus.targetReached"
         :loading="financialBackfillAction === 'start'"
@@ -342,6 +347,11 @@
       description="任务在后台单线程限速执行，每只股票失败后自动重试一次；有效覆盖达到70%会自动完成。连续失败只会短暂降速并跳过当前标的，不会阻断后续股票；数据库连接中断时才会立即暂停并保留进度。"
       class="industry-backfill-alert"
     />
+    <div class="financial-report-period-row">
+      <span>目标报告期</span>
+      <a-date-picker v-model:value="financialReportDate" value-format="YYYY-MM-DD" format="YYYY-MM-DD" :allow-clear="false" />
+      <span class="financial-report-period-note">增量入口仅处理已有巨潮正式披露日、但该期标准指标不足的股票；不会扫描四年历史。</span>
+    </div>
     <section class="industry-backfill-status security-enrichment-status">
       <div class="industry-backfill-status-head">
         <strong>{{ financialBackfillStatus.running ? '正在执行' : '基本面覆盖状态' }}</strong>
@@ -362,7 +372,9 @@
         <span v-if="financialBackfillStatus.failedCount">空数据<strong>{{ financialBackfillStatus.emptyDataCount || 0 }}</strong></span>
         <span v-if="financialBackfillStatus.failedCount">指标不足<strong>{{ financialBackfillStatus.insufficientMetricCount || 0 }}</strong></span>
         <span v-if="financialBackfillStatus.failedCount">保存 / 请求失败<strong>{{ financialBackfillStatus.storageFailureCount || 0 }} / {{ financialBackfillStatus.requestFailureCount || 0 }}</strong></span>
-        <span>距 70% 还需<strong>{{ financialBackfillStatus.remainingCount || 0 }}</strong></span>
+        <span v-if="financialBackfillStatus.reportPeriodMode">目标报告期<strong>{{ financialBackfillStatus.targetReportDate || financialReportDate }}</strong></span>
+        <span v-if="financialBackfillStatus.reportPeriodMode">本期剩余<strong>{{ financialBackfillStatus.remainingCount || 0 }}</strong></span>
+        <span v-else>距 70% 还需<strong>{{ financialBackfillStatus.remainingCount || 0 }}</strong></span>
         <span v-if="financialBackfillStatus.estimatedRemainingSeconds">预计剩余<strong>{{ formatDuration(financialBackfillStatus.estimatedRemainingSeconds) }}</strong></span>
       </div>
       <p>{{ financialBackfillStatus.message || '尚未执行基本面覆盖补齐' }}</p>
@@ -803,8 +815,10 @@
   let securityEnrichmentStatusTimer;
   const financialBackfillVisible = ref(false);
   const financialBackfillAction = ref('');
+  const financialReportDate = ref(dayjs().subtract(1, 'quarter').endOf('quarter').format('YYYY-MM-DD'));
   const financialBackfillStatus = reactive({
-    running: false, stopRequested: false, listedStockCount: 0, initialCoveredStockCount: 0,
+    running: false, historicalMode: false, reportPeriodMode: false, targetReportDate: '', stopRequested: false,
+    listedStockCount: 0, initialCoveredStockCount: 0,
     coveredStockCount: 0, targetCoveredStockCount: 0, coveragePct: 0, targetCoveragePct: 70,
     totalCount: 0, processedCount: 0, successCount: 0, failedCount: 0, consecutiveFailureCount: 0,
     emptyDataCount: 0, insufficientMetricCount: 0, storageFailureCount: 0, requestFailureCount: 0,
@@ -944,6 +958,7 @@
   });
 
   const financialBackfillProgress = computed(() => {
+    if (financialBackfillStatus.reportPeriodMode) return Number(financialBackfillStatus.progressPct || 0);
     const target = Number(financialBackfillStatus.targetCoveragePct || 70);
     if (!target) return 0;
     return Math.min(100, Math.round(Number(financialBackfillStatus.coveragePct || 0) * 100 / target));
@@ -1387,6 +1402,18 @@
     return runFinancialBackfillAction('start', quantApi.startFinancialCoverageBackfill, '基本面覆盖补齐已启动');
   }
 
+  function startFinancialReportPeriodBackfill() {
+    if (!financialReportDate.value) {
+      message.warning('请选择需要补齐的财务报告期');
+      return undefined;
+    }
+    return runFinancialBackfillAction(
+      'report-period',
+      () => quantApi.startFinancialReportPeriodBackfill(financialReportDate.value),
+      `${financialReportDate.value} 报告期增量补齐已启动`,
+    );
+  }
+
   function stopFinancialBackfill() {
     return runFinancialBackfillAction('stop', quantApi.stopFinancialCoverageBackfill, '任务将在当前请求完成后停止');
   }
@@ -1402,7 +1429,9 @@
         financialBackfillStatusTimer = undefined;
         if (wasRunning) {
           const text = financialBackfillStatus.message || '基本面覆盖补齐任务已结束';
-          Number(financialBackfillStatus.coveragePct || 0) >= 70
+          (financialBackfillStatus.reportPeriodMode
+            ? Number(financialBackfillStatus.failedCount || 0) === 0
+            : Number(financialBackfillStatus.coveragePct || 0) >= 70)
             ? message.success(text, 8)
             : message.warning(text, 10);
           scheduleListRefresh();
@@ -1873,6 +1902,8 @@
   .industry-backfill-note span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .industry-backfill-note strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
   .industry-backfill-alert { margin-bottom: 18px; }
+  .financial-report-period-row { display: flex; align-items: center; gap: 10px; margin: -4px 0 16px; color: #526070; font-size: 12px; }
+  .financial-report-period-note { min-width: 0; color: #8a94a3; }
   .industry-backfill-form { display: grid; grid-template-columns: minmax(0, 2fr) minmax(180px, 1fr); gap: 14px; }
   .industry-backfill-status { padding: 14px; border: 1px solid #e6edf5; border-radius: 8px; background: #f8fafc; }
   .industry-backfill-status-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }

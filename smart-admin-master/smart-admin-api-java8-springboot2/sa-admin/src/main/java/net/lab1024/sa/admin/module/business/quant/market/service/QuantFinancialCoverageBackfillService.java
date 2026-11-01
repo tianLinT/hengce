@@ -4,8 +4,12 @@ import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.analysis.service.QuantCompanyInsightService;
+import net.lab1024.sa.admin.module.business.quant.market.client.AkshareSecurityDataClient;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantFinancialMetricDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantFinancialMetricBackfillTargetDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantFinancialMetricBatchDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantFinancialMetricEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantFinancialCoverageBackfillStatusVO;
 import org.apache.commons.lang3.StringUtils;
@@ -41,6 +45,7 @@ public class QuantFinancialCoverageBackfillService {
     private static final long RETRY_INTERVAL_MILLIS = 1500L;
     private static final long DATABASE_RETRY_INTERVAL_MILLIS = 500L;
     private static final long FAILURE_COOLDOWN_MILLIS = 3000L;
+    private static final int INSERT_BATCH_SIZE = 300;
 
     @Resource
     private QuantSecurityDao securityDao;
@@ -48,6 +53,10 @@ public class QuantFinancialCoverageBackfillService {
     private QuantFinancialMetricDao financialMetricDao;
     @Resource
     private QuantCompanyInsightService companyInsightService;
+    @Resource
+    private AkshareSecurityDataClient akshareSecurityDataClient;
+    @Resource
+    private QuantFinancialMetricService financialMetricService;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
@@ -56,6 +65,7 @@ public class QuantFinancialCoverageBackfillService {
         return thread;
     });
     private final List<QuantSecurityEntity> queue = new ArrayList<>();
+    private final List<QuantFinancialMetricBackfillTargetDTO> reportPeriodTargets = new ArrayList<>();
     private volatile boolean stopRequested;
     private volatile int cursor;
     private volatile int listedStockCount;
@@ -73,6 +83,8 @@ public class QuantFinancialCoverageBackfillService {
     private volatile int requestFailureCount;
     private volatile boolean databaseUnavailable;
     private volatile boolean historicalMode;
+    private volatile boolean reportPeriodMode;
+    private volatile LocalDate targetReportDate;
     private volatile String currentSymbol;
     private volatile String currentSecurityName;
     private volatile String message = "尚未执行基本面覆盖补齐";
@@ -91,6 +103,8 @@ public class QuantFinancialCoverageBackfillService {
     private boolean startAsync(boolean historical) {
         if (running.get()) return false;
         historicalMode = historical;
+        reportPeriodMode = false;
+        targetReportDate = null;
         LocalDate cutoffDate = LocalDate.now();
         listedStockCount = securityDao.countListedSecurities("STOCK");
         initialCoveredStockCount = financialMetricDao.countUsableStockSecurities(cutoffDate);
@@ -136,6 +150,55 @@ public class QuantFinancialCoverageBackfillService {
         return true;
     }
 
+    /**
+     * 只补指定报告期：一次读取全市场业绩报表，再按巨潮正式披露日增量写入。
+     * 该入口不会调用逐股公司资料接口，适合季报集中披露后的快速补齐。
+     */
+    public synchronized boolean startReportPeriodAsync(LocalDate reportDate) {
+        if (running.get()) return false;
+        if (reportDate == null) throw new IllegalArgumentException("报告期不能为空");
+        historicalMode = false;
+        reportPeriodMode = true;
+        targetReportDate = reportDate;
+        LocalDate cutoffDate = LocalDate.now();
+        listedStockCount = securityDao.countListedSecurities("STOCK");
+        initialCoveredStockCount = financialMetricDao.countUsableStockSecurities(cutoffDate);
+        coveredStockCount = initialCoveredStockCount;
+        targetCoveredStockCount = targetCount(listedStockCount);
+        queue.clear();
+        reportPeriodTargets.clear();
+        List<QuantFinancialMetricBackfillTargetDTO> targets =
+                financialMetricDao.selectReportPeriodBackfillTargets(reportDate);
+        if (targets != null) reportPeriodTargets.addAll(targets);
+        cursor = 0;
+        totalCount = reportPeriodTargets.size();
+        processedCount = 0;
+        successCount = 0;
+        failedCount = 0;
+        consecutiveFailureCount = 0;
+        emptyDataCount = 0;
+        insufficientMetricCount = 0;
+        storageFailureCount = 0;
+        requestFailureCount = 0;
+        databaseUnavailable = false;
+        currentSymbol = null;
+        currentSecurityName = null;
+        lastError = null;
+        stopRequested = false;
+        startTime = LocalDateTime.now();
+        finishTime = null;
+        if (totalCount <= 0) {
+            message = reportDate + " 报告期已有正式披露日的股票均具备可用指标，无需补齐";
+            finishTime = LocalDateTime.now();
+            return true;
+        }
+        if (!running.compareAndSet(false, true)) return false;
+        message = reportDate + " 报告期增量补齐已启动，共 " + totalCount
+                + " 只缺口；将批量读取一次全市场数据";
+        executor.submit(() -> executeReportPeriod(reportDate, cutoffDate));
+        return true;
+    }
+
     public boolean stop() {
         if (!running.get()) return false;
         stopRequested = true;
@@ -148,6 +211,8 @@ public class QuantFinancialCoverageBackfillService {
         QuantFinancialCoverageBackfillStatusVO result = new QuantFinancialCoverageBackfillStatusVO();
         result.setRunning(running.get());
         result.setHistoricalMode(historicalMode);
+        result.setReportPeriodMode(reportPeriodMode);
+        result.setTargetReportDate(targetReportDate);
         result.setStopRequested(stopRequested);
         result.setListedStockCount(listedStockCount);
         result.setInitialCoveredStockCount(initialCoveredStockCount);
@@ -165,7 +230,7 @@ public class QuantFinancialCoverageBackfillService {
         result.setStorageFailureCount(storageFailureCount);
         result.setRequestFailureCount(requestFailureCount);
         result.setProgressPct(progressPct());
-        result.setRemainingCount(historicalMode
+        result.setRemainingCount(historicalMode || reportPeriodMode
                 ? Math.max(0, totalCount - processedCount) : remainingToTarget());
         result.setEstimatedRemainingSeconds(estimatedRemainingSeconds());
         result.setPhase(phase());
@@ -177,6 +242,128 @@ public class QuantFinancialCoverageBackfillService {
         result.setStartTime(startTime);
         result.setFinishTime(finishTime);
         return result;
+    }
+
+    private void executeReportPeriod(LocalDate reportDate, LocalDate cutoffDate) {
+        try {
+            QuantFinancialMetricBatchDTO batch =
+                    akshareSecurityDataClient.getFinancialMetrics(reportDate, true);
+            Map<String, QuantFinancialMetricBatchDTO.MetricItem> byCode = new LinkedHashMap<>();
+            if (batch != null && batch.getItems() != null) {
+                for (QuantFinancialMetricBatchDTO.MetricItem item : batch.getItems()) {
+                    if (item == null || StringUtils.isBlank(item.getCode())) continue;
+                    byCode.put(normalizeCode(item.getCode()), item);
+                }
+            }
+            if (byCode.isEmpty()) {
+                requestFailureCount = totalCount;
+                failedCount = totalCount;
+                processedCount = totalCount;
+                lastError = "批量财务接口未返回可用指标";
+                message = reportDate + " 报告期增量补齐失败：" + lastError;
+                return;
+            }
+            LocalDateTime fetchedAt = batch.getDataTime() == null
+                    ? LocalDateTime.now() : batch.getDataTime();
+            LocalDateTime now = LocalDateTime.now();
+            List<QuantFinancialMetricEntity> pending = new ArrayList<>();
+            for (QuantFinancialMetricBackfillTargetDTO target : reportPeriodTargets) {
+                if (stopRequested) break;
+                cursor++;
+                processedCount++;
+                currentSymbol = target.getSymbol();
+                currentSecurityName = target.getSecurityName();
+                message = "正在匹配 " + StringUtils.defaultIfBlank(currentSecurityName, currentSymbol)
+                        + " 的 " + reportDate + " 批量财务指标";
+                QuantFinancialMetricBatchDTO.MetricItem source = byCode.get(normalizeCode(target.getCode()));
+                if (source == null) {
+                    failedCount++;
+                    emptyDataCount++;
+                    continue;
+                }
+                QuantFinancialMetricEntity entity = toEntity(target, source, reportDate, fetchedAt, now);
+                if (populatedFieldCount(entity) < 2) {
+                    failedCount++;
+                    insufficientMetricCount++;
+                    continue;
+                }
+                pending.add(entity);
+                if (pending.size() >= INSERT_BATCH_SIZE) {
+                    successCount += persistBatch(pending);
+                    pending.clear();
+                }
+            }
+            if (!pending.isEmpty()) successCount += persistBatch(pending);
+            if (successCount > 0) {
+                financialMetricDao.deleteMetricsWithPlaceholderDisclosure();
+                financialMetricService.evictAll();
+            }
+            coveredStockCount = financialMetricDao.countUsableStockSecurities(cutoffDate);
+            if (stopRequested) {
+                message = reportDate + " 报告期增量补齐已停止；已写入 " + successCount + " 只";
+            } else {
+                message = reportDate + " 报告期增量补齐完成：写入 " + successCount
+                        + " 只，数据源未覆盖或指标不足 " + failedCount + " 只";
+            }
+        } catch (RuntimeException exception) {
+            databaseUnavailable = QuantMarketService.isCommunicationFailure(exception);
+            if (processedCount == 0) requestFailureCount = totalCount;
+            lastError = databaseUnavailable
+                    ? "MySQL连接中断：" + rootErrorMessage(exception) : errorMessage(exception);
+            message = reportDate + " 报告期增量补齐异常停止：" + lastError;
+            log.error("报告期财务指标增量补齐异常，reportDate={}", reportDate, exception);
+        } finally {
+            currentSymbol = null;
+            currentSecurityName = null;
+            finishTime = LocalDateTime.now();
+            running.set(false);
+        }
+    }
+
+    private int persistBatch(List<QuantFinancialMetricEntity> items) {
+        if (items == null || items.isEmpty()) return 0;
+        financialMetricDao.upsertBatch(items);
+        return items.size();
+    }
+
+    private QuantFinancialMetricEntity toEntity(
+            QuantFinancialMetricBackfillTargetDTO target,
+            QuantFinancialMetricBatchDTO.MetricItem source,
+            LocalDate reportDate, LocalDateTime fetchedAt, LocalDateTime now) {
+        QuantFinancialMetricEntity entity = new QuantFinancialMetricEntity();
+        entity.setSecurityId(target.getSecurityId());
+        entity.setReportDate(reportDate);
+        entity.setDisclosureDate(target.getDisclosureDate());
+        entity.setRoePct(source.getRoePct());
+        entity.setRevenueGrowthPct(source.getRevenueGrowthPct());
+        entity.setNetProfitGrowthPct(source.getNetProfitGrowthPct());
+        entity.setGrossMarginPct(source.getGrossMarginPct());
+        entity.setNetMarginPct(source.getNetMarginPct());
+        entity.setDebtRatioPct(source.getDebtRatioPct());
+        entity.setOperatingCashRevenueRatio(source.getOperatingCashRevenueRatio());
+        entity.setIndustryName(StringUtils.defaultIfBlank(target.getIndustryName(), source.getIndustryName()));
+        entity.setProvider("AKSHARE");
+        entity.setSourceFetchedAt(fetchedAt);
+        entity.setUpdateTime(now);
+        return entity;
+    }
+
+    private int populatedFieldCount(QuantFinancialMetricEntity item) {
+        int count = 0;
+        if (item.getRoePct() != null) count++;
+        if (item.getRevenueGrowthPct() != null) count++;
+        if (item.getNetProfitGrowthPct() != null) count++;
+        if (item.getGrossMarginPct() != null) count++;
+        if (item.getNetMarginPct() != null) count++;
+        if (item.getDebtRatioPct() != null) count++;
+        if (item.getOperatingCashRevenueRatio() != null) count++;
+        return count;
+    }
+
+    private String normalizeCode(String code) {
+        String digits = StringUtils.defaultString(code).replaceAll("\\D", "");
+        return digits.length() <= 6 ? StringUtils.leftPad(digits, 6, '0')
+                : digits.substring(digits.length() - 6);
     }
 
     private void execute(LocalDate cutoffDate) {
@@ -399,7 +586,7 @@ public class QuantFinancialCoverageBackfillService {
     }
 
     private Long estimatedRemainingSeconds() {
-        int remaining = historicalMode ? Math.max(0, totalCount - processedCount)
+        int remaining = historicalMode || reportPeriodMode ? Math.max(0, totalCount - processedCount)
                 : Math.min(remainingToTarget(), Math.max(0, totalCount - processedCount));
         if (!running.get() || remaining <= 0 || processedCount <= 0 || startTime == null) return null;
         long elapsedSeconds = Math.max(1L, Duration.between(startTime, LocalDateTime.now()).getSeconds());
@@ -414,6 +601,12 @@ public class QuantFinancialCoverageBackfillService {
         if (finishTime == null && startTime == null && listedStockCount <= 0) return "NOT_STARTED";
         if (listedStockCount <= 0) return "NO_DATA";
         if (running.get()) return "RUNNING";
+        if (reportPeriodMode) {
+            if (databaseUnavailable) return "DATABASE_UNAVAILABLE";
+            if (stopRequested) return "STOPPED";
+            if (processedCount >= totalCount && failedCount > 0) return "COMPLETED_WITH_FAILURES";
+            return "COMPLETED";
+        }
         if (!historicalMode && targetCoveredStockCount > 0
                 && coveredStockCount >= targetCoveredStockCount) return "TARGET_REACHED";
         if (databaseUnavailable) return "DATABASE_UNAVAILABLE";

@@ -324,6 +324,18 @@ class SecuritySyncDataService:
             loader=lambda: self._load_financial_disclosures(normalized_date),
         )
 
+    def financial_metrics(
+        self, report_date: str, force_refresh: bool = False
+    ) -> Dict[str, Any]:
+        """Return one whole-market performance-report snapshot for an exact report period."""
+        normalized_date = self._parse_financial_report_date(report_date)
+        return self._cached(
+            key=f"financial-metrics:{normalized_date}",
+            ttl=CONFIG.market.security_industry_cache_seconds,
+            force_refresh=force_refresh,
+            loader=lambda: self._load_financial_metrics(normalized_date),
+        )
+
     @staticmethod
     def _parse_financial_report_date(value: str) -> date:
         try:
@@ -365,6 +377,30 @@ class SecuritySyncDataService:
             "warnings": [],
         }
 
+    def _load_financial_metrics(self, report_date: date) -> Dict[str, Any]:
+        try:
+            frame = self._with_retries(
+                lambda: ak.stock_yjbb_em(date=f"{report_date:%Y%m%d}")
+            )
+        except Exception as exc:
+            raise SecuritySyncDataError(
+                f"东方财富{report_date}全市场业绩报表读取失败：{exc}"
+            ) from exc
+        items = self._normalize_financial_metrics(frame, report_date)
+        if not items:
+            raise SecuritySyncDataError(
+                f"东方财富{report_date}未返回可标准化的财务指标"
+            )
+        return {
+            "provider": "AKShare",
+            "source": "AKShare东方财富全市场业绩报表",
+            "reportDate": report_date.isoformat(),
+            "dataTime": iso_datetime(datetime.now(self._zone)),
+            "itemCount": len(items),
+            "items": items,
+            "warnings": [],
+        }
+
     @staticmethod
     def _normalize_financial_disclosures(
         frame: Optional[pd.DataFrame], report_date: date
@@ -383,6 +419,67 @@ class SecuritySyncDataService:
                 "name": name,
                 "reportDate": report_date.isoformat(),
                 "disclosureDate": disclosure_date,
+            }
+        return sorted(result.values(), key=lambda item: item["code"])
+
+    @staticmethod
+    def _normalize_financial_metrics(
+        frame: Optional[pd.DataFrame], report_date: date
+    ) -> List[Dict[str, Any]]:
+        """Normalize stock_yjbb_em; positional fallback covers mojibake headers on Windows."""
+        if frame is None or frame.empty or len(frame.columns) < 14:
+            return []
+        result: Dict[str, Dict[str, Any]] = {}
+        for _, row in frame.iterrows():
+            code_value = SecuritySyncDataService._row_text(
+                row, ["股票代码", "代码", "SECURITY_CODE"]
+            )
+            if not code_value and len(row.index) > 1:
+                code_value = str(row.iloc[1])
+            code = re.sub(r"\D", "", str(code_value or ""))[:6]
+            if not re.fullmatch(r"\d{6}", code):
+                continue
+
+            def metric(candidates: List[str], position: int) -> Optional[float]:
+                value = SecuritySyncDataService._row_number(row, candidates)
+                if value is None and len(row.index) > position:
+                    value = number(row.iloc[position])
+                return value
+
+            revenue = metric(["营业收入-营业收入", "营业收入"], 4)
+            net_profit = metric(["净利润-净利润", "净利润"], 7)
+            revenue_growth = metric(["营业收入-同比增长", "营业收入同比增长"], 5)
+            profit_growth = metric(["净利润-同比增长", "净利润同比增长"], 8)
+            roe = metric(["净资产收益率", "ROE"], 11)
+            gross_margin = metric(["销售毛利率", "毛利率"], 13)
+            values = [revenue_growth, profit_growth, roe, gross_margin]
+            if sum(value is not None for value in values) < 2:
+                continue
+            net_margin = None
+            if revenue is not None and abs(revenue) > 1e-12 and net_profit is not None:
+                net_margin = net_profit * 100.0 / revenue
+            name = SecuritySyncDataService._row_text(
+                row, ["股票简称", "简称", "SECURITY_NAME_ABBR"]
+            )
+            if not name and len(row.index) > 2 and pd.notna(row.iloc[2]):
+                name = str(row.iloc[2]).strip()
+            industry = SecuritySyncDataService._row_text(
+                row, ["所处行业", "行业"]
+            )
+            if not industry and len(row.index) > 14 and pd.notna(row.iloc[14]):
+                industry = str(row.iloc[14]).strip()
+            result[code] = {
+                "code": code,
+                "name": name or code,
+                "reportDate": report_date.isoformat(),
+                "roePct": roe,
+                "revenueGrowthPct": revenue_growth,
+                "netProfitGrowthPct": profit_growth,
+                "grossMarginPct": gross_margin,
+                "netMarginPct": net_margin,
+                "debtRatioPct": None,
+                "operatingCashRevenueRatio": None,
+                "industryName": industry,
             }
         return sorted(result.values(), key=lambda item: item["code"])
 

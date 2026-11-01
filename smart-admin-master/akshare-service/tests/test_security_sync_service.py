@@ -122,6 +122,36 @@ class SecuritySyncDataServiceTest(unittest.TestCase):
         with self.assertRaises(SecuritySyncDataError):
             SecuritySyncDataService._parse_financial_report_date("2025-12-30")
 
+    def test_whole_market_financial_metrics_use_stable_positions_when_headers_are_mojibake(self):
+        frame = pd.DataFrame(
+            [[1, "000001", "平安银行", 1.2, 1000, 8.5, 1.0, 120, 12.0, 2.0,
+              15.0, 10.5, 0.6, 35.0, "银行", "2026-10-30"]],
+            columns=[f"broken_{index}" for index in range(16)],
+        )
+
+        items = SecuritySyncDataService._normalize_financial_metrics(
+            frame, date(2026, 9, 30)
+        )
+
+        self.assertEqual(1, len(items))
+        self.assertEqual("000001", items[0]["code"])
+        self.assertEqual(10.5, items[0]["roePct"])
+        self.assertEqual(8.5, items[0]["revenueGrowthPct"])
+        self.assertEqual(12.0, items[0]["netProfitGrowthPct"])
+        self.assertEqual(35.0, items[0]["grossMarginPct"])
+        self.assertEqual(12.0, items[0]["netMarginPct"])
+
+    def test_whole_market_financial_metrics_require_two_standard_fields(self):
+        frame = pd.DataFrame(
+            [[1, "000001", "平安银行", None, None, None, None, None, None, None,
+              None, 10.5, None, None, "银行", "2026-10-30"]],
+            columns=[f"broken_{index}" for index in range(16)],
+        )
+
+        self.assertEqual([], SecuritySyncDataService._normalize_financial_metrics(
+            frame, date(2026, 9, 30)
+        ))
+
     def test_status_windows_keep_each_stock_inside_its_real_lifecycle(self):
         windows = SecuritySyncDataService._parse_status_windows(
             ["600000.SH", "688001.SH"],

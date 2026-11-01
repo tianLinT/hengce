@@ -3,6 +3,7 @@ package net.lab1024.sa.admin.module.business.quant.market.dao;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import net.lab1024.sa.admin.module.business.quant.decision.domain.dto.SecurityIndustryDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantFinancialIndustryCoverageDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantFinancialMetricBackfillTargetDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantFinancialMetricEntity;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
@@ -15,6 +16,42 @@ import java.util.List;
 
 @Mapper
 public interface QuantFinancialMetricDao extends BaseMapper<QuantFinancialMetricEntity> {
+
+    /** 查询已有巨潮披露日、但指定报告期尚无至少两项标准指标的在市股票。 */
+    @Select("SELECT s.security_id, s.symbol, s.code, s.security_name, s.industry_name, " +
+            "d.disclosure_date FROM t_quant_security s " +
+            "INNER JOIN t_quant_financial_disclosure d ON d.security_id=s.security_id " +
+            "AND d.report_date=#{reportDate} AND d.provider='CNINFO' " +
+            "LEFT JOIN (SELECT security_id FROM t_quant_financial_metric " +
+            "WHERE report_date=#{reportDate} AND ((roe_pct IS NOT NULL) + " +
+            "(revenue_growth_pct IS NOT NULL) + (net_profit_growth_pct IS NOT NULL) + " +
+            "(gross_margin_pct IS NOT NULL) + (net_margin_pct IS NOT NULL) + " +
+            "(debt_ratio_pct IS NOT NULL) + (operating_cash_revenue_ratio IS NOT NULL)) >= 2 " +
+            "GROUP BY security_id) usable ON usable.security_id=s.security_id " +
+            "WHERE s.deleted_flag=0 AND s.listed_flag=1 AND s.security_type='STOCK' " +
+            "AND usable.security_id IS NULL ORDER BY s.market, s.symbol")
+    List<QuantFinancialMetricBackfillTargetDTO> selectReportPeriodBackfillTargets(
+            @Param("reportDate") LocalDate reportDate);
+
+    /** 批量保存同一报告期的标准指标；调用方控制单批大小，避免超出SQL包限制。 */
+    @Insert({"<script>",
+            "INSERT INTO t_quant_financial_metric (security_id, report_date, disclosure_date, " +
+                    "roe_pct, revenue_growth_pct, net_profit_growth_pct, gross_margin_pct, net_margin_pct, " +
+                    "debt_ratio_pct, operating_cash_revenue_ratio, industry_name, provider, source_fetched_at, update_time) VALUES",
+            "<foreach collection='items' item='item' separator=','>",
+            "(#{item.securityId}, #{item.reportDate}, #{item.disclosureDate}, #{item.roePct}, " +
+                    "#{item.revenueGrowthPct}, #{item.netProfitGrowthPct}, #{item.grossMarginPct}, " +
+                    "#{item.netMarginPct}, #{item.debtRatioPct}, #{item.operatingCashRevenueRatio}, " +
+                    "#{item.industryName}, #{item.provider}, #{item.sourceFetchedAt}, #{item.updateTime})",
+            "</foreach>",
+            "ON DUPLICATE KEY UPDATE roe_pct=VALUES(roe_pct), revenue_growth_pct=VALUES(revenue_growth_pct), " +
+                    "net_profit_growth_pct=VALUES(net_profit_growth_pct), gross_margin_pct=VALUES(gross_margin_pct), " +
+                    "net_margin_pct=VALUES(net_margin_pct), debt_ratio_pct=VALUES(debt_ratio_pct), " +
+                    "operating_cash_revenue_ratio=VALUES(operating_cash_revenue_ratio), " +
+                    "industry_name=VALUES(industry_name), source_fetched_at=VALUES(source_fetched_at), " +
+                    "update_time=VALUES(update_time)",
+            "</script>"})
+    int upsertBatch(@Param("items") List<QuantFinancialMetricEntity> items);
 
     @Insert("INSERT INTO t_quant_financial_metric " +
             "(security_id, report_date, disclosure_date, roe_pct, revenue_growth_pct, net_profit_growth_pct, " +

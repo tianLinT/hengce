@@ -11,6 +11,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantIndustr
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantSecurityEnrichmentDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantSecurityStatusHistoryBatchDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantFinancialDisclosureBatchDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantFinancialMetricBatchDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantMarketCapHistoryDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowInstrumentDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.TickFlowKlineDTO;
@@ -344,6 +345,52 @@ public class AkshareSecurityDataClient {
         return result;
     }
 
+    /** 一次读取指定报告期的全市场业绩指标，避免逐股请求。 */
+    public QuantFinancialMetricBatchDTO getFinancialMetrics(
+            LocalDate reportDate, boolean forceRefresh) {
+        String baseUrl = StringUtils.removeEnd(StringUtils.trimToEmpty(config.getBaseUrl()), "/");
+        UriComponentsBuilder builder = UriComponentsBuilder.fromHttpUrl(baseUrl)
+                .path("/api/security/financial-metrics")
+                .queryParam("reportDate", reportDate)
+                .queryParam("forceRefresh", forceRefresh);
+        JSONObject root = exchange("/api/security/financial-metrics", builder, industryRestTemplate);
+        QuantFinancialMetricBatchDTO result = new QuantFinancialMetricBatchDTO();
+        result.setProvider(root.getString("provider"));
+        result.setSource(root.getString("source"));
+        if (StringUtils.isNotBlank(root.getString("reportDate"))) {
+            result.setReportDate(LocalDate.parse(root.getString("reportDate")));
+        }
+        if (StringUtils.isNotBlank(root.getString("dataTime"))) {
+            result.setDataTime(LocalDateTime.parse(root.getString("dataTime").replace(' ', 'T')));
+        }
+        result.setItemCount(root.getInteger("itemCount"));
+        JSONArray warnings = root.getJSONArray("warnings");
+        if (warnings != null) result.setWarnings(warnings.toJavaList(String.class));
+        JSONArray items = root.getJSONArray("items");
+        if (items != null) {
+            for (int i = 0; i < items.size(); i++) {
+                JSONObject row = items.getJSONObject(i);
+                QuantFinancialMetricBatchDTO.MetricItem item =
+                        new QuantFinancialMetricBatchDTO.MetricItem();
+                item.setCode(row.getString("code"));
+                item.setName(row.getString("name"));
+                if (StringUtils.isNotBlank(row.getString("reportDate"))) {
+                    item.setReportDate(LocalDate.parse(row.getString("reportDate")));
+                }
+                item.setRoePct(row.getBigDecimal("roePct"));
+                item.setRevenueGrowthPct(row.getBigDecimal("revenueGrowthPct"));
+                item.setNetProfitGrowthPct(row.getBigDecimal("netProfitGrowthPct"));
+                item.setGrossMarginPct(row.getBigDecimal("grossMarginPct"));
+                item.setNetMarginPct(row.getBigDecimal("netMarginPct"));
+                item.setDebtRatioPct(row.getBigDecimal("debtRatioPct"));
+                item.setOperatingCashRevenueRatio(row.getBigDecimal("operatingCashRevenueRatio"));
+                item.setIndustryName(row.getString("industryName"));
+                result.getItems().add(item);
+            }
+        }
+        return result;
+    }
+
     /** 批量读取BaoStock逐日isST历史，连接失败时接收沪深交易所官方证据回退。 */
     public QuantSecurityStatusHistoryBatchDTO getSecurityStatusHistories(
             List<String> symbols, LocalDate startDate, LocalDate endDate, boolean forceRefresh) {
@@ -578,7 +625,8 @@ public class AkshareSecurityDataClient {
         headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
         headers.set(HttpHeaders.USER_AGENT, "HengCe-Quant-Java/1.0");
         long start = System.currentTimeMillis();
-        String operation = path.contains("/financial-disclosures") ? "FINANCIAL_DISCLOSURE" :
+        String operation = path.contains("/financial-metrics") ? "FINANCIAL_METRIC_BATCH" :
+                path.contains("/financial-disclosures") ? "FINANCIAL_DISCLOSURE" :
                 path.contains("/status-history") ? "SECURITY_STATUS_HISTORY" :
                 path.contains("/market-cap-history") ? "MARKET_CAP_HISTORY" :
                 path.contains("/enrichment") ? "SECURITY_ENRICHMENT" :

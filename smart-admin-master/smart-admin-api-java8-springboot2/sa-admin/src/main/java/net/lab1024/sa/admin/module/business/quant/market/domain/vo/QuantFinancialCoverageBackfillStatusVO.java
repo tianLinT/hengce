@@ -4,6 +4,7 @@ import lombok.Data;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.LocalDate;
 
 /** 标准财务指标覆盖补齐任务状态。 */
 @Data
@@ -11,6 +12,9 @@ public class QuantFinancialCoverageBackfillStatusVO {
     private boolean running;
     /** true表示重新抓取全部在市股票的历史报告期，而非只补当前覆盖缺口。 */
     private boolean historicalMode;
+    /** true表示仅补齐targetReportDate报告期，使用全市场批量接口而非逐股扫描。 */
+    private boolean reportPeriodMode;
+    private LocalDate targetReportDate;
     private boolean stopRequested;
     private int listedStockCount;
     private int initialCoveredStockCount;

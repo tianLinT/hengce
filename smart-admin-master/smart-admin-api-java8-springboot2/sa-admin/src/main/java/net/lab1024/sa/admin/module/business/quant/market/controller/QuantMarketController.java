@@ -365,6 +365,24 @@ public class QuantMarketController {
         return ResponseDTO.okMsg(quantFinancialCoverageBackfillService.getStatus().getMessage());
     }
 
+    @PostMapping("/masterData/financial/report-period/backfill/start")
+    @Operation(summary = "按报告期增量补齐财务指标", description = "只处理已有正式披露日但指定报告期缺少标准指标的股票；全市场批量读取，不执行逐股四年扫描。")
+    @SaCheckPermission("quant:security:sync")
+    public ResponseDTO<String> startFinancialReportPeriodBackfill(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate reportDate) {
+        int month = reportDate == null ? 0 : reportDate.getMonthValue();
+        boolean quarterEnd = reportDate != null
+                && (month == 3 || month == 6 || month == 9 || month == 12)
+                && reportDate.getDayOfMonth() == reportDate.lengthOfMonth();
+        if (!quarterEnd || reportDate.isAfter(LocalDate.now())) {
+            return ResponseDTO.userErrorParam("请选择不晚于今天的季度报告期末（03-31、06-30、09-30或12-31）");
+        }
+        if (!quantFinancialCoverageBackfillService.startReportPeriodAsync(reportDate)) {
+            return ResponseDTO.userErrorParam("基本面补齐任务正在执行，请勿重复启动");
+        }
+        return ResponseDTO.okMsg(quantFinancialCoverageBackfillService.getStatus().getMessage());
+    }
+
     @PostMapping("/masterData/financial/backfill/stop")
     @Operation(summary = "停止基本面覆盖补齐")
     @SaCheckPermission("quant:security:sync")

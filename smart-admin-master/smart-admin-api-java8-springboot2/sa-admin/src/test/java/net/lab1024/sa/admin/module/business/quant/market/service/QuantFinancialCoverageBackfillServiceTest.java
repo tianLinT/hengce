@@ -3,8 +3,12 @@ package net.lab1024.sa.admin.module.business.quant.market.service;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import net.lab1024.sa.admin.module.business.quant.analysis.service.QuantCompanyInsightService;
+import net.lab1024.sa.admin.module.business.quant.market.client.AkshareSecurityDataClient;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantFinancialMetricDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantSecurityDao;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantFinancialMetricBackfillTargetDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantFinancialMetricBatchDTO;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantFinancialMetricEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.QuantFinancialCoverageBackfillStatusVO;
 import org.junit.jupiter.api.AfterEach;
@@ -12,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -42,6 +47,10 @@ class QuantFinancialCoverageBackfillServiceTest {
     private QuantFinancialMetricDao financialMetricDao;
     @Mock
     private QuantCompanyInsightService companyInsightService;
+    @Mock
+    private AkshareSecurityDataClient akshareSecurityDataClient;
+    @Mock
+    private QuantFinancialMetricService financialMetricService;
     @InjectMocks
     private QuantFinancialCoverageBackfillService service;
 
@@ -231,6 +240,46 @@ class QuantFinancialCoverageBackfillServiceTest {
         }
     }
 
+    @Test
+    void reportPeriodModeMustFetchMarketOnceAndPersistOnlyOfficialDisclosureTargets()
+            throws InterruptedException {
+        LocalDate reportDate = LocalDate.of(2026, 9, 30);
+        QuantFinancialMetricBackfillTargetDTO matched = target(1L, "000001", LocalDate.of(2026, 10, 25));
+        QuantFinancialMetricBackfillTargetDTO missing = target(2L, "000002", LocalDate.of(2026, 10, 26));
+        QuantFinancialMetricBatchDTO batch = new QuantFinancialMetricBatchDTO();
+        QuantFinancialMetricBatchDTO.MetricItem item = new QuantFinancialMetricBatchDTO.MetricItem();
+        item.setCode("000001");
+        item.setReportDate(reportDate);
+        item.setRoePct(new BigDecimal("8.50"));
+        item.setRevenueGrowthPct(new BigDecimal("12.30"));
+        batch.getItems().add(item);
+        when(securityDao.countListedSecurities("STOCK")).thenReturn(2);
+        when(financialMetricDao.countUsableStockSecurities(any(LocalDate.class))).thenReturn(0, 1);
+        when(financialMetricDao.selectReportPeriodBackfillTargets(reportDate))
+                .thenReturn(Arrays.asList(matched, missing));
+        when(akshareSecurityDataClient.getFinancialMetrics(reportDate, true)).thenReturn(batch);
+        when(financialMetricDao.upsertBatch(any())).thenReturn(1);
+
+        assertTrue(service.startReportPeriodAsync(reportDate));
+        QuantFinancialCoverageBackfillStatusVO status = awaitFinishedStatus();
+
+        assertTrue(status.isReportPeriodMode());
+        assertEquals(reportDate, status.getTargetReportDate());
+        assertEquals(2, status.getProcessedCount());
+        assertEquals(1, status.getSuccessCount());
+        assertEquals(1, status.getFailedCount());
+        assertEquals(1, status.getEmptyDataCount());
+        assertEquals("COMPLETED_WITH_FAILURES", status.getPhase());
+        verify(akshareSecurityDataClient, times(1)).getFinancialMetrics(reportDate, true);
+        verify(companyInsightService, never()).getCompany(any(), any(), any(), any(Boolean.class));
+        ArgumentCaptor<List<QuantFinancialMetricEntity>> captor = ArgumentCaptor.forClass(List.class);
+        verify(financialMetricDao).upsertBatch(captor.capture());
+        assertEquals(1, captor.getValue().size());
+        assertEquals(matched.getDisclosureDate(), captor.getValue().get(0).getDisclosureDate());
+        assertEquals("AKSHARE", captor.getValue().get(0).getProvider());
+        verify(financialMetricService).evictAll();
+    }
+
     private QuantFinancialCoverageBackfillStatusVO awaitFinishedStatus() throws InterruptedException {
         return awaitFinishedStatus(service);
     }
@@ -264,5 +313,16 @@ class QuantFinancialCoverageBackfillServiceTest {
         entity.setSymbol(String.format("%06d.SZ", id));
         entity.setIndustryName(industry);
         return entity;
+    }
+
+    private QuantFinancialMetricBackfillTargetDTO target(Long id, String code, LocalDate disclosureDate) {
+        QuantFinancialMetricBackfillTargetDTO target = new QuantFinancialMetricBackfillTargetDTO();
+        target.setSecurityId(id);
+        target.setCode(code);
+        target.setSymbol(code + ".SZ");
+        target.setSecurityName("测试" + code);
+        target.setIndustryName("制造业");
+        target.setDisclosureDate(disclosureDate);
+        return target;
     }
 }
