@@ -10,11 +10,17 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.ResearchCha
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 /** Deterministic checksums for immutable research configuration and evidence snapshots. */
 final class QuantResearchEvidenceChecksum {
 
-    static final String PROTOCOL_VERSION = "QUANT_RESEARCH_EVIDENCE_SHA256_V1";
+    /** V2 makes nested Map serialization order-independent before hashing. */
+    static final String PROTOCOL_VERSION = "QUANT_RESEARCH_EVIDENCE_SHA256_V2";
 
     private QuantResearchEvidenceChecksum() {
     }
@@ -51,7 +57,7 @@ final class QuantResearchEvidenceChecksum {
 
     static String strategyConfigurationChecksum(QuantFactorConfigEntity config) {
         return config == null ? null : sha256(join(PROTOCOL_VERSION, "STRATEGY_CONFIGURATION",
-                JSON.toJSONString(config, SerializerFeature.SortField)));
+                canonicalJson(config)));
     }
 
     static Verification verifyStrategyConfiguration(QuantFactorConfigEntity config,
@@ -96,7 +102,7 @@ final class QuantResearchEvidenceChecksum {
                 frozen.getSelectedTopKIndustryCap(), frozen.getSelectedConfidenceGateCode(),
                 frozen.getSelectedConfidenceThreshold());
         return sha256(join(PROTOCOL_VERSION, "BASELINE_CONFIG",
-                JSON.toJSONString(form, SerializerFeature.SortField),
+                canonicalJson(form),
                 result.getMethodVersion(), result.getStrategyVersionId(),
                 result.getStrategyConfigurationChecksum(), frozenConfiguration));
     }
@@ -106,8 +112,7 @@ final class QuantResearchEvidenceChecksum {
         result.setEvidenceChecksum(null);
         try {
             return sha256(join(PROTOCOL_VERSION, "BASELINE_EVIDENCE",
-                    JSON.toJSONString(result, SerializerFeature.DisableCircularReferenceDetect,
-                            SerializerFeature.SortField)));
+                    canonicalJson(result)));
         } finally {
             result.setEvidenceChecksum(stored);
         }
@@ -118,8 +123,7 @@ final class QuantResearchEvidenceChecksum {
         result.setEvidenceChecksum(null);
         try {
             return sha256(join(PROTOCOL_VERSION, "FORWARD_EVIDENCE",
-                    JSON.toJSONString(result, SerializerFeature.DisableCircularReferenceDetect,
-                            SerializerFeature.SortField)));
+                    canonicalJson(result)));
         } finally {
             result.setEvidenceChecksum(stored);
         }
@@ -132,6 +136,36 @@ final class QuantResearchEvidenceChecksum {
             builder.append(text.length()).append(':').append(text).append('|');
         }
         return builder.toString();
+    }
+
+    /**
+     * Fastjson preserves insertion order for LinkedHashMap even with MapSortField. Research evidence
+     * contains nested parameter maps whose insertion order can change after a database round trip,
+     * while their semantic content remains identical. Convert the full JSON tree to sorted maps so
+     * checksums depend on keys and values only, never on JVM map iteration order.
+     */
+    private static String canonicalJson(Object value) {
+        Object tree = JSON.parse(JSON.toJSONString(
+                value, SerializerFeature.DisableCircularReferenceDetect));
+        return JSON.toJSONString(canonicalize(tree),
+                SerializerFeature.DisableCircularReferenceDetect,
+                SerializerFeature.WriteBigDecimalAsPlain);
+    }
+
+    private static Object canonicalize(Object value) {
+        if (value instanceof Map) {
+            Map<String, Object> sorted = new TreeMap<>();
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+                sorted.put(String.valueOf(entry.getKey()), canonicalize(entry.getValue()));
+            }
+            return sorted;
+        }
+        if (value instanceof Collection) {
+            List<Object> items = new ArrayList<>();
+            for (Object item : (Collection<?>) value) items.add(canonicalize(item));
+            return items;
+        }
+        return value;
     }
 
     private static String sha256(String value) {

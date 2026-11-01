@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -68,6 +70,30 @@ class QuantResearchEvidenceChecksumTest {
         result.setStrategyVersionId(7L);
         result.setCheckpointStatus("CHECKPOINT_20_POSITIVE");
         assertFalse(QuantResearchEvidenceChecksum.verifyForward(result).valid);
+    }
+
+    @Test
+    void baselineChecksumMustIgnoreNestedMapInsertionOrder() {
+        FactorLayerValidationForm form = new FactorLayerValidationForm();
+        FactorLayerValidationResultVO result = baseline();
+        result.setStrategyConfigurationChecksum(
+                QuantResearchEvidenceChecksum.strategyConfigurationChecksum(strategyConfig(20)));
+        Map<String, Object> firstOrder = new LinkedHashMap<>();
+        firstOrder.put("strategyVersionId", 7L);
+        firstOrder.put("securityType", "STOCK");
+        firstOrder.put("horizons", java.util.Arrays.asList(5, 10, 20));
+        result.getExperimentContext().setParameterSnapshot(firstOrder);
+        QuantResearchEvidenceChecksum.sealBaseline(form, result);
+
+        FactorLayerValidationResultVO restored = JSON.parseObject(
+                JSON.toJSONString(result), FactorLayerValidationResultVO.class);
+        Map<String, Object> reversedOrder = new LinkedHashMap<>();
+        reversedOrder.put("horizons", java.util.Arrays.asList(5, 10, 20));
+        reversedOrder.put("securityType", "STOCK");
+        reversedOrder.put("strategyVersionId", 7L);
+        restored.getExperimentContext().setParameterSnapshot(reversedOrder);
+
+        assertTrue(QuantResearchEvidenceChecksum.verifyBaseline(form, restored).valid);
     }
 
     private FactorLayerValidationResultVO baseline() {
