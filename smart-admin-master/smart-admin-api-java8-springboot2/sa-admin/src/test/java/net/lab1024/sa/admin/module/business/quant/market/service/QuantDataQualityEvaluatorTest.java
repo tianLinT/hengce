@@ -46,6 +46,23 @@ class QuantDataQualityEvaluatorTest {
     }
 
     @Test
+    void suspensionGapsShouldRemainCompleteWhenEffectiveHistoryIsSufficient() {
+        List<LocalDate> calendar = dates(12);
+        List<LocalDate> actualDates = new ArrayList<>(calendar);
+        actualDates.remove(5);
+        actualDates.remove(5);
+        actualDates.add(calendar.get(0).minusDays(2));
+        actualDates.add(calendar.get(0).minusDays(1));
+
+        QuantDataQualityEntity result = evaluator.evaluate(
+                security(calendar.get(0).minusYears(1)), quotes(actualDates), calendar, 12, null);
+
+        assertEquals(QuantDataQualityStatus.COMPLETE, result.getQualityStatus());
+        assertEquals(2, result.getMissingCount());
+        assertTrue(result.getProblemReason().contains("含停牌"));
+    }
+
+    @Test
     void shouldReportMissingLatestBeforeHistoricalGap() {
         List<LocalDate> calendar = dates(8);
 

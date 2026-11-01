@@ -238,9 +238,8 @@ public class QuantIndustrySyncService {
             if (remote == null) continue;
             if (sinaFallback && isValidIndustry(security.getIndustryName())) continue;
             counters[0]++;
-            boolean protectedSource = StringUtils.isNotBlank(security.getIndustryName())
-                    && ("MANUAL".equalsIgnoreCase(security.getIndustrySource())
-                    || "ZHITU".equalsIgnoreCase(security.getIndustrySource()));
+            boolean protectedSource = isProtectedIndustry(
+                    security.getIndustryName(), security.getIndustrySource());
             String industryCode = protectedSource ? security.getIndustryCode() : remote.getIndustryCode();
             String industryName = protectedSource ? security.getIndustryName() : remote.getIndustryName();
             String source = protectedSource ? StringUtils.upperCase(security.getIndustrySource()) : provider;
@@ -265,6 +264,12 @@ public class QuantIndustrySyncService {
                 && !java.util.Arrays.asList(
                 "其他", "其它", "未知", "待补充", "行业待补充", "未分类", "暂无"
         ).contains(normalized);
+    }
+
+    boolean isProtectedIndustry(String industryName, String industrySource) {
+        return isValidIndustry(industryName)
+                && ("MANUAL".equalsIgnoreCase(industrySource)
+                || "ZHITU".equalsIgnoreCase(industrySource));
     }
 
     private boolean recordHistory(QuantSecurityIndustryHistoryEntity latest, Long securityId,

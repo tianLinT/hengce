@@ -77,6 +77,15 @@ class SecuritySyncDataServiceTest(unittest.TestCase):
         self.assertEqual("000001.SZ", result["items"][0]["symbol"])
         self.assertEqual("PCB", result["conceptName"])
 
+    def test_concept_failures_are_reported_as_data_source_errors(self):
+        service = SecuritySyncDataService()
+        with patch.object(service, "_with_retries", side_effect=ConnectionError("proxy down")), \
+                patch.object(service, "_throttle"):
+            with self.assertRaisesRegex(SecuritySyncDataError, "概念板块目录读取失败"):
+                service._load_concepts()
+            with self.assertRaisesRegex(SecuritySyncDataError, "PCB概念成分读取失败"):
+                service._load_concept_constituents("BK0877", "PCB")
+
     def test_concept_daily_uses_unadjusted_board_history(self):
         service = SecuritySyncDataService()
         catalog = {"items": [{"sectorCode": "BK0877", "sectorName": "PCB"}]}

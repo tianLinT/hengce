@@ -91,6 +91,14 @@ class QuantIndustrySyncServiceTest {
         assertTrue(first.getReliableFlag());
     }
 
+    @Test
+    void placeholderIndustryMustNotBeProtectedByZhituPriority() {
+        assertTrue(service.isProtectedIndustry("通信设备", "ZHITU"));
+        assertTrue(service.isProtectedIndustry("银行", "MANUAL"));
+        assertEquals(false, service.isProtectedIndustry("其它", "ZHITU"));
+        assertEquals(false, service.isProtectedIndustry("未分类", "MANUAL"));
+    }
+
     private List<QuantSecurityEntity> securities(int count) {
         List<QuantSecurityEntity> result = new ArrayList<>();
         for (int index = 0; index < count; index++) {

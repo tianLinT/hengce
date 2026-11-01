@@ -122,12 +122,18 @@ public class QuantDataQualityEvaluator {
             result.setQualityStatus(QuantDataQualityStatus.MISSING_LATEST);
             reasons.add("缺少最新交易日" + expectedLatest + "的数据");
             if (missing > 0) reasons.add("共缺少" + missing + "个应有交易日");
-        } else if (middleMissing > 0) {
+        } else if (middleMissing > 0 && quoteDates.size() < expectedCount) {
             result.setQualityStatus(QuantDataQualityStatus.MIDDLE_GAP);
             reasons.add("历史区间存在" + middleMissing + "个中间缺口，最长连续缺口" + maxGap + "日");
         } else if (missing > 0 || quoteDates.size() < expectedCount) {
-            result.setQualityStatus(QuantDataQualityStatus.INSUFFICIENT_HISTORY);
-            reasons.add("应有" + expectedCount + "根，实际" + quoteDates.size() + "根");
+            if (quoteDates.size() >= expectedCount) {
+                result.setQualityStatus(QuantDataQualityStatus.COMPLETE);
+                reasons.add("已覆盖至少" + expectedCount + "根有效交易K线；近期市场交易日内有"
+                        + missing + "个无成交日（含停牌），不视为行情丢失");
+            } else {
+                result.setQualityStatus(QuantDataQualityStatus.INSUFFICIENT_HISTORY);
+                reasons.add("应有" + expectedCount + "根，实际" + quoteDates.size() + "根");
+            }
         } else {
             result.setQualityStatus(QuantDataQualityStatus.COMPLETE);
             reasons.add(security.getListingDate() != null && expectedDates.size() < targetCount

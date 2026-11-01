@@ -176,6 +176,7 @@ public interface QuantSecurityDao extends BaseMapper<QuantSecurityEntity> {
     @Update("UPDATE t_quant_security SET industry_code = #{industryCode}, industry_name = #{industryName}, " +
             "industry_source = #{source}, industry_update_time = NOW(), update_time = NOW() " +
             "WHERE security_id = #{securityId} AND (industry_name IS NULL OR industry_name = '' " +
+            "OR TRIM(industry_name) IN ('其他','其它','未知','待补充','行业待补充','未分类','暂无') " +
             "OR IFNULL(industry_source, '') NOT IN ('MANUAL','ZHITU'))")
     int updateIndustryFromSnapshot(@Param("securityId") Long securityId,
                                    @Param("industryCode") String industryCode,

@@ -761,7 +761,12 @@ class SecuritySyncDataService:
 
     def _load_concepts(self) -> Dict[str, Any]:
         self._throttle()
-        frame = self._with_retries(ak.stock_board_concept_name_em)
+        try:
+            frame = self._with_retries(ak.stock_board_concept_name_em)
+        except Exception as exc:
+            raise SecuritySyncDataError(
+                f"东方财富概念板块目录读取失败：{type(exc).__name__}: {exc}"
+            ) from exc
         if frame is None or frame.empty:
             raise SecuritySyncDataError("AKShare未返回概念板块目录")
         items = []
@@ -807,9 +812,14 @@ class SecuritySyncDataService:
         if not concept_name:
             raise SecuritySyncDataError(f"AKShare未找到概念代码{code}对应的名称")
         self._throttle()
-        frame = self._with_retries(
-            lambda: ak.stock_board_concept_cons_em(symbol=concept_name)
-        )
+        try:
+            frame = self._with_retries(
+                lambda: ak.stock_board_concept_cons_em(symbol=concept_name)
+            )
+        except Exception as exc:
+            raise SecuritySyncDataError(
+                f"东方财富{concept_name}概念成分读取失败：{type(exc).__name__}: {exc}"
+            ) from exc
         if frame is None or frame.empty:
             raise SecuritySyncDataError(f"AKShare未返回{concept_name}概念成分")
         items = []
