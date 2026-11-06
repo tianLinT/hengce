@@ -3,6 +3,7 @@ package net.lab1024.sa.admin.module.business.quant.market.job;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.extern.slf4j.Slf4j;
 import net.lab1024.sa.admin.module.business.quant.market.constant.QuantKlineSyncConstants;
+import net.lab1024.sa.admin.module.business.quant.market.constant.QuantDataQualityStatus;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantDataQualityDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantKlineSyncDetailDao;
 import net.lab1024.sa.admin.module.business.quant.market.dao.QuantKlineSyncTaskDao;
@@ -11,6 +12,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.dto.KlineSyncRes
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.KlineFetchResultDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncDetailEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncTaskEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDataQualityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.KlineQueryForm;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.KlineBatchSyncStatusVO;
@@ -26,7 +28,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -207,17 +209,29 @@ public class QuantDailyKlineSyncJob implements SmartJob {
         }
         int count;
         List<QuantSecurityEntity> securities;
+        Map<Long, Integer> requestCounts = Collections.emptyMap();
         try {
             count = task.getTargetCount();
-            List<QuantSecurityEntity> all = quantSecurityDao.selectList(new LambdaQueryWrapper<QuantSecurityEntity>()
+            LambdaQueryWrapper<QuantSecurityEntity> securityQuery = new LambdaQueryWrapper<QuantSecurityEntity>()
                     .eq(QuantSecurityEntity::getDeletedFlag, false)
-                    .eq(QuantSecurityEntity::getListedFlag, true)
-                    .in(QuantSecurityEntity::getSecurityType, "STOCK", "ETF", "INDEX")
-                    .orderByAsc(QuantSecurityEntity::getSecurityId));
-            securities = selectTaskSecurities(all, count, retryOnly);
+                    .eq(QuantSecurityEntity::getListedFlag, true);
+            if ("INCREMENTAL".equals(task.getTaskType())) {
+                // 每日增量同时维护独立概念板块；完整历史和质量重试仍只处理原证券池，
+                // 避免把506个板块加入耗时的1500根全量回填。
+                securityQuery.in(QuantSecurityEntity::getSecurityType, "STOCK", "ETF", "INDEX", "CONCEPT");
+            } else {
+                securityQuery.in(QuantSecurityEntity::getSecurityType, "STOCK", "ETF", "INDEX");
+            }
+            securityQuery.orderByAsc(QuantSecurityEntity::getSecurityId);
+            List<QuantSecurityEntity> all = quantSecurityDao.selectList(securityQuery);
+            TaskSelection selection = selectTaskSecurities(all, count, retryOnly);
+            securities = selection.securities;
+            requestCounts = selection.requestCounts;
             task.setTotalCount(securities.size());
             task.setSkippedCount(all.size() - securities.size());
-            task.setMessage(taskLabel(task.getTaskType()) + "进行中（AKShare优先，目标每只" + count + "根）");
+            task.setMessage(taskLabel(task.getTaskType()) + (retryOnly
+                    ? "进行中（按缺口类型请求5-1500根，历史天然不足不重试）"
+                    : "进行中（AKShare优先，目标每只" + count + "根）"));
             taskDao.updateById(task);
             // 交易日历和证券清单已在任务开始阶段准备好，批量拉取时不再逐只查询。
             quantMarketService.prepareDailyKlineSyncCalendar();
@@ -239,8 +253,11 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                 taskDao.updateById(task);
                 List<Future<FetchOutcome>> futures = new ArrayList<>();
                 List<QuantSecurityEntity> batchSecurities = securities.subList(from, to);
+                List<Integer> batchRequestCounts = new ArrayList<>(batchSecurities.size());
                 for (QuantSecurityEntity security : batchSecurities) {
-                    futures.add(syncWorkerExecutor.submit(() -> fetchOne(task, security, count)));
+                    int requestCount = requestCounts.getOrDefault(security.getSecurityId(), count);
+                    batchRequestCounts.add(requestCount);
+                    futures.add(syncWorkerExecutor.submit(() -> fetchOne(task, security, requestCount)));
                 }
                 List<FetchOutcome> fetchedItems = new ArrayList<>();
                 List<SyncOutcome> outcomes = new ArrayList<>();
@@ -257,12 +274,13 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                         break;
                     } catch (TimeoutException ex) {
                         future.cancel(true);
-                        QuantKlineSyncDetailEntity detail = newDetail(task, security);
+                        QuantKlineSyncDetailEntity detail = newDetail(task, security, batchRequestCounts.get(futureIndex));
                         outcomes.add(SyncOutcome.failed(security, detail,
                                 new IllegalStateException("日K远端抓取超过批次等待上限")));
                         continue;
                     } catch (ExecutionException ex) {
-                        outcomes.add(SyncOutcome.failed(security, newDetail(task, security), ex.getCause()));
+                        outcomes.add(SyncOutcome.failed(security,
+                                newDetail(task, security, batchRequestCounts.get(futureIndex)), ex.getCause()));
                         continue;
                     }
                     if (fetchOutcome.success) fetchedItems.add(fetchOutcome);
@@ -324,7 +342,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                 if (!sleep(autoRetryCooldownMillis)) {
                     interrupted = true;
                 } else {
-                    RetryPassResult retryResult = retryDeferredFailures(task, deferredRetries, count);
+                    RetryPassResult retryResult = retryDeferredFailures(task, deferredRetries);
                     autoRetryRecovered = retryResult.recovered;
                     interrupted = retryResult.interrupted;
                 }
@@ -391,7 +409,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
 
     /** Performs only the remote request on a worker thread; the caller persists the whole batch. */
     private FetchOutcome fetchOne(QuantKlineSyncTaskEntity task, QuantSecurityEntity security, int count) {
-        QuantKlineSyncDetailEntity detail = newDetail(task, security);
+        QuantKlineSyncDetailEntity detail = newDetail(task, security, count);
         try {
             KlineQueryForm form = new KlineQueryForm();
             form.setSecurityId(security.getSecurityId());
@@ -416,8 +434,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
     }
 
     private RetryPassResult retryDeferredFailures(QuantKlineSyncTaskEntity task,
-                                                   List<DeferredRetry> deferredRetries,
-                                                   int count) {
+                                                   List<DeferredRetry> deferredRetries) {
         int recovered = 0;
         for (int from = 0; from < deferredRetries.size(); from += RETRY_SYNC_BATCH_SIZE) {
             int to = Math.min(deferredRetries.size(), from + RETRY_SYNC_BATCH_SIZE);
@@ -434,7 +451,7 @@ public class QuantDailyKlineSyncJob implements SmartJob {
                 retry.detail.setErrorMessage("首轮失败，正在批量自动复试");
                 retry.detail.setFinishTime(null);
                 saveDetailSafely(retry.detail);
-                futures.add(syncWorkerExecutor.submit(() -> refetchOne(retry, count)));
+                futures.add(syncWorkerExecutor.submit(() -> refetchOne(retry)));
             }
 
             List<FetchOutcome> fetchedItems = new ArrayList<>();
@@ -507,11 +524,11 @@ public class QuantDailyKlineSyncJob implements SmartJob {
         return new RetryPassResult(recovered, false);
     }
 
-    private FetchOutcome refetchOne(DeferredRetry retry, int count) {
+    private FetchOutcome refetchOne(DeferredRetry retry) {
         try {
             KlineQueryForm form = new KlineQueryForm();
             form.setSecurityId(retry.security.getSecurityId());
-            form.setCount(count);
+            form.setCount(retry.detail.getRequestCount());
             form.setAdjustType("forward");
             KlineFetchResultDTO fetched = quantMarketService.fetchDailyKlinesForTask(
                     retry.security, form, true);
@@ -535,21 +552,60 @@ public class QuantDailyKlineSyncJob implements SmartJob {
         return Math.max(1L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
     }
 
-    private List<QuantSecurityEntity> selectTaskSecurities(List<QuantSecurityEntity> all, int count, boolean retryOnly) {
+    private TaskSelection selectTaskSecurities(List<QuantSecurityEntity> all, int count, boolean retryOnly) {
         boolean qualityOnly = retryOnly || count >= QuantKlineSyncConstants.FULL_HISTORY_COUNT;
         if (!qualityOnly) {
-            return all;
+            return new TaskSelection(all, Collections.emptyMap());
         }
-        Set<Long> candidateIds = new LinkedHashSet<>(quantDataQualityDao.selectIncompleteSecurityIds());
-        if (retryOnly) {
-            candidateIds.addAll(detailDao.selectRecentFailedOrRunningSecurityIds(RECENT_FAILED_RETRY_LIMIT));
+        if (!retryOnly) {
+            Set<Long> candidateIds = new LinkedHashSet<>(quantDataQualityDao.selectIncompleteSecurityIds());
+            return selectCandidates(all, candidateIds, Collections.emptyMap());
         }
+
+        List<QuantDataQualityEntity> qualities = quantDataQualityDao.selectListedQualities();
+        Map<Long, QuantDataQualityEntity> qualityBySecurity = qualities.stream()
+                .collect(Collectors.toMap(QuantDataQualityEntity::getSecurityId, item -> item, (left, right) -> right));
+        Set<Long> candidateIds = qualities.stream()
+                .filter(item -> retryableQualityStatus(item.getQualityStatus()))
+                .map(QuantDataQualityEntity::getSecurityId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        for (Long securityId : detailDao.selectRecentFailedOrRunningSecurityIds(RECENT_FAILED_RETRY_LIMIT)) {
+            QuantDataQualityEntity quality = qualityBySecurity.get(securityId);
+            if (quality == null || retryableQualityStatus(quality.getQualityStatus())) {
+                candidateIds.add(securityId);
+            }
+        }
+
+        Map<Long, Integer> requestCounts = new HashMap<>();
+        for (Long securityId : candidateIds) {
+            requestCounts.put(securityId, retryRequestCount(qualityBySecurity.get(securityId)));
+        }
+        return selectCandidates(all, candidateIds, requestCounts);
+    }
+
+    private TaskSelection selectCandidates(List<QuantSecurityEntity> all, Set<Long> candidateIds,
+                                           Map<Long, Integer> requestCounts) {
         if (candidateIds.isEmpty()) {
-            return Collections.emptyList();
+            return new TaskSelection(Collections.emptyList(), Collections.emptyMap());
         }
-        return all.stream()
+        List<QuantSecurityEntity> selected = all.stream()
                 .filter(item -> candidateIds.contains(item.getSecurityId()))
                 .collect(Collectors.toList());
+        return new TaskSelection(selected, requestCounts);
+    }
+
+    static boolean retryableQualityStatus(String status) {
+        return !QuantDataQualityStatus.COMPLETE.equals(status)
+                && !QuantDataQualityStatus.INSUFFICIENT_HISTORY.equals(status)
+                && !QuantDataQualityStatus.NO_TRADING_CALENDAR.equals(status);
+    }
+
+    static int retryRequestCount(QuantDataQualityEntity quality) {
+        if (quality != null && QuantDataQualityStatus.MISSING_LATEST.equals(quality.getQualityStatus())) {
+            int missing = quality.getMissingCount() == null ? 0 : quality.getMissingCount();
+            return Math.min(60, Math.max(QuantKlineSyncConstants.INCREMENTAL_COUNT, missing + 3));
+        }
+        return QuantKlineSyncConstants.FULL_HISTORY_COUNT;
     }
 
     private void markRunningDetailsInterrupted(Long taskId) {
@@ -580,12 +636,13 @@ public class QuantDailyKlineSyncJob implements SmartJob {
         return task.getTaskId();
     }
 
-    private QuantKlineSyncDetailEntity newDetail(QuantKlineSyncTaskEntity task, QuantSecurityEntity security) {
+    private QuantKlineSyncDetailEntity newDetail(QuantKlineSyncTaskEntity task, QuantSecurityEntity security,
+                                                 int requestCount) {
         QuantKlineSyncDetailEntity detail = new QuantKlineSyncDetailEntity();
         detail.setTaskId(task.getTaskId());
         detail.setSecurityId(security.getSecurityId());
         detail.setSymbol(security.getSymbol());
-        detail.setRequestCount(task.getTargetCount());
+        detail.setRequestCount(requestCount);
         detail.setReturnCount(0);
         detail.setWriteCount(0);
         detail.setSyncResult("RUNNING");
@@ -637,6 +694,16 @@ public class QuantDailyKlineSyncJob implements SmartJob {
         private DeferredRetry(QuantSecurityEntity security, QuantKlineSyncDetailEntity detail) {
             this.security = security;
             this.detail = detail;
+        }
+    }
+
+    private static class TaskSelection {
+        private final List<QuantSecurityEntity> securities;
+        private final Map<Long, Integer> requestCounts;
+
+        private TaskSelection(List<QuantSecurityEntity> securities, Map<Long, Integer> requestCounts) {
+            this.securities = securities;
+            this.requestCounts = requestCounts;
         }
     }
 

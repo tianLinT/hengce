@@ -53,6 +53,17 @@ public interface QuantDataQualityDao extends BaseMapper<QuantDataQualityEntity> 
             "AND (q.quality_id IS NULL OR q.quality_status <> 'COMPLETE') ORDER BY s.security_id")
     List<Long> selectIncompleteSecurityIds();
 
+    /**
+     * Load the current quality result once when preparing a retry task. The job uses the
+     * status to choose a small tail refresh or a full-history repair without querying each
+     * security separately.
+     */
+    @Select("SELECT q.* FROM t_quant_security s JOIN t_quant_data_quality q " +
+            "ON q.security_id = s.security_id AND q.adjust_type = 'forward' " +
+            "WHERE s.deleted_flag = 0 AND s.listed_flag = 1 AND s.security_type IN ('STOCK','ETF') " +
+            "ORDER BY s.security_id")
+    List<QuantDataQualityEntity> selectListedQualities();
+
     @Select("SELECT COUNT(*) FROM t_quant_security s JOIN t_quant_data_quality q " +
             "ON q.security_id = s.security_id AND q.adjust_type = 'forward' AND q.quality_status = 'COMPLETE' " +
             "WHERE s.deleted_flag = 0 AND s.listed_flag = 1 AND s.security_type IN ('STOCK','ETF')")

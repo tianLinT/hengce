@@ -10,6 +10,7 @@ import net.lab1024.sa.admin.module.business.quant.market.domain.dto.KlineFetchRe
 import net.lab1024.sa.admin.module.business.quant.market.domain.dto.QuantKlineDataResultDTO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncDetailEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantKlineSyncTaskEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDataQualityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.form.KlineQueryForm;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
@@ -66,7 +67,10 @@ class QuantDailyKlineSyncJobTest {
 
         when(taskDao.selectById(1L)).thenReturn(task);
         when(securityDao.selectList(any())).thenReturn(Collections.singletonList(security));
-        when(dataQualityDao.selectIncompleteSecurityIds()).thenReturn(Collections.singletonList(16L));
+        QuantDataQualityEntity quality = new QuantDataQualityEntity();
+        quality.setSecurityId(16L);
+        quality.setQualityStatus("MIDDLE_GAP");
+        when(dataQualityDao.selectListedQualities()).thenReturn(Collections.singletonList(quality));
         when(detailDao.selectRecentFailedOrRunningSecurityIds(any(Integer.class)))
                 .thenReturn(Collections.emptyList());
         doAnswer(invocation -> {
@@ -136,6 +140,21 @@ class QuantDailyKlineSyncJobTest {
 
         detail.setErrorMessage("no data for symbol");
         assertTrue(QuantDailyKlineSyncJob.retrySuggestion(detail).contains("行情"));
+    }
+
+    @Test
+    void retryPlanningShouldUseShortTailAndSkipNonRepairableStatuses() {
+        QuantDataQualityEntity missingLatest = new QuantDataQualityEntity();
+        missingLatest.setQualityStatus("MISSING_LATEST");
+        missingLatest.setMissingCount(2);
+        assertEquals(5, QuantDailyKlineSyncJob.retryRequestCount(missingLatest));
+
+        missingLatest.setMissingCount(20);
+        assertEquals(23, QuantDailyKlineSyncJob.retryRequestCount(missingLatest));
+        assertEquals(1500, QuantDailyKlineSyncJob.retryRequestCount(null));
+        assertTrue(!QuantDailyKlineSyncJob.retryableQualityStatus("INSUFFICIENT_HISTORY"));
+        assertTrue(!QuantDailyKlineSyncJob.retryableQualityStatus("NO_TRADING_CALENDAR"));
+        assertTrue(QuantDailyKlineSyncJob.retryableQualityStatus("MIDDLE_GAP"));
     }
 
     @Test
