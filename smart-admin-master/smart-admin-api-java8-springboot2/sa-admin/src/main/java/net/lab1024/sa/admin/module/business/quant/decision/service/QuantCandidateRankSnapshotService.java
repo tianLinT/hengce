@@ -133,7 +133,8 @@ public class QuantCandidateRankSnapshotService {
                     candidates.size(), selectedIds.size(), selectedIndustryCount,
                     selectedIndustryCounts.getOrDefault(industryKey(candidate), 0L).intValue(),
                     displayRanks.get(candidate.getSecurityId()), minimumAverageAmount20));
-            row.setObservationDays(candidate.getObservationDays());
+            row.setObservationDays(candidate.getObservationDays() == null
+                    ? 1 : Math.max(1, candidate.getObservationDays()));
             row.setStabilityStatus(candidate.getStabilityStatus());
             row.setInvalidationNote(candidate.getInvalidationReasons() == null ? null
                     : StringUtils.abbreviate(String.join("；", candidate.getInvalidationReasons()), 1000));

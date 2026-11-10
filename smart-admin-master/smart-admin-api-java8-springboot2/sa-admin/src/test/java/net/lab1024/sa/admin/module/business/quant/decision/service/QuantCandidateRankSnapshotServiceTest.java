@@ -171,6 +171,22 @@ class QuantCandidateRankSnapshotServiceTest {
     }
 
     @Test
+    void formalSnapshotMustAlsoDefaultMissingObservationDay() {
+        QuantCandidateVO candidate = candidate(1L, 1, "82.1", "79.2", "84.0");
+        candidate.setObservationDays(null);
+        when(snapshotDao.upsertBatch(anyList())).thenReturn(1);
+
+        assertTrue(service.save(0L, "VERSION:31", 31L, "STOCK", LocalDate.of(2026, 11, 9),
+                Collections.singletonList(candidate), Collections.singletonList(candidate), true, 4,
+                new BigDecimal("50000000")));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<QuantCandidateRankSnapshotEntity>> captor = ArgumentCaptor.forClass(List.class);
+        verify(snapshotDao).upsertBatch(captor.capture());
+        assertEquals(1, captor.getValue().get(0).getObservationDays());
+    }
+
+    @Test
     void rankingAuditMustReturnFrozenCrossSectionAndDiversificationEvidence() {
         LocalDate quoteDate = LocalDate.of(2026, 10, 28);
         QuantCandidateVO candidate = candidate(1L, 3, "82.1", "79.2", "84.0");
