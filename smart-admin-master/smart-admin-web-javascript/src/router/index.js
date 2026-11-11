@@ -118,6 +118,10 @@ export function buildRoutes(menuRouterList) {
     if (!e.path) {
       continue;
     }
+    // 目录菜单可能为了层级展示保留 path，但没有页面组件；不能把它注入为空白路由。
+    if (!e.frameFlag && !e.component) {
+      continue;
+    }
     if (e.deletedFlag && e.deletedFlag === true) {
       continue;
     }

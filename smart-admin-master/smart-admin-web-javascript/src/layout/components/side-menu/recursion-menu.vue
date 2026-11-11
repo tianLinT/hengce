@@ -16,27 +16,30 @@
     :theme="theme"
     :inlineCollapsed="collapsed"
   >
-    <template v-for="item in menuTree" :key="item.menuId">
-      <template v-if="item.visibleFlag && !item.disabledFlag">
-        <template v-if="$lodash.isEmpty(item.children)">
-          <a-menu-item :key="item.menuId" @click="turnToPage(item)">
-            <template #icon>
-              <component :is="$antIcons[item.icon]" />
-            </template>
-            {{ item.menuName }}
-          </a-menu-item>
-        </template>
-        <template v-else>
-          <SubMenu :menu-info="item" :key="item.menuId" @turnToPage="turnToPage" />
-        </template>
-      </template>
+    <template v-for="item in menuItems" :key="item.menuId">
+      <a-menu-item v-if="!item.flatChildren.length" :key="item.menuId" :disabled="Boolean(item.disabledFlag)" @click="turnToPage(item)">
+        <template v-if="antIcons[item.icon]" #icon><component :is="antIcons[item.icon]" /></template>
+        {{ item.menuName }}
+      </a-menu-item>
+      <a-sub-menu v-else :key="item.menuId" :disabled="Boolean(item.disabledFlag)">
+        <template v-if="antIcons[item.icon]" #icon><component :is="antIcons[item.icon]" /></template>
+        <template #title>{{ item.menuName }}</template>
+        <a-menu-item
+          v-for="leaf in item.flatChildren"
+          :key="leaf.menuId"
+          :disabled="Boolean(leaf.disabledFlag)"
+          @click="turnToPage(leaf)"
+        >
+          <template v-if="antIcons[leaf.icon]" #icon><component :is="antIcons[leaf.icon]" /></template>
+          {{ leaf.displayName }}
+        </a-menu-item>
+      </a-sub-menu>
     </template>
   </a-menu>
 </template>
 <script setup>
-  import { computed, ref, watch } from 'vue';
+  import { computed, getCurrentInstance, ref, watch } from 'vue';
   import { useRoute } from 'vue-router';
-  import SubMenu from './sub-menu.vue';
   import { router } from '/@/router/index';
   import { useAppConfigStore } from '/@/store/modules/system/app-config';
   import { useUserStore } from '/@/store/modules/system/user';
@@ -51,6 +54,24 @@
   });
 
   const menuTree = computed(() => useUserStore().getMenuTree || []);
+  const antIcons = getCurrentInstance()?.appContext.config.globalProperties.$antIcons || {};
+  // 保留一级目录，只把更深层目录折叠进叶子标题，避免递归 SubMenu 丢失上下文。
+  const menuItems = computed(() => menuTree.value
+    .filter((item) => item.visibleFlag)
+    .map((item) => ({ ...item, flatChildren: buildLeafItems(item.children || []) })));
+
+  function buildLeafItems(items = [], parentLabels = []) {
+    return items
+      .filter((item) => item.visibleFlag)
+      .flatMap((item) => {
+        const children = (item.children || []).filter((child) => child.visibleFlag);
+        if (children.length) {
+          return buildLeafItems(children, [...parentLabels, item.menuName]);
+        }
+        const label = parentLabels.length ? `${parentLabels.join(' / ')} / ${item.menuName}` : item.menuName;
+        return [{ ...item, displayName: label }];
+      });
+  }
 
   //展开的菜单
   let currentRoute = useRoute();
@@ -59,6 +80,9 @@
 
   // 页面跳转
   function turnToPage(menu) {
+    if (!menu?.path || (!menu.frameFlag && !menu.component)) {
+      return;
+    }
     useUserStore().deleteKeepAliveIncludes(menu.menuId.toString());
     router.push({ path: menu.path });
   }

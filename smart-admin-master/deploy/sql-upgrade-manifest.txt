@@ -15,3 +15,4 @@ quant_concept_constituent_sync_upgrade.sql
 20261028_quant_concept_sync_recovery_upgrade.sql
 20261029_quant_market_cap_snapshot_upgrade.sql
 20261030_quant_market_cap_backfill_perf_upgrade.sql
+20261111_quant_market_menu_route_repair.sql

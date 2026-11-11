@@ -14,35 +14,52 @@
       <span class="ant-menu">{{ topMenu.menuName }}</span>
     </div>
     <!-- 次级菜单展示 -->
-    <a-menu :selectedKeys="selectedKeys" :openKeys="openKeys" mode="inline">
-      <template v-for="item in topMenu.children" :key="item.menuId">
-        <template v-if="item.visibleFlag">
-          <template v-if="$lodash.isEmpty(item.children)">
-            <a-menu-item :key="item.menuId.toString()" @click="turnToPage(item)">
-              <template #icon v-if="item.icon">
-                <component :is="$antIcons[item.icon]" />
-              </template>
-              {{ item.menuName }}
-            </a-menu-item>
-          </template>
-          <template v-else>
-            <SubMenu :menu-info="item" :key="item.menuId" @turnToPage="turnToPage" />
-          </template>
-        </template>
-      </template>
-    </a-menu>
+    <a-menu :selectedKeys="selectedKeys" :openKeys="openKeys" :items="menuItems" mode="inline" @click="handleMenuClick" />
   </div>
 </template>
 <script setup>
-  import { ref } from 'vue';
+  import { computed, getCurrentInstance, h, ref } from 'vue';
   import { HOME_PAGE_NAME } from '/@/constants/system/home-const';
-  import SubMenu from './sub-menu.vue';
   import { router } from '/@/router';
   import menuEmitter from './side-expand-menu-mitt';
   import { useUserStore } from '/@/store/modules/system/user';
 
   // 选中的顶级菜单
   let topMenu = ref({});
+  const antIcons = getCurrentInstance()?.appContext.config.globalProperties.$antIcons || {};
+  const menuMap = computed(() => {
+    const result = new Map();
+    const collect = (items = []) => items.forEach((item) => {
+      result.set(String(item.menuId), item);
+      collect(item.children || []);
+    });
+    collect(topMenu.value.children || []);
+    return result;
+  });
+  const menuItems = computed(() => buildLeafItems(topMenu.value.children || []));
+
+  function toMenuItem(item, label = item.menuName) {
+    const iconComponent = antIcons[item.icon];
+    return {
+      key: item.menuId.toString(),
+      label,
+      disabled: Boolean(item.disabledFlag),
+      icon: iconComponent ? () => h(iconComponent) : undefined,
+    };
+  }
+
+  function buildLeafItems(items = [], parentLabels = []) {
+    return items
+      .filter((item) => item.visibleFlag)
+      .flatMap((item) => {
+        const children = (item.children || []).filter((child) => child.visibleFlag);
+        if (children.length) {
+          return buildLeafItems(children, [...parentLabels, item.menuName]);
+        }
+        const label = parentLabels.length ? `${parentLabels.join(' / ')} / ${item.menuName}` : item.menuName;
+        return [toMenuItem(item, label)];
+      });
+  }
   menuEmitter.on('selectTopMenu', onSelectTopMenu);
 
   // 监听选中顶级菜单事件
@@ -71,8 +88,15 @@
 
   // 页面跳转
   function turnToPage(route) {
+    if (!route?.path || (!route.frameFlag && !route.component)) {
+      return;
+    }
     useUserStore().deleteKeepAliveIncludes(route.menuId.toString());
     router.push({ name: route.menuId.toString() });
+  }
+
+  function handleMenuClick({ key }) {
+    turnToPage(menuMap.value.get(String(key)));
   }
 
   function goHome() {

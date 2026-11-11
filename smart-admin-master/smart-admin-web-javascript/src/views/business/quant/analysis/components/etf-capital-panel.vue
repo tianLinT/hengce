@@ -115,7 +115,7 @@
 </template>
 
 <script setup>
-  import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+  import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
   import { AuditOutlined, BankOutlined, FundProjectionScreenOutlined, LineChartOutlined, ReloadOutlined } from '@ant-design/icons-vue';
   import * as echarts from 'echarts';
   import { quantEtfCapitalApi } from '/@/api/business/quant/quant-etf-capital-api';
