@@ -163,9 +163,16 @@
   }
   async function openDetails(record) {
     if (!screen.value.snapshotCurrent || reviewingId.value != null) return;
+    const snapshotDate = screen.value.snapshotDate;
+    const snapshotCompletedTime = screen.value.snapshotCompletedTime;
     reviewingId.value = record.securityId;
     try {
       await quantApi.verifyCurrentPatternScreenRow(record.securityId);
+      if (!screen.value.snapshotCurrent || screen.value.snapshotDate !== snapshotDate
+          || screen.value.snapshotCompletedTime !== snapshotCompletedTime) {
+        error.value = '形态快照正在复核或已变化，请刷新结果后重试';
+        return;
+      }
       error.value = '';
       emit('open-kline', record);
     } catch (cause) { error.value = cause?.data?.msg || cause?.msg || '无法核对当前标的日K，请重新扫描后复核'; }
