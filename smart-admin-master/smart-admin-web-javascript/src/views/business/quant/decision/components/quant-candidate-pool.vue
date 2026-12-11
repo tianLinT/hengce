@@ -15,11 +15,47 @@
       <a-button @click="openForwardValidation"><BarChartOutlined />前向验证</a-button>
     </div>
 
+    <section class="recommendation-readiness" :class="`readiness-${String(recommendationReadiness.status || 'BLOCKED').toLowerCase()}`">
+      <div class="readiness-main">
+        <a-tag :color="recommendationReadinessColor">{{ recommendationReadiness.statusLabel || '推荐状态不可用' }}</a-tag>
+        <div>
+          <strong>{{ recommendationFormalAllowed ? '当前策略可生成正式候选' : '当前结果仅作研究观察' }}</strong>
+          <span>数据日 {{ recommendationReadiness.dataDate || '--' }} · 策略 {{ recommendationReadiness.strategyVersionName || '--' }} #{{ recommendationReadiness.strategyVersionId || '--' }}</span>
+        </div>
+      </div>
+      <div class="readiness-reasons">
+        <span v-for="reason in topReadinessReasons" :key="reason">{{ reason }}</span>
+        <span v-if="!topReadinessReasons.length">{{ recommendationFormalAllowed
+          ? '完整行情、同版本验证证据和模拟登记均已通过；仍需人工核对可成交性与组合风险。'
+          : '尚无可核验的正式推荐通过证据；当前保持研究观察，请等待门禁状态或查看完整扫描审计。' }}</span>
+      </div>
+      <div v-if="!recommendationFormalAllowed" class="readiness-next-step">下一步：{{ readinessNextStep }}</div>
+    </section>
+
+    <a-alert v-if="pool.generatedTime && recommendationFormalAllowed && !poolFormalAllowed" class="diagnostic-alert" type="warning" show-icon
+      :message="`现有列表为 ${pool.quoteDate || '未知数据日'} · 策略 #${pool.strategyVersionId || '--'} 的扫描结果，与当前正式就绪的数据日 ${recommendationReadiness.dataDate || '--'} · 策略 #${recommendationReadiness.strategyVersionId || '--'} 不一致。旧结果仅供研究观察，请重新扫描。`" />
+
+    <section class="candidate-first-view" aria-label="候选池当前状态">
+      <div><small>就绪状态</small><strong>{{ recommendationReadiness.statusLabel || '待检查' }}</strong></div>
+      <div><small>当前候选</small><strong>{{ pool.generatedTime ? filteredCandidates.length : '--' }} <em v-if="pool.generatedTime">/ {{ pool.candidates.length }} 只</em></strong></div>
+      <div><small>数据覆盖</small><strong>{{ pool.generatedTime ? formatPct(pool.coveragePct) : '--' }}</strong></div>
+      <div><small>当前动作</small><strong>{{ poolBuyGate.label }}</strong></div>
+    </section>
+
     <a-alert :type="pool.generatedTime && pool.fullMarketComparable === false ? 'warning' : 'info'" show-icon :message="pool.dataNote || '收盘筛选使用正式日K；盘中判断只对收盘预选结果进行实时临时复评。'" />
     <a-alert v-if="requestError" class="diagnostic-alert" type="error" show-icon :message="requestError">
       <template #action><a-button size="small" @click="scan">重新扫描</a-button></template>
     </a-alert>
-    <div v-if="pool.generatedTime" class="candidate-summary">
+    <a-alert v-if="emptyState && !loading" class="diagnostic-alert" :type="emptyState.type" show-icon :message="emptyState.title" :description="emptyState.description">
+      <template #action>
+        <a-button v-if="emptyState.action === 'RESET_FILTER'" size="small" @click="actionFilter = 'ALL'">查看全部</a-button>
+        <a-button v-else-if="emptyState.action === 'RELAX'" size="small" @click="resetFiltersAndScan">放宽条件并扫描</a-button>
+        <a-button v-else-if="emptyState.action === 'SCAN'" size="small" @click="scan">扫描候选</a-button>
+      </template>
+    </a-alert>
+    <details v-if="pool.generatedTime" class="candidate-audit-details">
+      <summary>完整扫描与排序审计 · {{ pool.scannedCount || 0 }} 只已扫描</summary>
+      <div class="candidate-summary">
       <span>扫描模式 <strong>{{ pool.mode === 'INTRADAY' ? (pool.intradayAvailable ? '盘中复评' : '盘中回退') : '收盘筛选' }}</strong></span>
       <span>收盘基准日 <strong>{{ pool.quoteDate || '--' }}</strong></span>
       <span>数据覆盖 <strong>{{ formatPct(pool.coveragePct) }}</strong><small>{{ pool.localDataSecurityCount || 0 }}/{{ pool.totalUniverseCount || 0 }}只</small></span>
@@ -32,10 +68,11 @@
       <span>最高推荐分 <strong>{{ highestRecommendationScore }}</strong></span>
       <span>最高旧总分 <strong>{{ pool.highestScore ?? '--' }}</strong></span>
       <span>稳定排序 <strong>{{ pool.rankingHistoryAvailable ? '历史可用' : '降级' }}</strong><small>{{ rankingMethodLabel(pool.rankingMethodVersion) }}</small></span>
+      <span>观察存储 <strong>{{ snapshotStorageLabel(pool.snapshotStorageType) }}</strong><small>{{ pool.snapshotStored ? '本次已记录' : (pool.snapshotStorageAvailable ? '本次无新增' : '存储不可用') }}</small></span>
       <span>多周期证据 <strong>{{ evidenceStatusLabel(pool.multiHorizonEvidenceStatus) }}</strong><small>{{ pool.multiHorizonEvidenceMethodVersion || '暂无协议版本' }}</small></span>
       <span>挑战者模型 <strong>{{ challengerPoolText }}</strong><small>{{ pool.challengerModelVersion || pool.challengerModelNote || '离线训练后人工导入' }}</small></span>
       <span>资金共振 <strong>{{ pool.fundFlowAvailable ? '已启用' : '暂不可用' }}</strong></span>
-      <span>买入门禁 <strong :class="pool.buyAllowed === false ? 'price-down' : ''">{{ pool.buyAllowed === false ? '仅观察' : '允许' }}</strong><small v-if="pool.buyBlockReason">{{ pool.buyBlockReason }}</small></span>
+      <span>买入门禁 <strong :class="poolBuyGate.color === 'orange' ? 'price-down' : ''">{{ poolBuyGate.label }}</strong><small>{{ poolBuyGate.label === '待检查' ? poolBuyGate.tip : (pool.buyBlockReason || poolBuyGate.tip) }}</small></span>
       <span>{{ pool.scanScope }}</span>
     </div>
 
@@ -47,6 +84,7 @@
       <a-tag>指标不足 {{ pool.insufficientMetricCount || 0 }}</a-tag>
       <a-tag>评分不足 {{ pool.belowScoreCount || 0 }}</a-tag>
     </div>
+    </details>
     <a-alert v-if="pool.generatedTime && diagnosticMessage" class="diagnostic-alert" type="warning" show-icon :message="diagnosticMessage" />
     <a-alert v-if="pool.generatedTime && industryDistributionMessage" class="diagnostic-alert" type="info" show-icon :message="industryDistributionMessage" />
     <section v-if="pool.generatedTime && (pool.recommendationActionNote || (pool.topWatchPoints || []).length)" class="recommendation-action-ribbon">
@@ -99,7 +137,9 @@
               <a-button size="small" type="link" @click="emit('analyze', item)">分析</a-button>
               <a-button size="small" type="link" @click="emit('open-kline', item)">K线</a-button>
               <a-button size="small" type="link" @click="emit('add-watchlist', item)">自选</a-button>
-              <a-button size="small" type="link" @click="openReviewAttribution(item)">复盘归因</a-button>
+              <a-tooltip :title="canReviewAttribution(item) ? '绑定当前正式候选快照和策略版本' : '研究观察只可记录复核进度；复盘归因仅对正式候选快照开放'">
+                <a-button size="small" type="link" :disabled="!canReviewAttribution(item)" @click="openReviewAttribution(item)">复盘归因</a-button>
+              </a-tooltip>
               <a-button size="small" @click="markReviewStatus(item, 'REVIEWED')">已复核</a-button>
               <a-button size="small" @click="markReviewStatus(item, 'WATCH')">继续观察</a-button>
               <a-button size="small" danger @click="markReviewStatus(item, 'SKIP')">暂不考虑</a-button>
@@ -155,6 +195,7 @@
             <div class="action-status-cell">
               <a-tag :color="actionStatusColor(record.recommendationActionStatus)">{{ record.recommendationActionLabel || actionStatusText(record.recommendationActionStatus) }}</a-tag>
               <small>{{ record.primaryPositiveSignal || '综合评分入池' }}</small>
+              <small v-if="record.buyBlockCode">下一步：{{ buyBlockNextStep(record.buyBlockCode) }}</small>
               <small>{{ record.manualReviewReadinessLabel || '待复核' }} {{ record.manualReviewReadinessScore ?? '--' }}</small>
             </div>
           </a-tooltip>
@@ -178,7 +219,8 @@
             <div class="stability-cell">
               <a-tag :color="confidenceColor(record.confidenceLevel)">{{ stabilityStatusText(record.stabilityStatus) }}</a-tag>
               <span>置信 {{ metricNumber(record.recommendationConfidence) }}%</span>
-              <small>观察{{ record.observationDays || 1 }}日 · {{ rankChangeText(record.rankChange) }}</small>
+              <small>连续{{ record.observationDays || 1 }}/{{ record.minimumStableObservationDays || 3 }}日 · {{ rankChangeText(record.rankChange) }}</small>
+              <small v-if="record.selectionBoundaryStatus !== 'NO_COMPETITIVE_CUTOFF'">边界 {{ signedScore(record.selectionBoundaryDistance) }} · {{ boundaryStatusText(record.selectionBoundaryStatus) }}</small>
             </div>
           </a-tooltip>
         </template>
@@ -203,7 +245,9 @@
         </template>
         <template v-else-if="column.dataIndex === 'closePrice'"><div class="price-cell"><span>{{ formatPrice(record.intraday ? record.currentPrice : record.closePrice) }}</span><small>{{ record.intraday ? '实时现价' : '收盘价' }}</small></div></template>
         <template v-else-if="['changePct', 'return20Pct'].includes(column.dataIndex)"><span :class="priceClass(record[column.dataIndex])">{{ signedPct(record[column.dataIndex]) }}</span></template>
-        <template v-else-if="column.dataIndex === 'factorScores'"><span class="factor-text">趋{{ record.trendScore }} · 动{{ record.momentumScore }} · 量{{ record.volumeScore }} · 风{{ record.riskScore }} · 财{{ record.fundamentalAvailable ? record.fundamentalScore : '--' }}</span></template>
+        <template v-else-if="column.dataIndex === 'factorScores'">
+          <a-tooltip :title="fundamentalEvidenceText(record)"><span class="factor-text">趋{{ record.trendScore }} · 动{{ record.momentumScore }} · 量{{ record.volumeScore }} · 风{{ record.riskScore }} · 财{{ record.fundamentalAvailable ? record.fundamentalScore : '--' }}</span></a-tooltip>
+        </template>
         <template v-else-if="column.dataIndex === 'entryRange'">{{ formatPrice(record.entryLow) }} - {{ formatPrice(record.entryHigh) }}</template>
         <template v-else-if="column.dataIndex === 'stopLoss'"><span class="price-down">{{ formatPrice(record.stopLoss) }}</span></template>
         <template v-else-if="column.dataIndex === 'targetPrice'"><span class="price-up">{{ formatPrice(record.targetPrice) }}</span></template>
@@ -214,9 +258,14 @@
           </a-tooltip>
         </template>
         <template v-else-if="column.dataIndex === 'riskLevel'"><a-tag :color="riskColor(record.riskLevel)">{{ record.riskLevel }}</a-tag></template>
+        <template v-else-if="column.dataIndex === 'tradabilityStatus'">
+          <a-tooltip :title="(record.tradabilityReasons || []).join('；') || '等待可交易性证据'">
+            <a-tag :color="tradabilityColor(record.tradabilityStatus)">{{ tradabilityText(record.tradabilityStatus) }}</a-tag>
+          </a-tooltip>
+        </template>
         <template v-else-if="column.dataIndex === 'buyAllowed'">
-          <a-tooltip :title="record.buyAllowed === false ? record.buyBlockReason : '新增买入门禁通过，可继续进入详细分析'">
-            <a-tag :color="record.buyAllowed === false ? 'orange' : 'green'">{{ record.buyAllowed === false ? '仅观察' : '可分析' }}</a-tag>
+          <a-tooltip :title="candidateBuyGate(record).label === '待检查' ? candidateBuyGate(record).tip : (record.buyBlockReason || candidateBuyGate(record).tip)">
+            <a-tag :color="candidateBuyGate(record).color">{{ candidateBuyGate(record).label }}</a-tag>
           </a-tooltip>
         </template>
         <template v-else-if="column.dataIndex === 'action'">
@@ -249,7 +298,7 @@
           </header>
           <p>{{ selectedCandidate.championChallengerComparison || selectedCandidate.challengerNote || '当前没有可用的挑战者预测。' }}</p>
           <div class="comparison-metrics">
-            <span>正式推荐分 <b>{{ metricNumber(selectedCandidate.recommendationScore) }}</b></span>
+            <span>{{ recommendationScoreLabel }} <b>{{ metricNumber(selectedCandidate.recommendationScore) }}</b></span>
             <span>正式状态 <b>{{ selectedCandidate.recommendationActionLabel || actionStatusText(selectedCandidate.recommendationActionStatus) }}</b></span>
             <span>挑战者20日超额 <b :class="priceClass(selectedCandidate.challengerPredictionPct)">{{ signedPct(selectedCandidate.challengerPredictionPct) }}</b></span>
             <span>挑战者置信 <b>{{ metricNumber(selectedCandidate.challengerConfidence) }}%</b></span>
@@ -270,6 +319,19 @@
             <li v-for="item in selectedCandidate.recommendationNextSteps" :key="item">{{ item }}</li>
           </ol>
         </section>
+        <section class="audit-section">
+          <header><strong>可交易性与有效期</strong><a-tag :color="tradabilityColor(selectedCandidate.tradabilityStatus)">{{ tradabilityText(selectedCandidate.tradabilityStatus) }}</a-tag></header>
+          <div class="audit-detail-grid">
+            <span>有效状态 <b>{{ validityText(selectedCandidate.recommendationValidityStatus) }}</b></span>
+            <span>评分基准日 <b>{{ selectedCandidate.recommendationValidFrom || selectedCandidate.quoteDate || '--' }}</b></span>
+            <span>有效至 <b>{{ selectedCandidate.recommendationValidThrough || '--' }}</b></span>
+            <span>公司行为 <b>{{ corporateActionText(selectedCandidate.corporateActionRiskStatus) }}</b></span>
+          </div>
+          <p>{{ selectedCandidate.recommendationValidityRule || '出现新行情或风险状态变化后需重新计算。' }}</p>
+          <ul v-if="(selectedCandidate.tradabilityReasons || []).length">
+            <li v-for="item in selectedCandidate.tradabilityReasons" :key="item">{{ item }}</li>
+          </ul>
+        </section>
         <a-divider orientation="left">推荐计算审计</a-divider>
         <a-spin :spinning="candidateAuditLoading">
           <a-alert v-if="candidateAuditNote" :type="candidateAudit ? (candidateAudit.auditComplete ? 'success' : 'warning') : 'info'"
@@ -288,9 +350,14 @@
               <span>评分日 <b>{{ candidateAudit.scoreDate || '--' }}</b></span>
               <span>数据截止 <b>{{ candidateAudit.dataCutoffDate || '--' }}</b></span>
               <span>有效期 <b>{{ candidateAudit.recommendationValidThrough || '--' }}</b></span>
+              <span>当前效力 <b>{{ validityText(candidateAudit.recommendationValidityStatus) }}</b></span>
+              <span>最新完整日 <b>{{ candidateAudit.latestCompletedTradingDate || '--' }}</b></span>
               <span>策略版本 <b>{{ candidateAudit.strategyVersionName || candidateAudit.strategyVersionId || '--' }}</b></span>
               <span>复权方式 <b>{{ candidateAudit.adjustType || '--' }}</b></span>
             </div>
+            <a-alert v-if="candidateAudit.recommendationValidityReason" class="audit-validity-alert"
+              :type="candidateAudit.recommendationValidityStatus === 'EXPIRED_NEW_CLOSE' ? 'warning' : candidateAudit.recommendationValidityStatus === 'VALID' ? 'success' : 'info'"
+              show-icon :message="candidateAudit.recommendationValidityReason" />
             <section class="audit-section">
               <header><strong>六因子贡献</strong><span>实际得分 / 实际满分 · 有效权重</span></header>
               <div class="audit-factor-grid">
@@ -311,6 +378,11 @@
                 <span>行业分散后入选 <b>{{ yesNo(candidateAudit.rankingAudit.selectedAfterDiversification) }}</b></span>
                 <span>展示排名 <b>{{ candidateAudit.rankingAudit.diversifiedDisplayRank || '--' }}</b></span>
                 <span>行业软上限 <b>{{ candidateAudit.rankingAudit.industryDiversifyCap || '未限制' }}</b></span>
+                <span>连续观察 <b>{{ candidateAudit.rankingAudit.observationDays || '--' }}/{{ candidateAudit.rankingAudit.minimumStableObservationDays || 3 }}日</b></span>
+                <span>连续性口径 <b>{{ candidateAudit.rankingAudit.continuityEvidenceStatus === 'CALENDAR_VERIFIED' ? '交易日历校验' : '历史降级估算' }}</b></span>
+                <span>入选边界分 <b>{{ metricNumber(candidateAudit.rankingAudit.selectionBoundaryScore) }}</b></span>
+                <span>距边界 <b>{{ signedScore(candidateAudit.rankingAudit.selectionBoundaryDistance) }}</b></span>
+                <span>边界状态 <b>{{ boundaryStatusText(candidateAudit.rankingAudit.selectionBoundaryStatus) }}</b></span>
               </div>
               <p>{{ candidateAudit.rankingAudit.rankingNote || candidateAudit.rankingAudit.diversificationNote || '暂无补充说明' }}</p>
             </section>
@@ -366,8 +438,8 @@
           <div><strong>{{ reviewAttributionItem.securityName }}</strong><span>{{ reviewAttributionItem.symbol }} · {{ reviewAttributionItem.industryName || '行业待补充' }}</span></div>
           <a-tag :color="reviewStatusColor(reviewStatus(reviewAttributionItem))">{{ reviewStatusText(reviewStatus(reviewAttributionItem)) }}</a-tag>
         </div>
-        <a-alert type="info" show-icon message="归因只用于研究复盘"
-          description="这里的人工结论不会修改正式推荐分、候选排序或风险门禁；请在结果可判断后按当时可获得的信息记录。" />
+        <a-alert type="info" show-icon message="归因绑定正式快照，但只用于研究复盘"
+          :description="`本次将绑定评分日 ${reviewAttributionQuoteDate || '--'}、策略版本 ${reviewAttributionStrategyVersionId || '--'} 的正式候选快照；不会修改正式推荐分、候选排序、因子权重或风险门禁。`" />
         <section>
           <label>复盘结论</label>
           <a-radio-group v-model:value="reviewAttributionForm.reviewOutcome" button-style="solid">
@@ -460,6 +532,7 @@
                   <a-button size="small" type="link" @click="emit('analyze', reviewExceptionRecord(item))">详细分析</a-button>
                   <a-button size="small" type="link" @click="emit('open-kline', reviewExceptionRecord(item))">K线</a-button>
                   <a-button size="small" type="link" @click="emit('add-watchlist', reviewExceptionRecord(item))">加自选</a-button>
+                  <a-button size="small" type="link" @click="openReviewAttribution(reviewExceptionRecord(item))">复盘归因</a-button>
                 </footer>
               </article>
             </div>
@@ -498,6 +571,8 @@
                   <a-tag color="green">有效 {{ record.effectiveCount || 0 }}</a-tag>
                   <a-tag color="orange">弱势 {{ record.weakSelectedCount || 0 }}</a-tag>
                   <a-tag :color="record.missedStrongCount ? 'red' : 'default'">人工漏选 {{ record.missedStrongCount || 0 }}</a-tag>
+                  <a-tag color="blue">正式归因 {{ record.formalReviewCount || 0 }}</a-tag>
+                  <a-tag v-if="record.excludedUnboundReviewCount" color="default">排除旧记录 {{ record.excludedUnboundReviewCount }}</a-tag>
                 </div>
               </template>
               <template v-else-if="column.dataIndex === 'drivers'">
@@ -508,6 +583,30 @@
                   <span v-if="!(record.effectiveIndustries || []).length && !(record.weakIndustries || []).length">等待成熟样本</span>
                 </div>
               </template>
+            </template>
+            <template #expandedRowRender="{ record }">
+              <div v-if="(record.reviewDimensions || []).length" class="review-dimension-grid">
+                <article v-for="item in record.reviewDimensions"
+                  :key="`${item.dimensionType}-${item.dimensionValue}`">
+                  <header>
+                    <a-tag>{{ attributionDimensionText(item.dimensionType) }}</a-tag>
+                    <strong>{{ item.dimensionLabel }}</strong>
+                  </header>
+                  <div>
+                    <span>归因 <b>{{ item.reviewCount || 0 }}</b></span>
+                    <span>成熟 <b>{{ item.maturedCount || 0 }}</b></span>
+                    <span>命中 <b>{{ formatPct(item.hitRatePct) }}</b></span>
+                    <span>平均超额 <b :class="priceClass(item.averageExcessPct)">{{ signedPct(item.averageExcessPct) }}</b></span>
+                  </div>
+                  <footer>
+                    <span>正确 {{ item.correctCount || 0 }}</span>
+                    <span>错误 {{ item.incorrectCount || 0 }}</span>
+                    <span>漏选 {{ item.missedCount || 0 }}</span>
+                    <span>待判断 {{ item.undeterminedCount || 0 }}</span>
+                  </footer>
+                </article>
+              </div>
+              <a-empty v-else :image="null" description="本周期暂无已绑定正式快照的人工归因" />
             </template>
           </a-table>
         </section>
@@ -592,15 +691,15 @@
 </template>
 
 <script setup>
-  import { computed, reactive, ref } from 'vue';
+  import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref } from 'vue';
   import { BarChartOutlined, DownloadOutlined, LineChartOutlined, ReloadOutlined, ScanOutlined } from '@ant-design/icons-vue';
   import { quantCandidateApi } from '/@/api/business/quant/quant-candidate-api';
   import { quantDecisionApi } from '/@/api/business/quant/quant-decision-api';
   import { smartSentry } from '/@/lib/smart-sentry';
   import { message } from 'ant-design-vue';
   import {
-    actionStatusColor, actionStatusText, crossSectionStatusColor, crossSectionStatusText,
-    driftStatusColor, driftStatusText, runPreservingRequest, validateReviewAttribution,
+    actionStatusColor, actionStatusText, buyBlockNextStep, crossSectionStatusColor, crossSectionStatusText,
+    driftStatusColor, driftStatusText, formalCandidateAllowed, formalCandidateSnapshotAllowed, buyGateDisplay, runPreservingRequest, validateReviewAttribution,
   } from '/@/views/business/quant/shared/quant-status';
 
   const emit = defineEmits(['analyze', 'open-kline', 'add-watchlist']);
@@ -608,6 +707,14 @@
   const requestError = ref('');
   const minAverageAmountWan = ref(0);
   const actionFilter = ref('ALL');
+  const recommendationReadiness = reactive({
+    status: 'BLOCKED', statusLabel: '正在检查推荐状态', displayMode: 'RESEARCH_OBSERVATION',
+    formalRecommendationAllowed: false, dataDate: '', strategyVersionId: undefined,
+    strategyVersionName: '', strategyValidationStatus: '', blockingReasons: [], nextActions: [],
+  });
+  let readinessRequestVersion = 0;
+  let readinessRefreshTimer;
+  let lastReadinessCheckAt = 0;
   const reviewMarks = reactive({});
   const reviewDetails = reactive({});
   const reviewStorageAvailable = ref(undefined);
@@ -631,8 +738,12 @@
     { value: 'GATE_INSUFFICIENT', label: '门禁不足' },
   ];
   const reviewAttributionNeedsReason = computed(() => ['INCORRECT', 'MISSED'].includes(reviewAttributionForm.reviewOutcome));
+  const reviewAttributionQuoteDate = computed(() => reviewAttributionItem.value?.formalQuoteDate
+    || reviewAttributionItem.value?.quoteDate || pool.quoteDate);
+  const reviewAttributionStrategyVersionId = computed(() => reviewAttributionItem.value?.formalStrategyVersionId
+    || (reviewAttributionItem.value?.formalSnapshotCandidate ? forwardSummary.value.strategyVersionId : pool.strategyVersionId));
   const form = reactive({ mode: 'CLOSE', securityType: 'STOCK', minScore: 50, limit: 20 });
-  const pool = reactive({ mode: 'CLOSE', quoteDate: '', realtimeQuoteTime: '', generatedTime: '', totalUniverseCount: 0, localDataSecurityCount: 0, coveragePct: 0, fullMarketComparable: false, scannedCount: 0, qualifiedCount: 0, closeQualifiedCount: 0, realtimeRequestedCount: 0, realtimeAvailableCount: 0, realtimeDelayedCount: 0, intradayAvailable: false, insufficientHistoryCount: 0, staleQuoteCount: 0, excludedNameCount: 0, lowLiquidityCount: 0, insufficientMetricCount: 0, belowScoreCount: 0, highestScore: undefined, fundFlowAvailable: false, scanScope: '', dataNote: '', diagnostics: [], multiHorizonEvidenceStatus: 'MISSING', multiHorizonEvidenceMethodVersion: '', multiHorizonEvidenceNote: '', buyAllowed: true, buyBlockReason: '', researchReadyCount: undefined, watchWaitCount: undefined, evidenceBlockedCount: undefined, riskBlockedCount: undefined, dataBlockedCount: undefined, actionableCount: undefined, recommendationActionNote: '', topWatchPoints: [], candidates: [] });
+  const pool = reactive({ mode: 'CLOSE', quoteDate: '', strategyVersionId: null, realtimeQuoteTime: '', generatedTime: '', totalUniverseCount: 0, localDataSecurityCount: 0, coveragePct: 0, fullMarketComparable: false, scannedCount: 0, qualifiedCount: 0, closeQualifiedCount: 0, realtimeRequestedCount: 0, realtimeAvailableCount: 0, realtimeDelayedCount: 0, intradayAvailable: false, insufficientHistoryCount: 0, staleQuoteCount: 0, excludedNameCount: 0, lowLiquidityCount: 0, insufficientMetricCount: 0, belowScoreCount: 0, highestScore: undefined, fundFlowAvailable: false, scanScope: '', dataNote: '', diagnostics: [], rankingHistoryAvailable: false, snapshotStorageType: 'NONE', snapshotStored: false, snapshotStorageAvailable: false, multiHorizonEvidenceStatus: 'MISSING', multiHorizonEvidenceMethodVersion: '', multiHorizonEvidenceNote: '', buyAllowed: null, buyBlockReason: '', researchReadyCount: undefined, watchWaitCount: undefined, evidenceBlockedCount: undefined, riskBlockedCount: undefined, dataBlockedCount: undefined, actionableCount: undefined, recommendationActionNote: '', topWatchPoints: [], candidates: [] });
   const forwardVisible = ref(false);
   const candidateEvidenceVisible = ref(false);
   const selectedCandidate = ref(null);
@@ -688,6 +799,7 @@
     { title: '参考买入区间', dataIndex: 'entryRange', width: 150, align: 'right' }, { title: '止损', dataIndex: 'stopLoss', width: 90, align: 'right' },
     { title: '目标', dataIndex: 'targetPrice', width: 90, align: 'right' }, { title: '20日日均额', dataIndex: 'averageAmount20', width: 115, align: 'right' },
     { title: '资金板块共振', dataIndex: 'capitalFlowStatus', width: 140 }, { title: '波动风险', dataIndex: 'riskLevel', width: 90 },
+    { title: '可交易性', dataIndex: 'tradabilityStatus', width: 110 },
     { title: '买入状态', dataIndex: 'buyAllowed', width: 110 }, { title: '操作', dataIndex: 'action', width: 260, fixed: 'right' },
   ];
   const diagnosticMessage = computed(() => (pool.diagnostics || []).join('；'));
@@ -697,6 +809,23 @@
     return '未导入';
   });
   const highestRecommendationScore = computed(() => metricNumber(pool.candidates?.[0]?.recommendationScore));
+  const recommendationFormalAllowed = computed(() => formalCandidateAllowed(recommendationReadiness));
+  const poolFormalAllowed = computed(() => formalCandidateSnapshotAllowed(recommendationReadiness, pool));
+  const poolBuyGate = computed(() => buyGateDisplay(pool.buyAllowed, { hasResult: Boolean(pool.generatedTime), loading: loading.value, failed: Boolean(requestError.value), formalAllowed: poolFormalAllowed.value }));
+  function candidateBuyGate(item) { return buyGateDisplay(item?.buyAllowed, { hasResult: Boolean(pool.generatedTime), loading: loading.value, failed: Boolean(requestError.value), formalAllowed: poolFormalAllowed.value, parentAllowed: pool.buyAllowed }); }
+  const recommendationScoreLabel = computed(() => poolFormalAllowed.value ? '正式推荐分' : '研究观察分');
+  const recommendationReadinessColor = computed(() => ({
+    FORMAL_READY: 'green', PAPER_ONLY: 'blue', WAITING_DATA: 'orange',
+    WAITING_VALIDATION: 'orange', RESEARCH_ONLY: 'purple', BLOCKED: 'red',
+  })[recommendationReadiness.status] || 'default');
+  const topReadinessReasons = computed(() => (recommendationReadiness.blockingReasons || []).slice(0, 3));
+  const readinessNextStep = computed(() => ({
+    WAITING_DATA: '先检查正式日K覆盖与数据质量，再重新扫描。',
+    WAITING_VALIDATION: '查看同版本因子验证及前向证据，不满足时继续观察。',
+    PAPER_ONLY: '核对模拟登记与人工审核状态。',
+    RESEARCH_ONLY: '当前配置仅供研究观察，查看正式策略版本状态。',
+    BLOCKED: '展开下方审计并核对具体阻断项；门禁未通过前不生成正式候选。',
+  })[recommendationReadiness.status] || '等待后端返回可核验的正式推荐状态。');
   const actionableCandidateCount = computed(() => actionCount('RESEARCH_READY') + actionCount('WATCH_WAIT'));
   const blockedCandidateCount = computed(() => (pool.evidenceBlockedCount ?? actionCount('EVIDENCE_BLOCKED'))
     + (pool.riskBlockedCount ?? actionCount('RISK_BLOCKED')) + (pool.dataBlockedCount ?? actionCount('DATA_BLOCKED')));
@@ -760,12 +889,25 @@
     if (!industryStats.value.length) return '';
     const top = industryStats.value.slice(0, 5).map((item) => `${industryNameOf(item)}${industryCount(item)}只`).join('、');
     const capText = pool.industryDiversified ? `；同一行业优先上限${pool.industryDiversifyCap || '--'}只` : '';
-    return `已按后端正式推荐分排序；行业分布：${top}${capText}`;
+    return `已按后端${poolFormalAllowed.value ? '正式推荐分' : '研究观察分'}排序；行业分布：${top}${capText}`;
   });
-  const emptyDescription = computed(() => {
-    if (!pool.generatedTime) return '调整条件后扫描本地日K候选池';
-    return pool.diagnostics?.[0] || '当前条件没有候选';
+  const emptyState = computed(() => {
+    if (requestError.value || loading.value || filteredCandidates.value.length) return null;
+    if (!pool.generatedTime) return { type: 'info', title: '尚未扫描候选', description: '使用当前条件扫描已完成的本地日K，再查看候选与阻断原因。', action: 'SCAN' };
+    if (pool.candidates.length && actionFilter.value !== 'ALL') return { type: 'info', title: '当前分层筛选无结果', description: '本次扫描有候选，但所选行动分层为空；可先查看全部候选。', action: 'RESET_FILTER' };
+    if (Number(pool.coveragePct || 0) < 90 || Number(pool.localDataSecurityCount || 0) === 0) return { type: 'warning', title: '行情数据覆盖不足', description: `本次覆盖${formatPct(pool.coveragePct)}；请先检查正式日K与数据质量，再重新扫描。`, action: null };
+    if (Number(pool.qualifiedCount || 0) === 0 && (Number(form.minScore || 0) > 50 || Number(minAverageAmountWan.value || 0) > 0)) return { type: 'info', title: '筛选条件可能过严', description: '没有标的同时达到当前评分与成交额条件；可先用最低评分50、成交额0排查。', action: 'RELAX' };
+    if (Number(pool.evidenceBlockedCount || 0) > 0 || recommendationReadiness.status === 'WAITING_VALIDATION') return { type: 'warning', title: '验证证据尚未通过', description: topReadinessReasons.value.join('；') || '查看因子配置和前向验证状态；现有结果仅作研究观察。', action: null };
+    if (Number(pool.riskBlockedCount || 0) > 0 || Number(pool.dataBlockedCount || 0) > 0) return { type: 'warning', title: '候选被风险或数据门禁阻断', description: '请展开完整扫描审计核对风险与数据阻断数量。', action: null };
+    return { type: 'info', title: '本次确无符合条件的候选', description: '扫描已完成，当前条件下没有可展示标的；可查看完整审计和稍后更新的正式日K。', action: null };
   });
+  const emptyDescription = computed(() => emptyState.value?.title || '当前没有候选');
+  function resetFiltersAndScan() {
+    form.minScore = 50;
+    minAverageAmountWan.value = 0;
+    actionFilter.value = 'ALL';
+    scan();
+  }
 
   async function scan() {
     if (loading.value) return;
@@ -779,16 +921,80 @@
     );
     try {
       if (currentRequestVersion === scanRequestVersion && result.ok) {
-        Object.assign(pool, result.data || {});
+        Object.assign(pool, { buyAllowed: null, buyBlockReason: '', strategyVersionId: null, quoteDate: '' }, result.data || {});
+        await loadRecommendationReadiness();
         await loadReviewMarks();
       }
       if (currentRequestVersion === scanRequestVersion && !result.ok) {
         smartSentry.captureError(result.cause);
-        requestError.value = result.message;
+        requestError.value = candidateScanFailureMessage(result.cause, result.message);
       }
     } finally {
       if (currentRequestVersion === scanRequestVersion) loading.value = false;
     }
+  }
+  function candidateScanFailureMessage(cause, fallback) {
+    const raw = String(cause?.data?.msg || cause?.response?.data?.msg || cause?.message || '').trim();
+    if (/timeout|ECONNABORTED/i.test(raw) || cause?.code === 'ECONNABORTED') {
+      return '全市场候选扫描超过180秒，请确认后端未同时执行数据同步后再重试；上一次结果已保留。';
+    }
+    if (/Network Error|网络连接|Failed to fetch/i.test(raw)) {
+      return '候选扫描无法连接后端服务，请确认后端已启动并加载最新代码；上一次结果已保留。';
+    }
+    // 只展示后端明确返回的业务提示，异常类名、SQL和堆栈仍保留在开发日志中。
+    if (raw && raw.length <= 160 && !/(Exception|\bSQL\b|\borg\.|\bjava\.|\bat\s+\S+\()/i.test(raw)) {
+      return `候选扫描失败：${raw}`;
+    }
+    return fallback;
+  }
+  async function loadRecommendationReadiness() {
+    const currentRequestVersion = ++readinessRequestVersion;
+    lastReadinessCheckAt = Date.now();
+    Object.assign(recommendationReadiness, {
+      status: 'BLOCKED', statusLabel: '正在检查推荐状态', displayMode: 'RESEARCH_OBSERVATION',
+      formalRecommendationAllowed: false,
+      dataDate: '', strategyVersionId: undefined, strategyVersionName: '', strategyValidationStatus: '',
+      blockingReasons: [], nextActions: [],
+    });
+    try {
+      const result = await quantCandidateApi.readiness();
+      if (currentRequestVersion !== readinessRequestVersion) return;
+      const data = result?.data;
+      if (!data || typeof data.status !== 'string' || typeof data.formalRecommendationAllowed !== 'boolean') {
+        throw new Error('推荐就绪接口缺少必要状态字段');
+      }
+      Object.assign(recommendationReadiness, {
+        dataDate: '', strategyVersionId: undefined, strategyVersionName: '', strategyValidationStatus: '',
+        blockingReasons: [], nextActions: [],
+      }, data);
+    } catch (error) {
+      if (currentRequestVersion !== readinessRequestVersion) return;
+      Object.assign(recommendationReadiness, {
+        status: 'BLOCKED', statusLabel: '推荐状态不可用', displayMode: 'RESEARCH_OBSERVATION',
+        formalRecommendationAllowed: false,
+        dataDate: '', strategyVersionId: undefined, strategyVersionName: '', strategyValidationStatus: '',
+        blockingReasons: ['无法读取正式推荐门禁，候选分只能按研究观察展示'],
+        nextActions: [],
+      });
+      smartSentry.captureError(error);
+    }
+  }
+  function refreshReadinessIfVisible() {
+    if (document.visibilityState === 'visible' && Date.now() - lastReadinessCheckAt >= 30000) loadRecommendationReadiness();
+  }
+  function startReadinessRefresh() {
+    if (readinessRefreshTimer) return;
+    readinessRefreshTimer = window.setInterval(refreshReadinessIfVisible, 5 * 60 * 1000);
+    window.addEventListener('focus', refreshReadinessIfVisible);
+    document.addEventListener('visibilitychange', refreshReadinessIfVisible);
+    refreshReadinessIfVisible();
+  }
+  function stopReadinessRefresh() {
+    if (!readinessRefreshTimer) return;
+    window.clearInterval(readinessRefreshTimer);
+    readinessRefreshTimer = undefined;
+    window.removeEventListener('focus', refreshReadinessIfVisible);
+    document.removeEventListener('visibilitychange', refreshReadinessIfVisible);
   }
   function industryNameOf(item) { return item?.industryName || item?.[0] || '行业待补充'; }
   function industryCount(item) { return Number(item?.qualifiedCount ?? item?.count ?? item?.[1] ?? 0); }
@@ -799,9 +1005,20 @@
   }
   function metricNumber(value) { return value == null ? '--' : Number(value).toFixed(1); }
   function metricFour(value) { return value == null ? '--' : Number(value).toFixed(4); }
-  function rankingMethodLabel(value) { return ({ MULTI_HORIZON_STABILITY_V1: '多周期稳定 V1', MULTI_HORIZON_STABILITY_V2: '多周期稳定 V2', MULTI_HORIZON_STABILITY_V3: '合格证据稳定 V3' })[value] || value || '旧排序'; }
+  function rankingMethodLabel(value) { return ({ MULTI_HORIZON_STABILITY_V1: '多周期稳定 V1', MULTI_HORIZON_STABILITY_V2: '多周期稳定 V2', MULTI_HORIZON_STABILITY_V3: '合格证据稳定 V3', MULTI_HORIZON_STABILITY_V4: '连续边界稳定 V4' })[value] || value || '旧排序'; }
+  function snapshotStorageLabel(value) { return ({ FORMAL_CANDIDATE: '正式候选快照', RESEARCH_OBSERVATION: '研究观察快照', NONE: '不保存' })[value] || '状态未知'; }
   function evidenceStatusLabel(value) { return ({ AVAILABLE: '已通过并参与排序', UNQUALIFIED: '验证未通过', MISSING: '尚未生成', INCOMPATIBLE: '协议不兼容', INVALID: '结果无效', ERROR: '读取失败', SIMULATION: '模拟不读取' })[value] || '状态未知'; }
-  function stabilityStatusText(value) { return ({ STABLE: '相对稳定', OBSERVING: '观察中', RANK_JUMP: '排名跳变', HORIZON_DIVERGED: '周期分歧', NEGATIVE_EVIDENCE: '证据偏弱', EVIDENCE_MISSING: '证据不足' })[value] || '待观察'; }
+  function stabilityStatusText(value) { return ({ STABLE: '相对稳定', OBSERVING: '观察中', BOUNDARY_NEAR: '边界观察', RANK_JUMP: '排名跳变', HORIZON_DIVERGED: '周期分歧', NEGATIVE_EVIDENCE: '证据偏弱', EVIDENCE_MISSING: '证据不足' })[value] || '待观察'; }
+  function boundaryStatusText(value) { return ({ CLEAR_ABOVE: '明显高于边界', NEAR_BOUNDARY: '接近入选边界', DIVERSIFIED_BELOW_BOUNDARY: '行业分散补位', BELOW_BOUNDARY: '低于入选边界', NO_COMPETITIVE_CUTOFF: '全部达标' })[value] || '待计算'; }
+  function fundamentalStatusText(value) {
+    return ({ AVAILABLE: '完整可用', PARTIAL_AVAILABLE: '部分可用', MISSING_REPORT: '缺少已披露财报', INSUFFICIENT_FINANCIAL_METRICS: '金融口径指标不足', INSUFFICIENT_ORDINARY_METRICS: '普通企业指标不足', NOT_APPLICABLE_SECURITY: '非股票不适用', CONFIG_DISABLED: '策略未启用' })[value] || '基本面状态未知';
+  }
+  function fundamentalEvidenceText(record) {
+    const coverage = record.fundamentalCoveragePct == null ? '--' : `${Number(record.fundamentalCoveragePct).toFixed(2)}%`;
+    const weights = `${record.effectiveFundamentalWeight ?? 0}/${record.configuredFundamentalWeight ?? 0}`;
+    const reason = record.fundamentalUnavailableReason ? `；${record.fundamentalUnavailableReason}` : '';
+    return `基本面：${fundamentalStatusText(record.fundamentalDataStatus)}；指标覆盖 ${coverage}；有效/配置权重 ${weights}${reason}`;
+  }
   function confidenceColor(value) { return ({ HIGH: 'green', MEDIUM: 'blue', LOW: 'orange' })[value] || 'default'; }
   function challengerColor(value) { return ({ POSITIVE: 'red', NEUTRAL: 'blue', NEGATIVE: 'green' })[value] || 'default'; }
   function challengerDirectionText(value) { return ({ POSITIVE: '相对偏强', NEUTRAL: '中性', NEGATIVE: '相对偏弱' })[value] || '观察'; }
@@ -813,7 +1030,11 @@
   }
   function reviewStorageKey() { return `hengce:candidate-review:${pool.quoteDate || 'unknown'}:${form.securityType || 'ALL'}`; }
   function reviewDetailStorageKey() { return `${reviewStorageKey()}:attribution`; }
-  function reviewMarkKey(item) { return String(item?.securityId || item?.symbol || 'unknown'); }
+  function reviewMarkKey(item) {
+    const securityKey = String(item?.securityId || item?.symbol || 'unknown');
+    const itemDate = item?.formalQuoteDate || item?.quoteDate;
+    return itemDate && itemDate !== pool.quoteDate ? `${itemDate}:${securityKey}` : securityKey;
+  }
   function loadLocalReviewMarks() {
     Object.keys(reviewMarks).forEach((key) => delete reviewMarks[key]);
     Object.keys(reviewDetails).forEach((key) => delete reviewDetails[key]);
@@ -854,6 +1075,12 @@
           errorReasonCodes: item.errorReasonCodes || [],
           errorReasonLabels: item.errorReasonLabels || [],
           reviewNote: item.reviewNote || '',
+          formalSnapshotBound: item.formalSnapshotBound === true,
+          formalSnapshotId: item.formalSnapshotId,
+          formalStrategyVersionId: item.formalStrategyVersionId,
+          formalSelectedFlag: item.formalSelectedFlag,
+          attributionScope: item.attributionScope || 'RESEARCH_PROGRESS',
+          bindingNote: item.bindingNote || '',
         };
       });
     } catch (error) {
@@ -873,18 +1100,20 @@
   }
   function reviewStatus(item) { return reviewMarks[reviewMarkKey(item)] || 'UNREVIEWED'; }
   function reviewDetail(item) { return reviewDetails[reviewMarkKey(item)] || {}; }
-  function manualReviewPayload(item, status, detail = reviewDetail(item)) {
+  function manualReviewPayload(item, status, detail = reviewDetail(item), includeAttribution = true) {
     return {
-      quoteDate: pool.quoteDate,
-      securityType: form.securityType,
+      quoteDate: item.formalQuoteDate || item.quoteDate || pool.quoteDate,
+      securityType: item.securityType || form.securityType,
       securityId: item.securityId,
+      strategyVersionId: item.formalStrategyVersionId
+        || (item.formalSnapshotCandidate ? forwardSummary.value.strategyVersionId : pool.strategyVersionId),
       symbol: item.symbol,
       securityName: item.securityName,
       industryName: item.industryName,
       reviewStatus: status,
       reviewNote: detail.reviewNote,
-      reviewOutcome: detail.reviewOutcome,
-      errorReasonCodes: detail.errorReasonCodes || [],
+      reviewOutcome: includeAttribution ? detail.reviewOutcome : undefined,
+      errorReasonCodes: includeAttribution ? (detail.errorReasonCodes || []) : undefined,
       recommendationActionStatus: item.recommendationActionStatus,
       manualReviewReadinessScore: item.manualReviewReadinessScore,
       rank: item.rank,
@@ -903,7 +1132,7 @@
       return;
     }
     try {
-      await quantCandidateApi.saveManualReview(manualReviewPayload(item, status));
+      await quantCandidateApi.saveManualReview(manualReviewPayload(item, status, {}, false));
       reviewStorageAvailable.value = true;
       reviewStorageNote.value = '已保存到后端复核台账，可跨设备继续复核';
       message.success(`${item.securityName || item.symbol} 已保存：${reviewStatusText(status)}`);
@@ -918,7 +1147,21 @@
   function reviewStatusColor(status) { return ({ REVIEWED: 'green', WATCH: 'orange', SKIP: 'default', UNREVIEWED: 'blue' })[status] || 'blue'; }
   function reviewOutcomeText(outcome) { return ({ CORRECT: '正确推荐', INCORRECT: '错误推荐', MISSED: '漏选', UNDETERMINED: '不可判断' })[outcome] || '未归因'; }
   function reviewOutcomeColor(outcome) { return ({ CORRECT: 'green', INCORRECT: 'red', MISSED: 'orange', UNDETERMINED: 'default' })[outcome] || 'default'; }
+  function canReviewAttribution(item) {
+    return item?.formalSnapshotCandidate === true
+      || (pool.snapshotStorageType === 'FORMAL_CANDIDATE' && pool.snapshotStored === true);
+  }
   function openReviewAttribution(item) {
+    if (!canReviewAttribution(item)) {
+      message.warning('当前记录是研究观察，不是正式候选快照；只能记录复核进度，不能计入正式复盘归因');
+      return;
+    }
+    const strategyVersionId = item?.formalStrategyVersionId
+      || (item?.formalSnapshotCandidate ? forwardSummary.value.strategyVersionId : pool.strategyVersionId);
+    if (!strategyVersionId) {
+      message.warning('当前正式候选缺少策略版本，无法安全绑定复盘归因');
+      return;
+    }
     const detail = reviewDetail(item);
     reviewAttributionItem.value = item;
     reviewAttributionForm.reviewOutcome = detail.reviewOutcome || 'UNDETERMINED';
@@ -941,33 +1184,39 @@
       reviewNote: reviewAttributionForm.reviewNote?.trim() || '',
     };
     const key = reviewMarkKey(item);
-    const status = reviewStatus(item) === 'UNREVIEWED' ? 'REVIEWED' : reviewStatus(item);
-    reviewDetails[key] = detail;
-    reviewMarks[key] = status;
-    saveReviewMarks();
-    if (!pool.quoteDate || reviewStorageAvailable.value === false) {
-      reviewAttributionVisible.value = false;
-      message.success(`${item.securityName || item.symbol} 的复盘归因已本地暂存`);
-      return;
-    }
+    const currentStatus = item.reviewStatus || reviewStatus(item);
+    const status = currentStatus === 'UNREVIEWED' ? 'REVIEWED' : currentStatus;
     reviewAttributionSaving.value = true;
     try {
-      await quantCandidateApi.saveManualReview(manualReviewPayload(item, status, detail));
+      const response = await quantCandidateApi.saveManualReview(manualReviewPayload(item, status, detail));
+      const saved = response?.data || {};
+      reviewDetails[key] = {
+        ...detail,
+        formalSnapshotBound: saved.formalSnapshotBound === true,
+        formalSnapshotId: saved.formalSnapshotId,
+        formalStrategyVersionId: saved.formalStrategyVersionId,
+        formalSelectedFlag: saved.formalSelectedFlag,
+        attributionScope: saved.attributionScope,
+        bindingNote: saved.bindingNote,
+      };
+      reviewMarks[key] = status;
+      if ((item.formalQuoteDate || item.quoteDate || pool.quoteDate) === pool.quoteDate) saveReviewMarks();
       reviewStorageAvailable.value = true;
-      reviewStorageNote.value = '已保存到后端复核台账，可跨设备继续复核';
+      reviewStorageNote.value = '正式快照归因已保存到后端台账，仅作为研究证据';
       reviewAttributionVisible.value = false;
-      message.success(`${item.securityName || item.symbol} 的复盘归因已保存`);
+      message.success(`${item.securityName || item.symbol} 的复盘归因已绑定正式快照`);
     } catch (error) {
       smartSentry.captureError(error);
-      reviewStorageAvailable.value = false;
-      reviewStorageNote.value = '后端复核台账保存失败，本次已本地暂存；请确认V40 SQL是否执行';
-      reviewAttributionVisible.value = false;
-      message.warning(`${item.securityName || item.symbol} 后端保存失败，归因已本地暂存`);
+      const errorMessage = String(error?.data?.msg || error?.response?.data?.msg || error?.message || '').trim();
+      message.error(errorMessage || `${item.securityName || item.symbol} 未能绑定正式快照，本次归因未保存`);
     } finally {
       reviewAttributionSaving.value = false;
     }
   }
   function attributionNames(items) { return (items || []).map((item) => `${item.name}(${item.count})`).join('、'); }
+  function attributionDimensionText(type) {
+    return ({ MARKET_ENV: '市场环境', INDUSTRY: '行业', MARKET_CAP: '评分日市值', STRATEGY_VERSION: '策略版本', ERROR_REASON: '错误原因' })[type] || type;
+  }
   function openCandidateEvidence(record) {
     selectedCandidate.value = record;
     candidateEvidenceVisible.value = true;
@@ -1061,8 +1310,17 @@
       人工复核就绪度: item.manualReviewReadinessScore ?? '',
       人工复核标签: item.manualReviewReadinessLabel || '',
       本地复核状态: reviewStatusText(reviewStatus(item)),
-      买入状态: item.buyAllowed === false ? '仅观察' : '可进入分析',
+      买入状态: candidateBuyGate(item).label,
       风控原因: item.buyBlockReason || '',
+      可交易状态: tradabilityText(item.tradabilityStatus),
+      可交易证据: (item.tradabilityReasons || []).join('；'),
+      推荐有效状态: validityText(item.recommendationValidityStatus),
+      推荐有效起始: item.recommendationValidFrom || '',
+      推荐有效截止: item.recommendationValidThrough || '',
+      推荐失效规则: item.recommendationValidityRule || '',
+      公司行为风险: corporateActionText(item.corporateActionRiskStatus),
+      最近公司行为日期: item.upcomingCorporateActionDate || '',
+      最近公司行为类型: item.upcomingCorporateActionType || '',
       推荐分: item.recommendationScore,
       横截面原始分: item.rawRecommendationScore,
       多周期证据分: item.multiHorizonScore,
@@ -1073,9 +1331,14 @@
       挑战者模型版本: item.challengerModelVersion,
       稳定状态: stabilityStatusText(item.stabilityStatus),
       观察天数: item.observationDays,
+      最低稳定观察日: item.minimumStableObservationDays,
+      连续性证据: item.continuityEvidenceStatus === 'CALENDAR_VERIFIED' ? '交易日历校验' : '历史降级估算',
       上次排名: item.previousRank,
       排名变化: item.rankChange,
       换手惩罚: item.turnoverPenalty,
+      入选边界分: item.selectionBoundaryScore,
+      距入选边界: item.selectionBoundaryDistance,
+      入选边界状态: boundaryStatusText(item.selectionBoundaryStatus),
       失效原因: (item.invalidationReasons || []).join('；'),
       旧绝对分: item.absoluteScore ?? item.totalScore,
       市场分位: formatPercentile(item.marketPercentile),
@@ -1094,7 +1357,12 @@
       动量因子: item.momentumScore,
       量价因子: item.volumeScore,
       风险因子: item.riskScore,
-      基本面因子: item.fundamentalScore ?? 0,
+      基本面因子: item.fundamentalAvailable ? item.fundamentalScore : '--',
+      基本面数据状态: fundamentalStatusText(item.fundamentalDataStatus),
+      基本面不可用原因: item.fundamentalUnavailableReason || '',
+      基本面指标覆盖率: item.fundamentalCoveragePct == null ? '--' : `${Number(item.fundamentalCoveragePct).toFixed(2)}%`,
+      基本面有效权重: item.effectiveFundamentalWeight ?? 0,
+      基本面配置权重: item.configuredFundamentalWeight ?? 0,
       参考买入区间: `${formatPrice(item.entryLow)} - ${formatPrice(item.entryHigh)}`,
       止损价: formatPrice(item.stopLoss),
       目标价: formatPrice(item.targetPrice),
@@ -1169,6 +1437,18 @@
   function priceClass(value) { return Number(value) > 0 ? 'price-up' : Number(value) < 0 ? 'price-down' : ''; }
   function levelColor(level) { return level === '重点关注' ? 'red' : level === '参考买入' ? 'volcano' : level === '仅观察' ? 'default' : 'orange'; }
   function riskColor(level) { return level === '较低' ? 'green' : level === '较高' ? 'red' : 'orange'; }
+  function tradabilityText(status) {
+    return ({ TRADABLE: '可交易', NO_TRADE: '无成交', LIMIT_UP_CLOSED: '涨停封板', LIMIT_DOWN_CLOSED: '跌停封板', PRICE_DEVIATED: '价格已偏离', CORPORATE_ACTION_RISK: '公司行为风险' })[status] || '待核验';
+  }
+  function tradabilityColor(status) {
+    return status === 'TRADABLE' ? 'green' : status ? 'red' : 'default';
+  }
+  function validityText(status) {
+    return ({ VALID: '当前仍有效', EXPIRED_NEW_CLOSE: '新收盘后已失效', UNKNOWN: '无法确认', VALID_UNTIL_NEXT_CLOSE: '下个收盘前有效', INTRADAY_ONLY: '仅当前盘中快照', INVALIDATED: '已失效' })[status] || '待核验';
+  }
+  function corporateActionText(status) {
+    return ({ CLEAR: '未来5日无已披露事件', WARNING: '有事件需关注', BLOCKED: '重大事件阻断', UNAVAILABLE: '证据不可用' })[status] || '待核验';
+  }
   function manualReviewOutcomeColor(status) { return ({ POSITIVE: 'green', WATCH: 'orange', NEGATIVE: 'red', INSUFFICIENT: 'default' })[status] || 'default'; }
   function reviewExceptionRecord(item) {
     return {
@@ -1179,6 +1459,11 @@
       industryName: item.industryName,
       rank: item.rankNo,
       recommendationScore: item.recommendationScore,
+      reviewStatus: item.reviewStatus,
+      quoteDate: item.quoteDate,
+      formalQuoteDate: item.quoteDate,
+      formalSnapshotCandidate: true,
+      formalStrategyVersionId: forwardSummary.value.strategyVersionId,
     };
   }
   function trialStatusText(status) { return ({ EMPTY: '等待快照', OBSERVING: '观察中', PARTIAL: '部分成熟', COMPLETED: '已完成' })[status] || '待判断'; }
@@ -1204,11 +1489,37 @@
       forwardFillLoading.value = false;
     }
   }
+  onMounted(startReadinessRefresh);
+  onActivated(startReadinessRefresh);
+  onDeactivated(stopReadinessRefresh);
+  onUnmounted(stopReadinessRefresh);
 </script>
 
 <style scoped lang="less">
   .candidate-pool { min-width: 0; border: 1px solid #e4eaf1; border-radius: 14px; padding: 14px; background: linear-gradient(180deg, #ffffff, #fbfcfe); box-shadow: 0 10px 24px rgba(21, 35, 52, 0.06); }
   .candidate-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border: 1px solid #edf2f7; border-radius: 12px; margin-bottom: 12px; padding: 12px; background: #fbfdff; }
+  .candidate-first-view { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 0 0 12px; }
+  .candidate-first-view > div { min-width: 0; padding: 12px 14px; border: 1px solid #e5edf5; border-radius: 10px; background: #f8fbff; }
+  .candidate-first-view small { display: block; color: #718096; }
+  .candidate-first-view strong { display: block; margin-top: 3px; color: #183153; font-size: 16px; overflow-wrap: anywhere; }
+  .candidate-first-view em { color: #78889b; font-size: 12px; font-style: normal; font-weight: 400; }
+  .candidate-audit-details { margin: 10px 0; border: 1px solid #e5edf5; border-radius: 10px; background: #fff; }
+  .candidate-audit-details > summary { padding: 10px 14px; color: #31527a; cursor: pointer; font-weight: 600; }
+  .candidate-audit-details > .candidate-summary, .candidate-audit-details > .candidate-diagnostics { margin: 0 12px 12px; }
+  .readiness-next-step { margin-top: 8px; color: #536985; font-size: 12px; }
+  @media (max-width: 900px) { .candidate-first-view { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .recommendation-readiness { margin-bottom: 12px; padding: 12px 14px; border: 1px solid #e6ebf1; border-left: 4px solid #8b95a3; border-radius: 10px; background: #fafbfc; }
+  .readiness-formal_ready { border-left-color: #168f63; background: #f6fffb; }
+  .readiness-research_only { border-left-color: #722ed1; background: #fbf7ff; }
+  .readiness-waiting_data, .readiness-waiting_validation { border-left-color: #d48806; background: #fffaf0; }
+  .readiness-paper_only { border-left-color: #1677ff; background: #f5faff; }
+  .readiness-blocked { border-left-color: #cf1322; background: #fff7f7; }
+  .readiness-main { display: flex; align-items: center; gap: 12px; }
+  .readiness-main > div { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
+  .readiness-main strong { color: #263142; font-size: 15px; }
+  .readiness-main span { color: #707780; font-size: 12px; }
+  .readiness-reasons { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
+  .readiness-reasons span { padding: 4px 8px; border-radius: 6px; color: #5f6670; background: rgba(255,255,255,.85); font-size: 12px; }
   .candidate-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(126px, 1fr)); gap: 10px; min-height: 46px; margin: 12px 0; color: #707780; font-size: 12px; }
   .candidate-summary span { border: 1px solid #e7edf3; border-radius: 12px; padding: 10px 12px; background: linear-gradient(180deg, #fff, #fbfcfe); box-shadow: 0 6px 14px rgba(21,35,52,.035); }
   .candidate-summary strong { display: block; margin-top: 4px; color: #1f2329; font-size: 17px; font-weight: 650; }
@@ -1419,6 +1730,13 @@
   .attribution-counts { display: flex; flex-wrap: wrap; gap: 3px; }
   .attribution-counts :deep(.ant-tag) { margin: 0; }
   .attribution-drivers { display: flex; flex-direction: column; gap: 2px; color: #66717e; font-size: 11px; line-height: 1.45; }
+  .review-dimension-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; padding: 8px 0; }
+  .review-dimension-grid article { min-width: 0; padding: 10px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; }
+  .review-dimension-grid header { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .review-dimension-grid header strong { overflow: hidden; color: #334155; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+  .review-dimension-grid article > div { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px 10px; margin-top: 8px; color: #7b8490; font-size: 11px; }
+  .review-dimension-grid article > div span { display: flex; justify-content: space-between; gap: 6px; }
+  .review-dimension-grid footer { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; color: #94a3b8; font-size: 10px; }
   .two-week-trial { margin: 0 0 16px; padding: 14px 0; border-top: 1px solid #e4e9ef; border-bottom: 1px solid #e4e9ef; }
   .completed-trial { border-top: 0; padding-top: 0; }
   .two-week-trial > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }

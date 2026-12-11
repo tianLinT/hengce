@@ -18,8 +18,12 @@ import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantCandid
 import net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantCandidateVO;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantDailyQuoteEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantSecurityEntity;
+import net.lab1024.sa.admin.module.business.quant.market.domain.entity.QuantCorporateActionEntity;
 import net.lab1024.sa.admin.module.business.quant.market.domain.vo.RealtimeQuoteVO;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantCorporateActionDao;
+import net.lab1024.sa.admin.module.business.quant.market.dao.QuantTradeCalendarDao;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantDataQualityService;
+import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketRuleService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantMarketService;
 import net.lab1024.sa.admin.module.business.quant.market.service.QuantSecurityStatusHistoryService;
 import net.lab1024.sa.admin.module.business.quant.monitor.domain.vo.QuantRiskGateResult;
@@ -69,6 +73,9 @@ public class QuantCandidateService {
     private static final long FLOW_CACHE_MILLIS = 60_000L;
     private static final BigDecimal FULL_MARKET_COVERAGE_PCT = new BigDecimal("80");
     private static final BigDecimal ONE_HUNDRED = new BigDecimal("100");
+    private static final BigDecimal INTRADAY_INVALIDATION_PCT = new BigDecimal("5.00");
+    private static final int CORPORATE_ACTION_LOOKAHEAD_DAYS = 5;
+    private static final BigDecimal NEAR_SELECTION_BOUNDARY_POINTS = new BigDecimal("1.50");
 
     @Resource
     private QuantCandidateDao quantCandidateDao;
@@ -89,6 +96,10 @@ public class QuantCandidateService {
     @Resource
     private QuantCandidateRankSnapshotService candidateRankSnapshotService;
     @Resource
+    private QuantResearchCandidateSnapshotService researchCandidateSnapshotService;
+    @Resource
+    private QuantRecommendationReadinessService recommendationReadinessService;
+    @Resource
     private QuantMlInferenceService mlInferenceService;
     @Resource
     private QuantRiskGateService riskGateService;
@@ -96,6 +107,12 @@ public class QuantCandidateService {
     private QuantDataQualityService quantDataQualityService;
     @Resource
     private QuantMarketService quantMarketService;
+    @Resource
+    private QuantCorporateActionDao corporateActionDao;
+    @Resource
+    private QuantMarketRuleService quantMarketRuleService = new QuantMarketRuleService();
+    @Resource
+    private QuantTradeCalendarDao quantTradeCalendarDao;
     @Resource
     private QuantSecurityStatusHistoryService securityStatusHistoryService = new QuantSecurityStatusHistoryService();
     @Resource
@@ -134,13 +151,14 @@ public class QuantCandidateService {
         QuantFactorConfigEntity scoringConfig = fixedConfig == null ? factorConfigService.getConfig() : fixedConfig;
         String factorConfigFingerprint = QuantFactorConfigFingerprint.of(scoringConfig);
         Long snapshotOwnerId = ownerIdOverride == null ? requestOwnerId() : ownerIdOverride;
+        boolean systemSnapshotContext = ownerIdOverride != null && ownerIdOverride == 0L;
 
         QuantRiskGateResult gateResult = null;
         if (fixedConfig == null && riskGateService != null) {
             QuantRiskGateService.EvaluationSnapshot gateSnapshot = ownerIdOverride == null
                     ? riskGateService.evaluateCurrent("FACTOR_VERSION", activeVersionId)
                     : riskGateService.evaluate(snapshotOwnerId, "FACTOR_VERSION", activeVersionId, false);
-            gateResult = gateSnapshot.getResult();
+            gateResult = gateSnapshot == null ? null : gateSnapshot.getResult();
         }
 
         LocalDate completedDate = quantDataQualityService.latestCompletedTradingDate();
@@ -213,6 +231,8 @@ public class QuantCandidateService {
                     factorConfigFingerprint));
         }
 
+        attachUpcomingCorporateActions(evaluated, completedDate);
+
         List<QuantCandidateVO> closeCandidates = evaluated.stream()
                 .filter(item -> item.closeMetrics.getScore() >= minScore)
                 .map(this::buildCloseCandidate)
@@ -249,24 +269,40 @@ public class QuantCandidateService {
         QuantCandidateEvidenceService.LoadResult evidenceLoad = fixedConfig == null
                 ? (candidateEvidenceService == null
                     ? QuantCandidateEvidenceService.LoadResult.missing("候选证据服务不可用")
-                    : candidateEvidenceService.load(activeVersionId, securityType, completedDate))
+                    : candidateEvidenceService.load(activeVersionId, securityType, completedDate,
+                            factorConfigFingerprint))
                 : QuantCandidateEvidenceService.LoadResult.simulation();
         boolean rankingHistoryAvailable = true;
+        boolean snapshotStored = false;
+        boolean snapshotStorageAvailable = true;
+        String snapshotStorageType = fixedConfig == null
+                ? (systemSnapshotContext ? "FORMAL_CANDIDATE" : "RESEARCH_OBSERVATION") : "NONE";
         String strategyKey = activeVersionId == null ? "CURRENT" : "VERSION:" + activeVersionId;
         if (fixedConfig == null) {
             QuantFactorConfigEntity rankingConfig = scoringConfig;
             FactorLayerValidationResultVO validation = evidenceLoad.getValidation();
-            QuantCandidateRankSnapshotService.HistoryResult history = candidateRankSnapshotService == null
-                    ? new QuantCandidateRankSnapshotService.HistoryResult(Collections.emptyMap(), false)
-                    : candidateRankSnapshotService.load(snapshotOwnerId, strategyKey, securityType, completedDate,
-                    qualified.stream().map(QuantCandidateVO::getSecurityId).filter(item -> item != null)
-                            .collect(Collectors.toList()));
+            List<Long> historySecurityIds = qualified.stream().map(QuantCandidateVO::getSecurityId)
+                    .filter(item -> item != null).collect(Collectors.toList());
+            QuantCandidateRankSnapshotService.HistoryResult history;
+            if (systemSnapshotContext) {
+                history = candidateRankSnapshotService == null
+                        ? new QuantCandidateRankSnapshotService.HistoryResult(Collections.emptyMap(), false)
+                        : candidateRankSnapshotService.load(0L, strategyKey, securityType, completedDate,
+                        historySecurityIds);
+            } else {
+                history = researchCandidateSnapshotService == null
+                        ? new QuantCandidateRankSnapshotService.HistoryResult(Collections.emptyMap(), false)
+                        : researchCandidateSnapshotService.load(snapshotOwnerId, strategyKey, securityType,
+                        completedDate, historySecurityIds);
+            }
             rankingHistoryAvailable = history.isStorageAvailable();
+            snapshotStorageAvailable = history.isStorageAvailable();
             if (validation == null) {
                 preserveCrossSectionRanking(qualified);
             } else {
                 stabilityResult = candidateRankingStabilityEngine.rank(
-                        qualified, rankingConfig, validation, history.getHistories(), fullMarketComparable);
+                        qualified, rankingConfig, validation, history.getHistories(), fullMarketComparable,
+                        loadRecentRankingTradingDates(completedDate));
             }
         } else {
             for (QuantCandidateVO candidate : qualified) {
@@ -286,15 +322,30 @@ public class QuantCandidateService {
         int qualifiedCount = qualified.size();
         int industryCap = industryDiversifyCap(limit, securityType);
         List<QuantCandidateVO> resultList = pickIndustryDiversifiedCandidates(qualified, limit, industryCap);
+        applySelectionBoundary(qualified, resultList, limit);
         int selectedIndustryCount = countSelectedIndustries(resultList);
         List<QuantCandidateIndustryStatsVO> industryStats = buildIndustryStats(qualified, resultList);
         for (int i = 0; i < resultList.size(); i++) resultList.get(i).setRank(i + 1);
-        if (fixedConfig == null && candidateRankSnapshotService != null && "CLOSE".equals(mode)
-                && fullMarketComparable && "AVAILABLE".equals(evidenceLoad.getStatus())) {
-            rankingHistoryAvailable = candidateRankSnapshotService.save(
-                    snapshotOwnerId, strategyKey, activeVersionId, securityType,
-                    completedDate, qualified, resultList, fullMarketComparable, industryCap,
-                    minAverageAmount) && rankingHistoryAvailable;
+        if (fixedConfig == null && "CLOSE".equals(mode) && fullMarketComparable) {
+            if (systemSnapshotContext && candidateRankSnapshotService != null
+                    && gateResult != null && gateResult.isBuyAllowed()
+                    && "AVAILABLE".equals(evidenceLoad.getStatus())
+                    && formalSnapshotAllowed(activeVersionId, completedDate)) {
+                boolean saved = candidateRankSnapshotService.save(
+                        0L, strategyKey, activeVersionId, securityType,
+                        completedDate, qualified, resultList, fullMarketComparable, industryCap,
+                        minAverageAmount);
+                snapshotStored = saved && !qualified.isEmpty();
+                snapshotStorageAvailable = saved && snapshotStorageAvailable;
+                rankingHistoryAvailable = saved && rankingHistoryAvailable;
+            } else if (!systemSnapshotContext && researchCandidateSnapshotService != null) {
+                boolean saved = researchCandidateSnapshotService.save(snapshotOwnerId, strategyKey,
+                        activeVersionId, securityType, completedDate, qualified, resultList,
+                        evidenceLoad.getStatus());
+                snapshotStored = saved && !qualified.isEmpty();
+                snapshotStorageAvailable = saved && snapshotStorageAvailable;
+                rankingHistoryAvailable = saved && rankingHistoryAvailable;
+            }
         }
 
         if (!fullMarketComparable) {
@@ -339,6 +390,9 @@ public class QuantCandidateService {
         result.setIndustryStats(industryStats);
         result.setRankingMethodVersion(QuantCandidateRankingStabilityEngine.METHOD_VERSION);
         result.setRankingHistoryAvailable(rankingHistoryAvailable);
+        result.setSnapshotStorageType(snapshotStorageType);
+        result.setSnapshotStored(snapshotStored);
+        result.setSnapshotStorageAvailable(snapshotStorageAvailable);
         result.setStrategyVersionId(activeVersionId);
         result.setMultiHorizonEvidenceStatus(evidenceLoad.getStatus());
         result.setMultiHorizonEvidenceMethodVersion(evidenceLoad.getMethodVersion());
@@ -368,7 +422,9 @@ public class QuantCandidateService {
             result.getDiagnostics().add(0, evidenceLoad.getNote() + "；当前缺少至少两个有效的5/10/20日验证周期，候选分未做多周期调整");
         }
         if (fixedConfig == null && !rankingHistoryAvailable) {
-            result.getDiagnostics().add(0, "候选排名历史不可用，连续性和换手判断已降级；请执行20260829候选排名快照增量SQL");
+            result.getDiagnostics().add(0, systemSnapshotContext
+                    ? "正式候选排名历史不可用，连续性和换手判断已降级；请核对20260829正式候选快照升级SQL"
+                    : "研究观察历史不可用，连续性和换手判断已降级；请先执行20261107研究候选快照升级SQL并确认当前用户已登录");
         }
         if (fixedConfig == null && stabilityResult.isMultiHorizonAvailable()) {
             result.getDiagnostics().add(0, "已使用" + evidenceLoad.getMethodVersion()
@@ -390,7 +446,7 @@ public class QuantCandidateService {
                 result.getDiagnostics().add(0, intraday.delayedCount + "只实时行情延迟或时间无效，未参与盘中复评");
             }
         }
-        applyPoolBuyGate(result, resultList, gateResult);
+        applyPoolBuyGate(result, resultList, gateResult, fixedConfig != null);
         applyEvidenceQualificationGate(result, resultList, fixedConfig, evidenceLoad);
         applyRecommendationActionStatus(resultList);
         applyLayeredEvidence(result, resultList);
@@ -413,10 +469,24 @@ public class QuantCandidateService {
 
     private Long requestOwnerId() {
         try {
-            Long ownerId = AdminRequestUtil.getRequestUserId();
-            return ownerId == null ? 0L : ownerId;
+            return AdminRequestUtil.getRequestUserId();
         } catch (Exception ignored) {
-            return 0L;
+            return null;
+        }
+    }
+
+    /** 正式表必须同时满足统一就绪度，且版本和数据日都与本次扫描一致。 */
+    private boolean formalSnapshotAllowed(Long activeVersionId, LocalDate completedDate) {
+        if (recommendationReadinessService == null || activeVersionId == null || completedDate == null) return false;
+        try {
+            net.lab1024.sa.admin.module.business.quant.decision.domain.vo.QuantRecommendationReadinessVO readiness =
+                    recommendationReadinessService.current();
+            return Boolean.TRUE.equals(readiness.getFormalRecommendationAllowed())
+                    && activeVersionId.equals(readiness.getStrategyVersionId())
+                    && completedDate.equals(readiness.getDataDate());
+        } catch (Exception e) {
+            log.warn("formal candidate readiness check failed; formal snapshot skipped", e);
+            return false;
         }
     }
     /**
@@ -468,6 +538,7 @@ public class QuantCandidateService {
         candidate.setScoreChange(0);
         candidate.setIntraday(false);
         candidate.setDelayedFlag(false);
+        applyCandidateTradability(candidate, item, null);
         return candidate;
     }
 
@@ -546,6 +617,7 @@ public class QuantCandidateService {
             candidate.setScoreChange(metrics.getScore() - item.closeMetrics.getScore());
             candidate.setIntraday(true);
             candidate.setDelayedFlag(Boolean.TRUE.equals(realtime.getDelayedFlag()));
+            applyCandidateTradability(candidate, item, realtime);
             candidate.getReasons().add(0, "盘中临时评分" + metrics.getScore() + "分，上一收盘评分"
                     + item.closeMetrics.getScore() + "分；收盘后需重新确认");
             result.candidates.add(candidate);
@@ -648,6 +720,60 @@ public class QuantCandidateService {
             }
         }
         return result;
+    }
+
+    private List<LocalDate> loadRecentRankingTradingDates(LocalDate completedDate) {
+        if (completedDate == null || quantTradeCalendarDao == null) return Collections.emptyList();
+        try {
+            List<LocalDate> dates = quantTradeCalendarDao.selectRecentTradingDatesThroughDate(completedDate, 6);
+            return dates == null ? Collections.emptyList() : dates;
+        } catch (RuntimeException exception) {
+            log.warn("候选连续观察交易日历读取失败，降级为历史出现次数: {}", exception.getMessage());
+            return Collections.emptyList();
+        }
+    }
+
+    private void applySelectionBoundary(List<QuantCandidateVO> qualified,
+                                        List<QuantCandidateVO> selected,
+                                        int limit) {
+        if (qualified == null || qualified.isEmpty()) return;
+        int safeLimit = Math.max(0, Math.min(limit, qualified.size()));
+        if (safeLimit == 0) return;
+        if (qualified.size() <= safeLimit) {
+            for (QuantCandidateVO candidate : qualified) {
+                candidate.setSelectionBoundaryStatus("NO_COMPETITIVE_CUTOFF");
+            }
+            return;
+        }
+        BigDecimal boundary = decimal(qualified.get(safeLimit - 1).getRecommendationScore());
+        Set<Long> selectedIds = selected == null ? Collections.emptySet() : selected.stream()
+                .filter(item -> item != null && item.getSecurityId() != null)
+                .map(QuantCandidateVO::getSecurityId).collect(Collectors.toSet());
+        for (QuantCandidateVO candidate : qualified) {
+            BigDecimal distance = decimal(candidate.getRecommendationScore()).subtract(boundary)
+                    .setScale(2, RoundingMode.HALF_UP);
+            candidate.setSelectionBoundaryScore(boundary.setScale(2, RoundingMode.HALF_UP));
+            candidate.setSelectionBoundaryDistance(distance);
+            boolean selectedCandidate = candidate.getSecurityId() != null && selectedIds.contains(candidate.getSecurityId());
+            if (distance.abs().compareTo(NEAR_SELECTION_BOUNDARY_POINTS) <= 0) {
+                candidate.setSelectionBoundaryStatus("NEAR_BOUNDARY");
+                addBoundaryWarning(candidate, "距入选边界仅" + distance.abs() + "分，需继续观察排名稳定性");
+                if ("STABLE".equals(candidate.getStabilityStatus())) candidate.setStabilityStatus("BOUNDARY_NEAR");
+            } else if (distance.signum() > 0) {
+                candidate.setSelectionBoundaryStatus("CLEAR_ABOVE");
+            } else if (selectedCandidate) {
+                candidate.setSelectionBoundaryStatus("DIVERSIFIED_BELOW_BOUNDARY");
+                addBoundaryWarning(candidate, "因行业分散进入展示，稳定推荐分低于全量Top-" + safeLimit
+                        + "边界" + distance.abs() + "分");
+            } else {
+                candidate.setSelectionBoundaryStatus("BELOW_BOUNDARY");
+            }
+        }
+    }
+
+    private void addBoundaryWarning(QuantCandidateVO candidate, String message) {
+        if (!candidate.getInvalidationReasons().contains(message)) candidate.getInvalidationReasons().add(message);
+        if (!candidate.getRisks().contains(message)) candidate.getRisks().add(0, message);
     }
 
     private int industryDiversifyCap(int limit, String securityType) {
@@ -844,6 +970,11 @@ public class QuantCandidateService {
         result.setIntraday(false);
         result.setDelayedFlag(false);
         result.setFundamentalAvailable(metrics.isFundamentalAvailable());
+        result.setFundamentalDataStatus(metrics.getFundamentalDataStatus());
+        result.setFundamentalUnavailableReason(metrics.getFundamentalUnavailableReason());
+        result.setFundamentalCoveragePct(metrics.getFundamentalCoveragePct());
+        result.setConfiguredFundamentalWeight(metrics.getConfiguredFundamentalWeight());
+        result.setEffectiveFundamentalWeight(metrics.getEffectiveFundamentalWeight());
         result.setTrendScore(factorScore(metrics, "TREND"));
         result.setTrendMaxScore(factorMaxScore(metrics, "TREND"));
         result.setMomentumScore(factorScore(metrics, "MOMENTUM"));
@@ -860,6 +991,14 @@ public class QuantCandidateService {
         int riskMaxScore = factorMaxScore(metrics, "RISK");
         double riskRatio = riskMaxScore == 0 ? 0 : (double) result.getRiskScore() / riskMaxScore;
         result.setRiskLevel(riskRatio >= 0.8 ? "较低" : riskRatio >= 0.5 ? "中等" : "较高");
+        result.setTradabilityStatus("TRADABLE");
+        result.getTradabilityReasons().add("评分日存在有效OHLC、成交量和成交额");
+        result.getTradabilityReasons().add("近20日日均成交额" + formatAmountForDiagnostic(averageAmount20));
+        result.setRecommendationValidFrom(latest.getTradeDate());
+        result.setRecommendationValidThrough(latest.getTradeDate());
+        result.setRecommendationValidityStatus("VALID_UNTIL_NEXT_CLOSE");
+        result.setRecommendationValidityRule("仅对当前评分数据有效；出现新收盘K线、价格偏离基准收盘5%或风险状态变化后必须重新计算");
+        result.setCorporateActionRiskStatus("CLEAR");
         BigDecimal atr = metrics.getAtr14() == null ? latest.getClosePrice().multiply(new BigDecimal("0.03")) : metrics.getAtr14();
         result.setEntryLow(price(latest.getClosePrice().subtract(atr.multiply(new BigDecimal("0.50")))));
         result.setEntryHigh(price(latest.getClosePrice().add(atr.multiply(new BigDecimal("0.25")))));
@@ -871,9 +1010,15 @@ public class QuantCandidateService {
                 + "，量价" + result.getVolumeScore() + "/" + factorMaxScore(metrics, "VOLUME"));
         if (metrics.isFundamentalAvailable()) {
             result.getReasons().add("基本面" + result.getFundamentalScore() + "/" + factorMaxScore(metrics, "FUNDAMENTAL")
-                    + "，仅使用" + metrics.getFinancialDisclosureDate() + "前已公开财报");
+                    + "，指标覆盖" + metrics.getFundamentalCoveragePct() + "%"
+                    + "，有效权重" + metrics.getEffectiveFundamentalWeight() + "/"
+                    + metrics.getConfiguredFundamentalWeight() + "，仅使用"
+                    + metrics.getFinancialDisclosureDate() + "前已公开财报");
         } else if (factorMaxScore(metrics, "FUNDAMENTAL") == 0) {
-            result.getReasons().add("无可用财报或ETF不适用，基本面权重已自动回配技术因子，不作零分惩罚");
+            result.getReasons().add((metrics.getFundamentalUnavailableReason() == null
+                    ? "基本面不适用或不可用" : metrics.getFundamentalUnavailableReason())
+                    + "，基本面有效权重0/" + metrics.getConfiguredFundamentalWeight()
+                    + "，已自动回配技术因子，不作零分惩罚");
         }
         if (flow != null) {
             result.setStrongFlowSector(flow.sectorName);
@@ -897,19 +1042,149 @@ public class QuantCandidateService {
         return result;
     }
 
-    private void applyPoolBuyGate(CandidatePoolVO pool, List<QuantCandidateVO> candidates, QuantRiskGateResult gateResult) {
-        boolean allowed = gateResult == null || gateResult.isBuyAllowed();
+    private void attachUpcomingCorporateActions(List<CandidateEvaluation> evaluated, LocalDate scoreDate) {
+        if (evaluated == null || evaluated.isEmpty() || scoreDate == null) return;
+        if (corporateActionDao == null) {
+            evaluated.forEach(item -> item.corporateActionEvidenceAvailable = false);
+            return;
+        }
+        Map<Long, List<QuantCorporateActionEntity>> bySecurity = new HashMap<>();
+        List<Long> ids = evaluated.stream().map(item -> item.info.getSecurityId())
+                .filter(item -> item != null).distinct().collect(Collectors.toList());
+        try {
+            for (int from = 0; from < ids.size(); from += DATABASE_BATCH_SIZE) {
+                List<Long> batch = ids.subList(from, Math.min(from + DATABASE_BATCH_SIZE, ids.size()));
+                List<QuantCorporateActionEntity> rows = corporateActionDao.selectBySecurityIdsAndExDateRange(
+                        batch, scoreDate, scoreDate.plusDays(CORPORATE_ACTION_LOOKAHEAD_DAYS));
+                if (rows == null) continue;
+                for (QuantCorporateActionEntity row : rows) {
+                    if (row == null || row.getSecurityId() == null || row.getExDate() == null) continue;
+                    // 历史重算时只允许使用评分日已披露的信息，避免未来事件泄漏。
+                    if (row.getDisclosureDate() == null || row.getDisclosureDate().isAfter(scoreDate)) continue;
+                    bySecurity.computeIfAbsent(row.getSecurityId(), key -> new ArrayList<>()).add(row);
+                }
+            }
+        } catch (RuntimeException exception) {
+            log.warn("候选池未来公司行为证据读取失败，保留候选但明确标记证据不可用: {}", exception.getMessage());
+            evaluated.forEach(item -> item.corporateActionEvidenceAvailable = false);
+            return;
+        }
+        for (CandidateEvaluation item : evaluated) {
+            item.upcomingCorporateActions = bySecurity.getOrDefault(item.info.getSecurityId(), Collections.emptyList());
+        }
+    }
+
+    private void applyCandidateTradability(QuantCandidateVO candidate, CandidateEvaluation item,
+                                            RealtimeQuoteVO realtime) {
+        if (candidate == null || item == null || item.quotes.isEmpty()) return;
+        QuantSecurityEntity security = marketRuleSecurity(item.info);
+        QuantDailyQuoteEntity latest = item.quotes.get(item.quotes.size() - 1);
+        if (realtime == null) {
+            if (quantMarketRuleService.isSuspendedLike(latest)) {
+                blockTradability(candidate, "NO_TRADE", "评分日无有效成交，按停牌或不可交易处理");
+            } else if (quantMarketRuleService.lockedLimitUp(security, latest)) {
+                blockTradability(candidate, "LIMIT_UP_CLOSED", "评分日一字涨停或封死涨停，无法假设次日可按收盘价买入");
+            } else if (quantMarketRuleService.lockedLimitDown(security, latest)) {
+                blockTradability(candidate, "LIMIT_DOWN_CLOSED", "评分日一字跌停或封死跌停，流动性风险过高");
+            }
+        } else {
+            candidate.setRecommendationValidityStatus("INTRADAY_ONLY");
+            candidate.setRecommendationValidityRule("盘中结果仅对当前实时快照有效；收盘后必须用完整日K重新计算");
+            if (quantMarketRuleService.isSuspendedLike(realtime)) {
+                blockTradability(candidate, "NO_TRADE", "实时行情无有效成交量和成交额");
+            } else if (quantMarketRuleService.atUpperLimit(security, realtime)) {
+                blockTradability(candidate, "LIMIT_UP_CLOSED", "实时价格位于涨停价，新增买入成交不可保证");
+            } else if (quantMarketRuleService.atLowerLimit(security, realtime)) {
+                blockTradability(candidate, "LIMIT_DOWN_CLOSED", "实时价格位于跌停价，流动性和价格风险过高");
+            }
+            BigDecimal deviation = percentRatio(realtime.getLastPrice().subtract(latest.getClosePrice()), latest.getClosePrice());
+            if (deviation != null && deviation.abs().compareTo(INTRADAY_INVALIDATION_PCT) >= 0) {
+                candidate.setRecommendationValidityStatus("INVALIDATED");
+                blockTradability(candidate, "PRICE_DEVIATED", "实时价格较评分基准收盘偏离"
+                        + deviation.setScale(2, RoundingMode.HALF_UP) + "%（阈值5%），原入场区间已失效");
+            }
+        }
+        applyCorporateActionRisk(candidate, item);
+        if (item.currentHolding && item.admissionBypassReasons != null && !item.admissionBypassReasons.isEmpty()) {
+            blockCandidate(candidate, "已有持仓仅为退出管理保留，绕过的新买入门禁："
+                    + String.join(",", item.admissionBypassReasons));
+            if (candidate.getBuyBlockCode() == null) candidate.setBuyBlockCode("POSITION_ONLY");
+        }
+    }
+
+    private void applyCorporateActionRisk(QuantCandidateVO candidate, CandidateEvaluation item) {
+        if (!item.corporateActionEvidenceAvailable) {
+            candidate.setCorporateActionRiskStatus("UNAVAILABLE");
+            candidate.getTradabilityReasons().add("未来5日公司行为证据暂不可用，需人工核对公告");
+            return;
+        }
+        if (item.upcomingCorporateActions == null || item.upcomingCorporateActions.isEmpty()) {
+            candidate.setCorporateActionRiskStatus("CLEAR");
+            candidate.getTradabilityReasons().add("未来5日未发现评分日已披露的公司行为事件");
+            return;
+        }
+        QuantCorporateActionEntity action = item.upcomingCorporateActions.get(0);
+        candidate.setUpcomingCorporateActionDate(action.getExDate());
+        candidate.setUpcomingCorporateActionType(action.getActionType());
+        boolean major = Arrays.asList("RIGHTS", "SPLIT", "MERGED", "MIXED")
+                .contains(StringUtils.upperCase(StringUtils.defaultString(action.getActionType())));
+        String reason = "未来5日存在已披露公司行为：" + action.getActionType() + "，除权日" + action.getExDate();
+        if (major) {
+            candidate.setCorporateActionRiskStatus("BLOCKED");
+            blockTradability(candidate, "CORPORATE_ACTION_RISK", reason + "，价格与股数口径可能发生重大变化");
+        } else {
+            candidate.setCorporateActionRiskStatus("WARNING");
+            candidate.getTradabilityReasons().add(reason + "，已提示但不单独阻断");
+            candidate.getRisks().add(reason);
+        }
+    }
+
+    private void blockTradability(QuantCandidateVO candidate, String status, String reason) {
+        candidate.setTradabilityStatus(status);
+        candidate.getTradabilityReasons().add(reason);
+        blockCandidate(candidate, reason);
+        if (candidate.getBuyBlockCode() == null) candidate.setBuyBlockCode(status);
+    }
+
+    private void blockCandidate(QuantCandidateVO candidate, String reason) {
+        candidate.setBuyAllowed(false);
+        candidate.setBuyBlockReason(StringUtils.isBlank(candidate.getBuyBlockReason())
+                ? reason : candidate.getBuyBlockReason() + "；" + reason);
+        if (!candidate.getRisks().contains(reason)) candidate.getRisks().add(0, reason);
+    }
+
+    private QuantSecurityEntity marketRuleSecurity(CandidateQuoteRowDTO info) {
+        QuantSecurityEntity security = new QuantSecurityEntity();
+        security.setSecurityId(info.getSecurityId());
+        security.setSymbol(info.getSymbol());
+        String symbol = StringUtils.defaultString(info.getSymbol());
+        security.setCode(symbol.contains(".") ? symbol.substring(0, symbol.indexOf('.')) : symbol);
+        security.setSecurityName(info.getSecurityName());
+        security.setSecurityType(info.getSecurityType());
+        security.setMarket(info.getMarket());
+        return security;
+    }
+
+    private void applyPoolBuyGate(CandidatePoolVO pool, List<QuantCandidateVO> candidates,
+                                  QuantRiskGateResult gateResult, boolean researchConfig) {
+        boolean allowed = !researchConfig && gateResult != null && gateResult.isBuyAllowed();
         pool.setBuyAllowed(allowed);
         if (allowed) return;
-        String reason = "统一买入门禁已关闭：" + gateResult.reasonText();
+        String reason = researchConfig ? "独立配置扫描仅供研究观察，未执行正式买入门禁"
+                : gateResult == null ? "统一买入门禁结果不可用，禁止新增买入"
+                : "统一买入门禁已关闭：" + gateResult.reasonText();
         pool.setBuyBlockReason(reason);
         pool.getDiagnostics().add(0, reason + "；候选结果仅作观察，不作为新增买入建议");
-        pool.setDataNote(pool.getDataNote() + " 当前统一买入门禁关闭，候选仅作研究观察。");
+        pool.setDataNote(StringUtils.defaultString(pool.getDataNote()) + " " + reason + "，候选仅作研究观察。");
         for (QuantCandidateVO candidate : candidates) {
             candidate.setBuyAllowed(false);
-            candidate.setBuyBlockReason(reason);
+            if (researchConfig) candidate.setBuyBlockCode("RESEARCH_CONFIG");
+            else if (gateResult == null) candidate.setBuyBlockCode("GATE_UNAVAILABLE");
+            else if (candidate.getBuyBlockCode() == null) candidate.setBuyBlockCode("RISK_GATE_CLOSED");
+            candidate.setBuyBlockReason(StringUtils.isBlank(candidate.getBuyBlockReason())
+                    ? reason : candidate.getBuyBlockReason() + "；" + reason);
             candidate.setCandidateLevel("仅观察");
-            candidate.getRisks().add(0, reason);
+            if (!candidate.getRisks().contains(reason)) candidate.getRisks().add(0, reason);
         }
     }
 
@@ -925,6 +1200,10 @@ public class QuantCandidateService {
         pool.setDataNote(StringUtils.defaultString(pool.getDataNote()) + " " + reason + "，候选仅作研究观察。");
         for (QuantCandidateVO candidate : candidates) {
             candidate.setBuyAllowed(false);
+            if (!"GATE_UNAVAILABLE".equals(candidate.getBuyBlockCode())
+                    && !"RISK_GATE_CLOSED".equals(candidate.getBuyBlockCode())) {
+                candidate.setBuyBlockCode("EVIDENCE_UNQUALIFIED");
+            }
             candidate.setBuyBlockReason(StringUtils.isBlank(candidate.getBuyBlockReason())
                     ? reason : candidate.getBuyBlockReason() + "；" + reason);
             candidate.setCandidateLevel("仅观察");
@@ -953,13 +1232,19 @@ public class QuantCandidateService {
             candidate.setPrimaryPositiveSignal(positiveSignal);
             candidate.setPrimaryWatchPoint(watchPoint);
             if (Boolean.FALSE.equals(candidate.getBuyAllowed())) {
-                boolean evidenceBlocked = containsAny(candidate.getBuyBlockReason(), "证据", "验证", "门槛");
-                boolean dataBlocked = containsAny(candidate.getBuyBlockReason(), "数据", "覆盖", "本地样本", "横截面");
-                candidate.setRecommendationActionStatus(evidenceBlocked ? "EVIDENCE_BLOCKED" : dataBlocked ? "DATA_BLOCKED" : "RISK_BLOCKED");
-                candidate.setRecommendationActionLabel(evidenceBlocked ? "证据不足" : dataBlocked ? "数据待确认" : "风险阻断");
+                candidate.setBuyBlockSeverity("BLOCK");
+                String code = candidate.getBuyBlockCode();
+                boolean evidenceBlocked = "EVIDENCE_UNQUALIFIED".equals(code) || "RESEARCH_CONFIG".equals(code);
+                boolean riskBlocked = Arrays.asList("RISK_GATE_CLOSED", "NO_TRADE", "LIMIT_UP_CLOSED",
+                        "LIMIT_DOWN_CLOSED", "PRICE_DEVIATED", "CORPORATE_ACTION_RISK", "POSITION_ONLY").contains(code);
+                boolean systemBlocked = !evidenceBlocked && !riskBlocked;
+                candidate.setRecommendationActionStatus(evidenceBlocked ? "EVIDENCE_BLOCKED" : systemBlocked ? "DATA_BLOCKED" : "RISK_BLOCKED");
+                candidate.setRecommendationActionLabel(evidenceBlocked ? "证据不足" : systemBlocked ? "系统待检查" : "风险阻断");
                 candidate.setRecommendationSummary(candidate.getRecommendationActionLabel() + "："
                         + StringUtils.defaultIfBlank(candidate.getBuyBlockReason(), watchPoint));
             } else if (!"AVAILABLE".equals(candidate.getCrossSectionStatus())) {
+                candidate.setBuyBlockCode("CROSS_SECTION_UNAVAILABLE");
+                candidate.setBuyBlockSeverity("OBSERVE");
                 candidate.setRecommendationActionStatus("DATA_BLOCKED");
                 candidate.setRecommendationActionLabel("数据待确认");
                 candidate.setRecommendationSummary("数据待确认：" + StringUtils.defaultIfBlank(candidate.getRankingNote(), watchPoint));
@@ -1334,6 +1619,10 @@ public class QuantCandidateService {
         return value == null ? null : value.max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
     }
 
+    private BigDecimal decimal(BigDecimal value) {
+        return value == null ? BigDecimal.ZERO : value;
+    }
+
     private static class CandidateEvaluation {
         private final CandidateQuoteRowDTO info;
         private final List<QuantDailyQuoteEntity> quotes;
@@ -1343,6 +1632,8 @@ public class QuantCandidateService {
         private final boolean currentHolding;
         private final List<String> admissionBypassReasons;
         private final String factorConfigFingerprint;
+        private List<QuantCorporateActionEntity> upcomingCorporateActions = Collections.emptyList();
+        private boolean corporateActionEvidenceAvailable = true;
 
         private CandidateEvaluation(CandidateQuoteRowDTO info, List<QuantDailyQuoteEntity> quotes,
                                     QuantDecisionEngine.Metrics closeMetrics, BigDecimal averageAmount20,

@@ -39,6 +39,14 @@ const FACTOR_DIAGNOSTIC_COLOR = Object.freeze({
 
 export function actionStatusText(value) { return valueOf(ACTION_TEXT, value, '待判断'); }
 export function actionStatusColor(value) { return valueOf(ACTION_COLOR, value, 'default'); }
+export function buyBlockNextStep(code) {
+  if (code === 'GATE_UNAVAILABLE') return '检查风险门禁服务状态，恢复后重新扫描';
+  if (code === 'RESEARCH_CONFIG' || code === 'EVIDENCE_UNQUALIFIED') return '查看同版本验证证据，满足门槛后再复核';
+  if (code === 'RISK_GATE_CLOSED') return '到运行监控查看风险门禁原因';
+  if (code === 'CROSS_SECTION_UNAVAILABLE') return '核对本地行情覆盖与行业横截面';
+  if (['NO_TRADE', 'LIMIT_UP_CLOSED', 'LIMIT_DOWN_CLOSED', 'PRICE_DEVIATED', 'CORPORATE_ACTION_RISK', 'POSITION_ONLY'].includes(code)) return '查看K线、可交易性与公司行为证据';
+  return '阻断原因未识别，请核对完整证据并保持观察';
+}
 export function crossSectionStatusText(value) { return valueOf(CROSS_SECTION_TEXT, value, '待计算'); }
 export function crossSectionStatusColor(value) {
   return value === 'AVAILABLE' ? 'green' : value === 'LOCAL_SAMPLE' ? 'blue' : value === 'SMALL_SAMPLE' ? 'orange' : 'default';
@@ -56,6 +64,42 @@ export function validationGateLabel(qualified, status) {
 }
 export function canActivateStrategyVersion(record) {
   return Boolean(record && !record.activeFlag && record.activationAllowed && record.validationStatus === 'PAPER_VALIDATED');
+}
+
+export function formalCandidateAllowed(readiness) {
+  return Boolean(readiness
+    && readiness.status === 'FORMAL_READY'
+    && readiness.formalRecommendationAllowed === true);
+}
+
+export function formalCandidateSnapshotAllowed(readiness, pool) {
+  const readinessVersion = Number(readiness?.strategyVersionId);
+  const poolVersion = Number(pool?.strategyVersionId);
+  return formalCandidateAllowed(readiness)
+    && Boolean(pool?.generatedTime && readiness?.dataDate && pool?.quoteDate)
+    && Number.isSafeInteger(readinessVersion) && readinessVersion > 0
+    && Number.isSafeInteger(poolVersion) && poolVersion === readinessVersion
+    && String(pool.quoteDate) === String(readiness.dataDate);
+}
+
+export function buyGateDisplay(allowed, { hasResult = false, loading = false, failed = false, formalAllowed = false, parentAllowed = true } = {}) {
+  if (loading || failed || !hasResult || allowed == null || parentAllowed == null) {
+    return { label: '待检查', color: 'default', tip: failed ? '本次扫描失败；保留的是上一次结果，请重新扫描' : '等待扫描及买入门禁结果' };
+  }
+  if (allowed !== true || parentAllowed !== true || !formalAllowed) {
+    return { label: '仅观察', color: 'orange', tip: '当前结果仅供研究观察，不作为新增买入许可' };
+  }
+  return { label: '门禁通过', color: 'green', tip: '当前门禁通过；仍需核对单只标的可成交性与组合风险' };
+}
+
+export function closeConfirmationManualRunAllowed(startupCheck) {
+  return Boolean(startupCheck
+    && startupCheck.status === 'MISSED_RUN'
+    && startupCheck.manualRunAllowed === true);
+}
+
+export function paperMatchAllowed(account, preflight) {
+  return Boolean(account?.accountId && preflight?.matchAllowed === true);
 }
 
 export async function runPreservingRequest(loader, previousValue, errorMessage) {
@@ -91,19 +135,19 @@ export function validateReviewComment(value, minimumLength = 10) {
 }
 
 export function backgroundTaskAlertType(status) {
-  return valueOf({ RUNNING: 'info', TIMEOUT: 'warning', PAUSED: 'warning', FAILED: 'error', SUCCESS: 'success' }, status, 'info');
+  return valueOf({ RUNNING: 'info', TIMEOUT: 'warning', PAUSED: 'warning', PARTIAL_SUCCESS: 'warning', FAILED: 'error', SUCCESS: 'success' }, status, 'info');
 }
 
 export function backgroundTaskStatusText(status) {
   return valueOf({
     IDLE: '任务未运行', RUNNING: '任务运行中', TIMEOUT: '任务运行超时',
-    PAUSED: '任务已暂停', FAILED: '任务执行失败', SUCCESS: '任务已完成',
+    PAUSED: '任务已暂停', PARTIAL_SUCCESS: '任务部分完成', FAILED: '任务执行失败', SUCCESS: '任务已完成',
   }, status, '任务状态');
 }
 
 export function backgroundTaskTagColor(status) {
   return valueOf({
-    RUNNING: 'processing', TIMEOUT: 'warning', PAUSED: 'warning', FAILED: 'error', SUCCESS: 'success',
+    RUNNING: 'processing', TIMEOUT: 'warning', PAUSED: 'warning', PARTIAL_SUCCESS: 'warning', FAILED: 'error', SUCCESS: 'success',
   }, status, 'default');
 }
 

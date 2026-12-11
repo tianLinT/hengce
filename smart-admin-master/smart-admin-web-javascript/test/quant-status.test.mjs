@@ -6,14 +6,20 @@ import { cloneDeep, isEmpty, isNull } from '../src/utils/lodash-lite.js';
 
 import {
   actionStatusText,
+  buyBlockNextStep,
   backgroundTaskAlertType,
   backgroundTaskStatusText,
   backgroundTaskTagColor,
   canActivateStrategyVersion,
+  closeConfirmationManualRunAllowed,
   factorAblationColor,
   factorDiagnosticLabel,
   factorDirectionConsistencyLabel,
+  formalCandidateAllowed,
+  formalCandidateSnapshotAllowed,
+  buyGateDisplay,
   normalizePaginationChange,
+  paperMatchAllowed,
   runPreservingRequest,
   validateReviewAttribution,
   validateReviewComment,
@@ -25,6 +31,10 @@ test('候选行动状态使用明确文案并安全降级', () => {
   assert.equal(actionStatusText('RESEARCH_READY'), '可重点研究');
   assert.equal(actionStatusText('RISK_BLOCKED'), '风险阻断');
   assert.equal(actionStatusText('UNKNOWN'), '待判断');
+  assert.match(buyBlockNextStep('GATE_UNAVAILABLE'), /风险门禁/);
+  assert.match(buyBlockNextStep('EVIDENCE_UNQUALIFIED'), /验证证据/);
+  assert.match(buyBlockNextStep('NO_TRADE'), /可交易性/);
+  assert.match(buyBlockNextStep('UNKNOWN'), /保持观察/);
 });
 
 test('策略版本只有完成模拟验证且后端允许时才能正式启用', () => {
@@ -34,6 +44,51 @@ test('策略版本只有完成模拟验证且后端允许时才能正式启用',
   assert.equal(canActivateStrategyVersion({ ...ready, activationAllowed: false }), false);
   assert.equal(canActivateStrategyVersion({ ...ready, activeFlag: true }), false);
   assert.equal(canActivateStrategyVersion(null), false);
+});
+
+test('正式候选展示要求状态与后端许可同时满足', () => {
+  assert.equal(formalCandidateAllowed({ status: 'FORMAL_READY', formalRecommendationAllowed: true }), true);
+  assert.equal(formalCandidateAllowed({ status: 'WAITING_VALIDATION', formalRecommendationAllowed: true }), false);
+  assert.equal(formalCandidateAllowed({ status: 'FORMAL_READY', formalRecommendationAllowed: false }), false);
+});
+
+test('正式候选列表必须绑定当前就绪的数据日和策略版本', () => {
+  const readiness = { status: 'FORMAL_READY', formalRecommendationAllowed: true, dataDate: '2026-12-10', strategyVersionId: 213 };
+  const pool = { generatedTime: '2026-12-11 09:00:00', quoteDate: '2026-12-10', strategyVersionId: 213 };
+  assert.equal(formalCandidateSnapshotAllowed(readiness, pool), true);
+  assert.equal(formalCandidateSnapshotAllowed(readiness, { ...pool, quoteDate: '2026-12-09' }), false);
+  assert.equal(formalCandidateSnapshotAllowed(readiness, { ...pool, strategyVersionId: 212 }), false);
+  assert.equal(formalCandidateSnapshotAllowed(readiness, { ...pool, strategyVersionId: null }), false);
+  assert.equal(formalCandidateSnapshotAllowed(readiness, { ...pool, generatedTime: '' }), false);
+  assert.equal(formalCandidateSnapshotAllowed({ ...readiness, dataDate: null }, pool), false);
+  assert.equal(formalCandidateSnapshotAllowed({ ...readiness, status: 'WAITING_DATA' }, pool), false);
+  assert.equal(buyGateDisplay(true, { hasResult: true, formalAllowed: formalCandidateSnapshotAllowed(readiness, { ...pool, quoteDate: '2026-12-09' }) }).label, '仅观察');
+});
+
+test('买入门禁在空值、加载和失败时不显示允许，研究结果仅观察', () => {
+  const ready = { hasResult: true, formalAllowed: true };
+  assert.equal(buyGateDisplay(null, ready).label, '待检查');
+  assert.equal(buyGateDisplay(true, { ...ready, loading: true }).label, '待检查');
+  assert.equal(buyGateDisplay(true, { ...ready, failed: true }).label, '待检查');
+  assert.equal(buyGateDisplay(true, { ...ready, hasResult: false }).label, '待检查');
+  assert.equal(buyGateDisplay(true, { ...ready, formalAllowed: false }).label, '仅观察');
+  assert.equal(buyGateDisplay(true, { ...ready, parentAllowed: false }).label, '仅观察');
+  assert.equal(buyGateDisplay(true, { ...ready, parentAllowed: null }).label, '待检查');
+  assert.equal(buyGateDisplay(false, ready).label, '仅观察');
+  assert.equal(buyGateDisplay(true, ready).label, '门禁通过');
+});
+
+test('收盘漏跑补跑入口只在预检明确允许时出现', () => {
+  assert.equal(closeConfirmationManualRunAllowed({ status: 'MISSED_RUN', manualRunAllowed: true }), true);
+  assert.equal(closeConfirmationManualRunAllowed({ status: 'CHECK_FAILED', manualRunAllowed: true }), false);
+  assert.equal(closeConfirmationManualRunAllowed({ status: 'MISSED_RUN', manualRunAllowed: false }), false);
+});
+
+test('模拟撮合在预检未返回或明确阻断时失败关闭', () => {
+  assert.equal(paperMatchAllowed({ accountId: 1 }, { matchAllowed: true }), true);
+  assert.equal(paperMatchAllowed({ accountId: 1 }, null), false);
+  assert.equal(paperMatchAllowed({ accountId: 1 }, { matchAllowed: false }), false);
+  assert.equal(paperMatchAllowed(null, { matchAllowed: true }), false);
 });
 
 test('验证门禁区分通过、数据不足、缺少结果和验证失败', () => {
