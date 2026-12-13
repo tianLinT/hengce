@@ -66,7 +66,8 @@ def implementation_identity():
              "research_pretrade_risk.py", "research_cash_flows.py", "research_dividends.py",
              "research_deferred_dividend_tax.py", "research_share_reorganizations.py", "research_bonus_entitlements.py",
              "research_bonus_valuations.py", "research_bonus_tax.py", "research_bonus_tax_revisions.py", "research_corporate_timeline.py",
-             "research_corporate_registration.py", "research_mixed_corporate.py", "research_industry_attribution.py", "register_research_protocol.py")
+             "research_corporate_registration.py", "research_mixed_corporate.py", "research_industry_attribution.py",
+             "research_window_summary.py", "register_research_protocol.py")
     return {name: checksum((root / name).read_bytes()) for name in names}
 
 

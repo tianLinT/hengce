@@ -5,6 +5,7 @@ from decimal import Decimal
 from register_research_protocol import day, require
 from research_portfolio import ARMS, digest, generate_scoped
 import research_portfolio_uncertainty as uncertainty
+import research_window_summary as window_summary
 
 
 def scopes(spec, evidence):
@@ -40,6 +41,9 @@ def generate(spec, evidence, payload):
     block_config = evidence["execution"]["portfolio_validation"].get("paired_date_blocks")
     if block_config is not None:
         uncertainty.validate_config(block_config)
+    summary_policy = evidence["execution"]["portfolio_validation"].get(window_summary.KEY)
+    if summary_policy is not None:
+        window_summary.validate_policy(summary_policy)
     sources = payload.get("scope_inputs")
     require(isinstance(sources, dict) and set(sources) == {window["name"] for window in windows}, "必须保留全部冻结窗口，不能只交有利结果")
     results, used, bases, benchmark_levels, classification_records = {}, set(), set(), {}, {}
@@ -74,6 +78,7 @@ def generate(spec, evidence, payload):
         results[window["name"]] = {"scope": window, "support": support, "filled_support": filled_support,
                                    "support_status": "DESCRIPTIVE_ONLY" if enough else "INSUFFICIENT_SUPPORT",
                                    "report": report, "paired_date_blocks": uncertainty.analyze(report, block_config)}
+    summary = window_summary.generate(spec, evidence, results, sources)
     arms = {}
     for arm in ARMS[1:]:
         reasons = []
@@ -113,11 +118,14 @@ def generate(spec, evidence, payload):
                 reasons.append(name + ":PAIRED_DATE_BLOCKS:" + diagnostic["status"])
         # Conditional resampled return paths do not establish feasible trading or family-wise confidence.
         reasons.extend(["ADOPTION_INTERVAL_ASSUMPTIONS_AND_MULTIPLICITY_NOT_VALIDATED", "SOURCES_NOT_AUTHENTICATED"])
+        if summary["status"] != "NOT_CONFIGURED":
+            reasons.extend("PAIRED_WINDOW_SUMMARY:" + reason for reason in summary["arms"][arm]["reasons"])
         arms[arm] = {"decision": "NOT_ADOPTED", "reasons": reasons, "formal_allowed": False, "buy_allowed": False}
     unassigned = [{"security_id": row["security_id"], "observation_date": row["observation_date"], "reason": "PRE_REGISTERED_SCOPE_GAP_OR_SECURITY_FILTER"}
                   for row in evidence["observations"]["rows"] if row["partition"] == "final_holdout" and (row["security_id"], row["observation_date"]) not in used]
     return {"schema_version": "hengce.quant.portfolio-window-diagnostic.v1", "protocol_sha256": digest(spec),
             "scope_config_sha256": digest(evidence["execution"]["portfolio_validation"]), "scopes": results, "arms": arms,
+            "paired_window_summary": summary,
             "unassigned_frozen_observations": unassigned, "research_only": True, "formal_allowed": False,
             "buy_allowed": False, "eligible_for_adoption": False,
             "note": "窗口和独立股票预先冻结，标签不重叠、每窗空仓重置；不拼成连续净值，不挑最好窗口，不作为可信样本外或正式晋级证明。"}
