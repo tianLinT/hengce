@@ -84,6 +84,9 @@ def generate(spec, evidence, payload):
                     reasons.append(name + ":PRETRADE:" + candidate + ":" + review["status"])
             if report["source_audit"]["status"] != "NORMALIZED_BINDINGS_CHECKED_ONLY":
                 reasons.append(name + ":SOURCE_PROVENANCE:" + report["source_audit"]["status"])
+            timeline = report.get("corporate_action_timeline", {})
+            if timeline.get("status") not in (None, "NOT_CONFIGURED", "DECLARED_CONTRACTS_CHECKED_ONLY"):
+                reasons.append(name + ":CORPORATE_TIMELINE:" + timeline["status"])
             if report["industry_benchmark"]["status"] != "COMPLETE_DESCRIPTIVE_ONLY":
                 reasons.append(name + ":INDUSTRY_BENCHMARK_INCOMPLETE")
             if report["comparisons"][arm]["status"] == "INCOMPLETE":
