@@ -9,7 +9,7 @@ POLICY_KEYS = ("max_attempts", "primary_metric", "min_excess_improvement_pp", "m
                "max_drawdown_worsening_pp", "max_tail_loss_worsening_pp", "max_turnover_increase_pp",
                "max_coverage_drop_pp", "min_events_per_arm", "min_securities_per_arm", "min_rolling_windows",
                "round_trip_cost_pct", "slippage_pct", "entry_policy", "non_execution_policy",
-               "uncertainty_method", "decision_if_inconclusive")
+               "uncertainty_method", "decision_if_inconclusive", "benchmark_definition")
 
 
 def family_identity(evidence):
@@ -45,7 +45,9 @@ def reserve(output, spec, evidence, attempt, run_id):
     family = family_identity(evidence)
     root = Path(output) / "experiment-families" / family
     root.mkdir(parents=True, exist_ok=True)
-    policy = {"family_sha256": family, "policy": {key: spec[key] for key in POLICY_KEYS}}
+    design = {key: checksum(canonical(evidence["execution"][key]).encode("utf-8")) if key in evidence["execution"] else None
+              for key in ("portfolio_ledger", "portfolio_benchmark", "portfolio_validation", "portfolio_source_audit", "portfolio_pretrade")}
+    policy = {"family_sha256": family, "policy": {key: spec[key] for key in POLICY_KEYS}, "portfolio_design_sha256": design}
     policy_path = root / "policy.json"
     if policy_path.exists():
         require(load(policy_path) == policy, "家族评价规则已冻结，不能提高次数或放宽阈值重试同一留出")

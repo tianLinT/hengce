@@ -11,6 +11,8 @@ import research_attempt_family
 import research_labels
 import research_scenarios
 import research_comparison
+import research_portfolio
+import research_portfolio_validation
 from register_research_protocol import canonical, checksum, read_json, require, verify
 
 
@@ -59,7 +61,10 @@ def implementation_identity():
     root = Path(__file__).resolve().parent
     names = ("research_pipeline.py", "research_calibration.py", "research_expected_value.py",
              "research_adoption.py", "research_attempt_family.py", "research_labels.py", "research_scenarios.py",
-             "research_comparison.py", "register_research_protocol.py")
+             "research_comparison.py", "research_portfolio.py", "research_industry_benchmark.py",
+             "research_portfolio_validation.py", "research_portfolio_uncertainty.py", "research_source_audit.py",
+             "research_pretrade_risk.py", "research_cash_flows.py", "research_dividends.py",
+             "research_deferred_dividend_tax.py", "register_research_protocol.py")
     return {name: checksum((root / name).read_bytes()) for name in names}
 
 
@@ -233,6 +238,15 @@ def run(bundle, operation, rows_or_report, output, model_record=None, label_reco
         request["model_run_id"] = source["run_id"]
         request["model_record_sha256"] = checksum(Path(model_record).read_bytes())
         result = research_calibration.evaluate(source["result"], rows_or_report)
+    elif operation in ("build-portfolio-comparison", "build-portfolio-validation"):
+        attempt = rows_or_report.get("attempt_number")
+        require(type(attempt) is int and 1 <= attempt <= spec["max_attempts"], "组合评价超出预注册尝试次数")
+        request["family_sha256"] = research_attempt_family.family_identity(evidence)
+        run_id = checksum(canonical(request).encode("utf-8"))
+        family_id = research_attempt_family.reserve(output, spec, evidence, attempt, run_id)
+        reserve_attempt(output, protocol_id, attempt, run_id, family_id)
+        result = (research_portfolio.generate if operation == "build-portfolio-comparison" else research_portfolio_validation.generate)(spec, evidence, rows_or_report)
+        result["attempt_number"] = attempt
     elif operation == "generate-comparison":
         require(rows_or_report.get("partition") in spec["partitions"], "对照来源分区缺失")
         paths = rows_or_report.get("arm_records")
@@ -266,7 +280,7 @@ def main():
     parser = argparse.ArgumentParser(description="E1/E2/E4协议绑定研究执行，不启用正式策略")
     parser.add_argument("operation", choices=("build-labels", "fit-calibration", "fit-payoffs", "evaluate-calibration",
                                              "fit-scenarios", "evaluate-scenarios", "estimate-expected-value",
-                                             "generate-comparison", "classify-comparison"))
+                                             "generate-comparison", "build-portfolio-comparison", "build-portfolio-validation", "classify-comparison"))
     parser.add_argument("--bundle", required=True)
     parser.add_argument("--input", required=True)
     parser.add_argument("--model-record")
