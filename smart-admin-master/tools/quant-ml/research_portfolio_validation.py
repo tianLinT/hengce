@@ -87,6 +87,9 @@ def generate(spec, evidence, payload):
             timeline = report.get("corporate_action_timeline", {})
             if timeline.get("status") not in (None, "NOT_CONFIGURED", "DECLARED_CONTRACTS_CHECKED_ONLY"):
                 reasons.append(name + ":CORPORATE_TIMELINE:" + timeline["status"])
+            registration = report.get("corporate_action_registration", {})
+            if registration.get("status") not in (None, "NOT_CONFIGURED", "REGISTERED_LOTS_RECONCILED_ONLY"):
+                reasons.append(name + ":CORPORATE_REGISTRATION:" + registration["status"])
             if report["industry_benchmark"]["status"] != "COMPLETE_DESCRIPTIVE_ONLY":
                 reasons.append(name + ":INDUSTRY_BENCHMARK_INCOMPLETE")
             if report["comparisons"][arm]["status"] == "INCOMPLETE":

@@ -49,6 +49,8 @@ def reserve(output, spec, evidence, attempt, run_id):
               for key in ("portfolio_ledger", "portfolio_benchmark", "portfolio_validation", "portfolio_source_audit", "portfolio_pretrade")}
     if "portfolio_corporate_timeline" in evidence["execution"]:
         design["portfolio_corporate_timeline"] = checksum(canonical(evidence["execution"]["portfolio_corporate_timeline"]).encode("utf-8"))
+    if "portfolio_corporate_registration" in evidence["execution"]:
+        design["portfolio_corporate_registration"] = checksum(canonical(evidence["execution"]["portfolio_corporate_registration"]).encode("utf-8"))
     policy = {"family_sha256": family, "policy": {key: spec[key] for key in POLICY_KEYS}, "portfolio_design_sha256": design}
     policy_path = root / "policy.json"
     if policy_path.exists():

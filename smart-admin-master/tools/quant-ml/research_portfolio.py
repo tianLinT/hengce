@@ -19,6 +19,7 @@ import research_bonus_entitlements as bonus_actions
 import research_bonus_tax as bonus_tax
 import research_bonus_tax_revisions as bonus_revisions
 import research_corporate_timeline as corporate_timeline
+import research_corporate_registration as corporate_registration
 from research_source_audit import timestamp
 
 
@@ -564,15 +565,20 @@ def _generate(spec, evidence, payload, selected_observations=None):
     results = {arm: build(config, sources[arm], observations, sessions, payload.get("market", {}), payload.get("corporate_actions", {}),
                           spec, arm, digest(evidence["variants"]["arms"][arm]["parameters"]), evidence["calendar"]["sessions"]) for arm in ARMS}
     timeline = corporate_timeline.audit(evidence, payload, sessions, evidence["calendar"]["sessions"], sorted({row["security_id"] for row in observations}))
-    if timeline["status"] != "NOT_CONFIGURED":
+    registration = corporate_registration.audit(spec, evidence, payload, sessions, evidence["calendar"]["sessions"], observations, timeline)
+    for audit_result, checked, reason, label in (
+            (timeline, "DECLARED_CONTRACTS_CHECKED_ONLY", "CORPORATE_TIMELINE_GAPS", "timeline"),
+            (registration, "REGISTERED_LOTS_RECONCILED_ONLY", "REGISTRATION_REPLAY_GAPS", "registration")):
+        if audit_result["status"] == "NOT_CONFIGURED":
+            continue
         for arm, result in results.items():
-            if timeline.get("arms", {}).get(arm, {}).get("status") != "DECLARED_CONTRACTS_CHECKED_ONLY":
-                result.setdefault("blocking_reasons", []).append("CORPORATE_TIMELINE_GAPS")
+            if audit_result.get("arms", {}).get(arm, {}).get("status") != checked:
+                result.setdefault("blocking_reasons", []).append(reason)
                 if result["status"] == "COMPLETE_DESCRIPTIVE_ONLY":
-                    result["accounting_risk_before_timeline"] = result["risk"]
+                    result["accounting_risk_before_" + label] = result["risk"]
                     result["risk"] = {key: None for key in result["risk"]}
-                    result["risk"]["status"] = "CORPORATE_TIMELINE_GAPS"
-                    result["status"] = "CORPORATE_TIMELINE_GAPS"
+                    result["risk"]["status"] = reason
+                    result["status"] = reason
     for arm in ARMS:
         results[arm]["pretrade_review"] = research_pretrade_risk.audit(evidence, sources[arm], results[arm])
     comparisons = {}
@@ -592,7 +598,8 @@ def _generate(spec, evidence, payload, selected_observations=None):
     return {"schema_version": "hengce.quant.portfolio-accounting-diagnostic.v1", "protocol_sha256": digest(spec),
             "config_sha256": digest(config), "initial_cash_cny": config["initial_cash_cny"], "partition": partition, "sessions": sessions,
             "arms": results, "comparisons": comparisons, "industry_benchmark": benchmark, "source_audit": source_audit, "corporate_action_timeline": timeline,
+            "corporate_action_registration": registration,
             "research_only": True, "formal_allowed": False, "buy_allowed": False,
             "eligible_for_adoption": False, "missing_evidence": ["行业基准与完整滚动/独立标的配对统计", "真实来源/特征/可成交规则及容量认证",
-                                                                "混合公司行为实际权益回放、碎股现金替代及盘中税/首评低于实缴等例外、盘中/外币资金与清算重开", "买入时风控/行业集中度真实来源与正式准入"],
+                                                                "混合公司行为现金/税费/净值回放、拆并混合与碎股现金替代及盘中税/首评低于实缴等例外、盘中/外币资金与清算重开", "买入时风控/行业集中度真实来源与正式准入"],
             "note": "原始价格、股数、现金及显式红利应收账本，仅依据完整订单与事件。不模拟撮合，不补缺失估值，不合成强制清仓；日末阈值只记违规，不能事后删交易改善净值。"}
