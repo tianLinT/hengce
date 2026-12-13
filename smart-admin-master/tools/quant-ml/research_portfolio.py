@@ -9,6 +9,7 @@ from research_comparison import ARMS
 from research_kronos_contract import bar
 from research_labels import sourced
 import research_industry_benchmark
+import research_industry_attribution
 import research_source_audit
 import research_pretrade_risk
 import research_cash_flows
@@ -627,11 +628,13 @@ def _generate(spec, evidence, payload, selected_observations=None):
                                 tail_status="DESCRIPTIVE_ONLY" if tail_supported else "INSUFFICIENT_OR_INCOMPLETE",
                                 filled_coverage_delta_pp=(candidate["filled_opportunity_coverage"] - base["filled_opportunity_coverage"]) * 100 if complete else None)
     benchmark = research_industry_benchmark.attach(spec, evidence, payload, sessions, results, comparisons)
+    attribution = research_industry_attribution.attach(evidence, payload, sessions, sorted({row["security_id"] for row in observations}), results, comparisons, benchmark)
     source_audit = research_source_audit.audit(spec, evidence, payload, sessions)
     return {"schema_version": "hengce.quant.portfolio-accounting-diagnostic.v1", "protocol_sha256": digest(spec),
             "config_sha256": digest(config), "initial_cash_cny": config["initial_cash_cny"], "partition": partition, "sessions": sessions,
             "arms": results, "comparisons": comparisons, "industry_benchmark": benchmark, "source_audit": source_audit, "corporate_action_timeline": timeline,
             "corporate_action_registration": registration,
+            "industry_attribution": attribution,
             "research_only": True, "formal_allowed": False, "buy_allowed": False,
             "eligible_for_adoption": False, "missing_evidence": ["行业基准与完整滚动/独立标的配对统计", "真实来源/特征/可成交规则及容量认证",
                                                                 "拆并混合/同方案多种送转与碎股现金替代及盘中税/首评低于实缴等例外、盘中/外币资金与清算重开", "买入时风控/行业集中度真实来源与正式准入"],

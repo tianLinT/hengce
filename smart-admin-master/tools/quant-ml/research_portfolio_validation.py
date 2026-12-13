@@ -42,7 +42,7 @@ def generate(spec, evidence, payload):
         uncertainty.validate_config(block_config)
     sources = payload.get("scope_inputs")
     require(isinstance(sources, dict) and set(sources) == {window["name"] for window in windows}, "必须保留全部冻结窗口，不能只交有利结果")
-    results, used, bases, benchmark_levels = {}, set(), set(), {}
+    results, used, bases, benchmark_levels, classification_records = {}, set(), set(), {}, {}
     for window in windows:
         source = sources[window["name"]]
         require(isinstance(source, dict), "窗口来源格式错误")
@@ -54,6 +54,12 @@ def generate(spec, evidence, payload):
                 key, value = (row["industry_id"], row["date"]), Decimal(str(row["level"]))
                 require(key not in benchmark_levels or benchmark_levels[key] == value, "不同窗口使用了冲突的同日行业指数")
                 benchmark_levels[key] = value
+        if "classification_bindings_sha256" in report.get("industry_attribution", {}):
+            for row in source["industry_benchmark"]["industry_classifications"]:
+                key, value = (row["security_id"], row["classification_id"]), digest(row)
+                require(key not in classification_records or classification_records[key] == value,
+                        "不同窗口使用了冲突的行业归属身份，不能重写同一来源记录")
+                classification_records[key] = value
         selected = [row for row in evidence["observations"]["rows"] if row["partition"] == window["partition"]
                     and window["start_date"] <= row["observation_date"] <= window["end_date"] and row["security_id"] in window["security_ids"]]
         used.update((row["security_id"], row["observation_date"]) for row in selected)
@@ -92,6 +98,9 @@ def generate(spec, evidence, payload):
                 reasons.append(name + ":CORPORATE_REGISTRATION:" + registration["status"])
             if report["industry_benchmark"]["status"] != "COMPLETE_DESCRIPTIVE_ONLY":
                 reasons.append(name + ":INDUSTRY_BENCHMARK_INCOMPLETE")
+            attribution = report.get("industry_attribution", {})
+            if attribution.get("status") not in (None, "NOT_CONFIGURED", "EXPOSURE_ATTRIBUTION_DESCRIPTIVE_ONLY"):
+                reasons.append(name + ":INDUSTRY_ATTRIBUTION:" + attribution["status"])
             if report["comparisons"][arm]["status"] == "INCOMPLETE":
                 reasons.append(name + ":PORTFOLIO_INCOMPLETE")
             estimate = report["comparisons"][arm]["fixed_industry_basket_excess_delta_pp"]
