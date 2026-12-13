@@ -64,7 +64,8 @@ def implementation_identity():
              "research_comparison.py", "research_portfolio.py", "research_industry_benchmark.py",
              "research_portfolio_validation.py", "research_portfolio_uncertainty.py", "research_source_audit.py",
              "research_pretrade_risk.py", "research_cash_flows.py", "research_dividends.py",
-             "research_deferred_dividend_tax.py", "research_share_reorganizations.py", "research_bonus_entitlements.py", "register_research_protocol.py")
+             "research_deferred_dividend_tax.py", "research_share_reorganizations.py", "research_bonus_entitlements.py",
+             "research_bonus_valuations.py", "register_research_protocol.py")
     return {name: checksum((root / name).read_bytes()) for name in names}
 
 

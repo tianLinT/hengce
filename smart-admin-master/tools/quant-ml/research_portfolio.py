@@ -56,7 +56,8 @@ def validate_config(config, spec):
                 "tail_policy": "WORST_CEIL_ALPHA_DAILY_RETURNS"}
     require(all(config.get(key) == value for key, value in policies.items()), "组合账本政策缺失或不受支持")
     require(config.get("cash_flow_policy") in ("NONE", research_cash_flows.POLICY), "外部资金核算政策不受支持")
-    require(config.get("corporate_action_policy") in ("REJECT_ACTION_WINDOWS", research_dividends.POLICY, deferred_tax.POLICY, share_actions.POLICY, bonus_actions.POLICY), "公司行为核算政策不受支持")
+    require(config.get("corporate_action_policy") in ("REJECT_ACTION_WINDOWS", research_dividends.POLICY, deferred_tax.POLICY,
+            share_actions.POLICY, bonus_actions.POLICY, bonus_actions.VALUED_POLICY), "公司行为核算政策不受支持")
     cash = dec(config.get("initial_cash_cny"), "初始现金", True)
     require(cash == money(cash), "初始现金须精确到分")
     require(config.get("slippage_treatment") in ("ADDITIONAL_ASSUMED_SLIPPAGE", "ALREADY_IN_RECEIPT_PRICES"), "滑点口径未冻结")
@@ -153,7 +154,9 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
             and coverage.get("end_date") == sessions[-1], "公司行为审计未覆盖完整共同标的/区间")
     if coverage.get("complete") is not True:
         failures.append("CORPORATE_ACTION_SOURCE_INCOMPLETE")
-    allowed_actions = (bonus_actions.TYPES if config["corporate_action_policy"] == bonus_actions.POLICY
+    bonus_enabled = config["corporate_action_policy"] in (bonus_actions.POLICY, bonus_actions.VALUED_POLICY)
+    valued_bonus = config["corporate_action_policy"] == bonus_actions.VALUED_POLICY
+    allowed_actions = (bonus_actions.TYPES if bonus_enabled
                        else share_actions.TYPES if config["corporate_action_policy"] == share_actions.POLICY else ("CASH_DIVIDEND",))
     if actions and (config["corporate_action_policy"] == "REJECT_ACTION_WINDOWS"
                     or any(not isinstance(event, dict) or event.get("type") not in allowed_actions for event in actions)):
@@ -164,8 +167,10 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
         failures.append("DIVIDEND_TAX_DEBIT_RECORDS_INCOMPLETE")
     if config["corporate_action_policy"] == share_actions.POLICY and source.get("share_action_records_complete") is not True:
         failures.append("SHARE_ACTION_RECORDS_INCOMPLETE")
-    if config["corporate_action_policy"] == bonus_actions.POLICY and source.get("bonus_records_complete") is not True:
+    if bonus_enabled and source.get("bonus_records_complete") is not True:
         failures.append("BONUS_RECORDS_INCOMPLETE")
+    if valued_bonus and source.get("bonus_valuation_records_complete") is not True:
+        failures.append("BONUS_VALUATION_RECORDS_INCOMPLETE")
     if failures:
         result["blocking_reasons"] = failures
         return result
@@ -176,8 +181,8 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
     shares = (share_actions.ShareReorganizationBook(actions, source, sessions, calendar, security_ids)
               if config["corporate_action_policy"] == share_actions.POLICY else None)
     bonus = (bonus_actions.BonusEntitlementBook(actions, source, sessions, calendar, security_ids,
-                                               [order.get("order_id") for order in orders])
-             if config["corporate_action_policy"] == bonus_actions.POLICY else None)
+                                               [order.get("order_id") for order in orders], valued=valued_bonus)
+             if bonus_enabled else None)
     require(market.get("price_basis") == "RAW_UNADJUSTED" and market.get("currency") == "CNY"
             and market.get("volume_unit") == "SHARES" and market.get("amount_unit") == "CNY"
             and market.get("completed_daily_bars") is True, "账本不能使用前复权价格、未知量额单位或未收盘行情")
@@ -301,21 +306,36 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
         for lot in lots.values():
             holdings[lot["security_id"]] += lot["remaining"]
         holdings = {identity: quantity for identity, quantity in holdings.items() if quantity}
+        entitlement_values = {}
+        if valued_bonus:
+            for claim in bonus_state["pending_entitlements"]:
+                identity = claim["security_id"]
+                prior = entitlement_values.get(identity, Decimal(0))
+                entitlement_values[identity] = (None if claim["valuation_cny"] is None or prior is None
+                                                else prior + Decimal(str(claim["valuation_cny"])))
+        entitlement_value = Decimal(str(bonus_state["gross_entitlement_value_cny"])) if bonus_state and not bonus_gap else Decimal(0)
         positions, missing = [], []
-        for identity, quantity in sorted(holdings.items()):
+        for identity in sorted(set(holdings) | set(entitlement_values)):
+            quantity = holdings.get(identity, 0)
             tradable = sum(lot["remaining"] for lot in lots.values() if lot["security_id"] == identity
                            and lot["date"] < value and lot.get("sellable_from", value) <= value)
             quote = prices.get((identity, value))
-            if quote is None:
+            if quote is None and quantity:
                 missing.append(identity)
                 positions.append({"security_id": identity, "quantity": quantity, "tradable_quantity": tradable, "market_value_cny": None})
                 continue
             positions.append({"security_id": identity, "quantity": quantity,
                               "tradable_quantity": tradable,
-                              "market_value_cny": output_money(money(Decimal(str(quote["close"])) * quantity))})
+                              "market_value_cny": output_money(money(Decimal(str(quote["close"])) * quantity)) if quantity else 0})
+        if valued_bonus:
+            for position in positions:
+                rights = entitlement_values.get(position["security_id"], Decimal(0))
+                position["bonus_entitlement_value_cny"] = output_money(rights) if rights is not None else None
+                position["risk_exposure_value_cny"] = (None if rights is None or position["market_value_cny"] is None
+                                                       else output_money(Decimal(str(position["market_value_cny"])) + rights))
         equity_value = None if missing else sum((Decimal(str(row["market_value_cny"])) for row in positions), Decimal(0))
         dividend_gross, dividend_tax = dividends.balances() if dividends is not None else (Decimal(0), Decimal(0))
-        before_flow_nav = None if missing or dividend_tax is None or bonus_gap else cash + equity_value + dividend_gross - dividend_tax
+        before_flow_nav = None if missing or dividend_tax is None or bonus_gap else cash + equity_value + entitlement_value + dividend_gross - dividend_tax
         if before_flow_nav is not None:
             require(before_flow_nav > 0, "组合净值非正，不能继续计算收益")
         payments = dividends.close_receipts(value) if dividends is not None else []
@@ -331,19 +351,22 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
             movements += tax_events
         session_flow = Decimal(0)
         for clock, kind, _, movement in sorted(movements, key=lambda item: item[:3]):
+            if valued_bonus and bonus_state["value_known_at_utc"] is not None:
+                require(timestamp(clock) > timestamp(bonus_state["value_known_at_utc"]),
+                        "外部资金不能在权益估值可见之前或同秒使用该净资产；本批不猜跨类型顺序")
             if kind == "DIVIDEND":
                 cash = dividends.pay(movement, cash)
             elif kind in ("TAX_ASSESSMENT", "TAX_DEBIT"):
                 cash = dividends.deferred.process(kind, movement, cash, clock)
             else:
                 gross, tax = dividends.balances() if dividends is not None else (Decimal(0), Decimal(0))
-                noncash_value = None if equity_value is None or tax is None or bonus_gap else equity_value + gross - tax
+                noncash_value = None if equity_value is None or tax is None or bonus_gap else equity_value + entitlement_value + gross - tax
                 cash, posted_flow, settled = research_cash_flows.settle([movement], cash, noncash_value)
                 session_flow += posted_flow
                 flow_settlements.extend(settled)
         net_external_flow += session_flow
         dividend_gross, dividend_tax = dividends.balances() if dividends is not None else (Decimal(0), Decimal(0))
-        gross_assets = None if missing or bonus_gap else cash + equity_value + dividend_gross
+        gross_assets = None if missing or bonus_gap else cash + equity_value + entitlement_value + dividend_gross
         nav = None if gross_assets is None or dividend_tax is None else gross_assets - dividend_tax
         if nav is not None and before_flow_nav is not None:
             require(nav == before_flow_nav + session_flow, "内部红利到账不得变成额外本金或重复增加净值")
@@ -368,14 +391,14 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
         if bonus_state is not None:
             row["bonus_entitlements"] = bonus_state
         if nav is not None:
-            gross = equity_value
+            gross = equity_value + entitlement_value
             row["gross_weight_pct"] = pct(gross, nav)
             for position in positions:
-                weight = pct(Decimal(str(position["market_value_cny"])), nav)
+                weight = pct(Decimal(str(position.get("risk_exposure_value_cny", position["market_value_cny"]))), nav)
                 position["weight_pct"] = weight
                 if weight > config["max_position_weight_pct"]:
                     breaches.append({"date": value, "type": "CLOSE_SINGLE_POSITION_WEIGHT", "security_id": position["security_id"], "value": weight})
-            if row["gross_weight_pct"] > config["max_gross_weight_pct"] or len(holdings) > config["max_positions"]:
+            if row["gross_weight_pct"] > config["max_gross_weight_pct"] or len(positions) > config["max_positions"]:
                 breaches.append({"date": value, "type": "CLOSE_GROSS_WEIGHT_OR_POSITION_COUNT", "value": row["gross_weight_pct"]})
         else:
             row["gross_weight_pct"] = None
@@ -411,11 +434,15 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
                                        "buy_allowed": False, "eligible_for_adoption": False,
                                        "note": "仅有来源的逐批次整数拆并；股数变化不是收入，不推算碎股、现金替代或送转税额。"}
     if bonus is not None:
+        if bonus.valuations is not None:
+            bonus.valuations.finish()
         result["bonus_share_book"] = {"events": list(bonus.events.values()), "unit_events": bonus.unit_events(),
                                       "accruals": bonus.accruals, "credits": bonus.credits, "valuation_gap_history": bonus.history,
                                       "ending_pending_entitlements": bonus_state["pending_entitlements"],
                                       "unknown_tax_events": bonus.unknown_tax, "research_only": True,
                                       "formal_allowed": False, "buy_allowed": False, "eligible_for_adoption": False}
+        if bonus.valuations is not None:
+            result["bonus_share_book"]["entitlement_marks"] = bonus.valuations.journal
         if bonus.history:
             result["status"] = "BONUS_NET_ASSETS_UNRESOLVED" if bonus_gap else "BONUS_VALUATION_HISTORY_INCOMPLETE"
             result["blocking_reasons"] = ["BONUS_ENTITLEMENT_OR_TAX_VALUATION_UNKNOWN"]

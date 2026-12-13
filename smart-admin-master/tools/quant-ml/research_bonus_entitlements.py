@@ -2,13 +2,16 @@
 
 from copy import deepcopy
 from datetime import timedelta
+from decimal import Decimal
 
 from register_research_protocol import day, number, require
 from research_labels import sourced
 from research_source_audit import timestamp
+from research_bonus_valuations import BonusValuationBook
 
 
 POLICY = "EXACT_INTEGER_BONUS_ENTITLEMENT_RECEIPTS"
+VALUED_POLICY = "EXACT_INTEGER_BONUS_EXPLICIT_GROSS_MARKS"
 TYPES = ("BONUS_SHARES", "CAPITALIZATION_SHARES")
 EVENT_FIELDS = {"event_id", "type", "security_id", "record_date", "ex_date", "credit_date",
                 "bonus_numerator", "bonus_denominator", "recognition_at_utc", "terms_known_at_utc", "source_reference"}
@@ -22,7 +25,7 @@ def reference(value):
 
 
 class BonusEntitlementBook:
-    def __init__(self, actions, source, sessions, calendar, security_ids, order_ids):
+    def __init__(self, actions, source, sessions, calendar, security_ids, order_ids, valued=False):
         self.events, self.recorded, self.pending, self.unknown_tax = {}, {}, {}, {}
         self.accruals, self.credits, self.history = [], [], []
         self.sessions, self.calendar, self.order_ids = sessions, calendar, set(order_ids)
@@ -91,6 +94,7 @@ class BonusEntitlementBook:
             timestamp(tax["known_at_utc"])
             reference(tax["source_reference"])
             self.taxes[tax["event_id"]] = tax
+        self.valuations = BonusValuationBook(source, self.events, sessions) if valued else None
 
     def record_close(self, date, lots):
         for identity, event in self.events.items():
@@ -163,11 +167,20 @@ class BonusEntitlementBook:
     def snapshot(self, date):
         pending = [{"event_id": identity, "security_id": self.events[identity]["security_id"],
                     "bonus_quantity": sum(rows.values()), "valuation_cny": None} for identity, rows in sorted(self.pending.items())]
-        known = not pending and not self.unknown_tax
+        known_at, total = None, Decimal(0)
+        for row in pending:
+            mark = self.valuations.take(row["event_id"], date, row["bonus_quantity"]) if self.valuations else None
+            if mark is not None:
+                row.update(valuation_cny=mark["gross_value_cny"], mark_id=mark["mark_id"], known_at_utc=mark["known_at_utc"])
+                total += Decimal(str(mark["gross_value_cny"]))
+                known_at = max(known_at or mark["known_at_utc"], mark["known_at_utc"])
+        valuations_known = all(row["valuation_cny"] is not None for row in pending)
+        known = valuations_known and not self.unknown_tax
         if not known:
             self.history.append({"date": date, "pending_event_ids": [row["event_id"] for row in pending],
                                  "unknown_tax_event_ids": sorted(self.unknown_tax)})
-        return {"pending_entitlements": pending, "unknown_tax_event_ids": sorted(self.unknown_tax), "net_assets_known": known}
+        return {"pending_entitlements": pending, "unknown_tax_event_ids": sorted(self.unknown_tax), "net_assets_known": known,
+                "gross_entitlement_value_cny": float(total) if valuations_known else None, "value_known_at_utc": known_at}
 
     def unit_events(self):
         return [{"event_id": event["event_id"], "security_id": event["security_id"], "effective_date": event["ex_date"],
