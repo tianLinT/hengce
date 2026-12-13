@@ -3,6 +3,7 @@
 from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal, ROUND_HALF_UP
+from fractions import Fraction
 
 from register_research_protocol import day, number, require
 from research_labels import sourced
@@ -32,7 +33,7 @@ def money(value):
     return value.quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
 
 
-def assess(policy, ledger, snapshot, order, cash, holdings, prior_orders, used_quantity, calendar, dividend_net_assets=Decimal(0), dividend_tax_cash_reserve=Decimal(0)):
+def assess(policy, ledger, snapshot, order, cash, holdings, prior_orders, used_quantity, calendar, dividend_net_assets=Decimal(0), dividend_tax_cash_reserve=Decimal(0), share_events=()):
     require(isinstance(snapshot, dict) and snapshot.get("schema_version") == "hengce.quant.pretrade-snapshot.v1"
             and snapshot.get("order_id") == order["order_id"] and snapshot.get("price_basis") == "RAW_UNADJUSTED"
             and snapshot.get("currency") == "CNY" and snapshot.get("volume_unit") == "SHARES", "买入前快照身份/量价单位不完整")
@@ -72,7 +73,13 @@ def assess(policy, ledger, snapshot, order, cash, holdings, prior_orders, used_q
     bars = snapshot.get("liquidity_bars")
     require(isinstance(bars, list) and [row.get("date") for row in bars if isinstance(row, dict)] == expected_dates
             and len(bars) == lookback, "容量必须使用完整此前交易日，不能用当日日K或挑选高成交量日期")
-    volumes = []
+    unit_events = sorted((event for event in share_events if event["security_id"] == order["security_id"]
+                          and expected_dates[0] < event["effective_date"] <= order["date"]),
+                         key=lambda event: (event["effective_date"], event["event_id"]))
+    for event in unit_events:
+        require(timestamp(event["terms_known_at_utc"]) <= as_of, "容量股数单位不能使用快照之后才可见的拆并比例")
+        require(timestamp(event["effective_date"] + "T01:00:00Z") <= as_of, "拆并日初切片尚未到，容量参考股数单位未确定")
+    volumes, adjustments = [], []
     for row in bars:
         require(type(row.get("security_id")) is int and row["security_id"] == order["security_id"], "容量参考混用其他标的")
         known = timestamp(row.get("published_at_utc"))
@@ -80,7 +87,16 @@ def assess(policy, ledger, snapshot, order, cash, holdings, prior_orders, used_q
         require(close <= known <= as_of, "历史日成交量尚未完成或在快照之后才发布")
         volume = dec(row.get("volume"))
         require(volume == volume.to_integral_value() and volume <= Decimal("1e15"), "容量参考须为有界整数股数，不能混用手或异常小数")
-        volumes.append(volume)
+        current_units, applied = Fraction(volume), []
+        for event in unit_events:
+            if row["date"] < event["effective_date"]:
+                current_units *= Fraction(event["ratio_numerator"], event["ratio_denominator"])
+                require(current_units <= 10 ** 18, "拆并单位换算后的容量参考超出有界范围")
+                applied.append(event["event_id"])
+        if applied:
+            adjustments.append({"date": row["date"], "raw_volume_shares": float(volume), "event_ids": applied,
+                                "current_unit_numerator": str(current_units.numerator), "current_unit_denominator": str(current_units.denominator)})
+        volumes.append(current_units)
     reference_volume = sum(volumes) / lookback
     quantity = order["quantity"]
     notional = money(limit * quantity)
@@ -117,10 +133,10 @@ def assess(policy, ledger, snapshot, order, cash, holdings, prior_orders, used_q
         if any(value / nav * 100 > Decimal(str(policy["max_industry_weight_pct"])) for value in industry_values.values()):
             breaches.append("INDUSTRY_WEIGHT_LIMIT")
     account_quantity = used_quantity + quantity
-    participation = float(Decimal(account_quantity) / reference_volume * 100) if reference_volume > 0 else None
+    participation = float(Fraction(account_quantity) / reference_volume * 100) if reference_volume > 0 else None
     if reference_volume == 0:
         breaches.append("ZERO_PRIOR_SESSION_REFERENCE_VOLUME")
-    elif Decimal(account_quantity) > reference_volume * Decimal(str(policy["max_reference_participation_pct"])) / 100:
+    elif Fraction(account_quantity) > reference_volume * Fraction(Decimal(str(policy["max_reference_participation_pct"]))) / 100:
         breaches.append("PRIOR_SESSION_VOLUME_REFERENCE_LIMIT")
     # Receipt consistency is a retrospective check; fill price is never used to construct decision-time features.
     if Decimal(str(order["price"])) > limit:
@@ -132,6 +148,7 @@ def assess(policy, ledger, snapshot, order, cash, holdings, prior_orders, used_q
             "reserved_debit_cny": float(debit), "stress_cash_after_cny": float(after_cash), "stress_nav_cny": float(nav),
             "position_weights_pct": weights, "industry_weights_pct": industry_weights, "gross_weight_pct": gross,
             "position_count": len(after_holdings), "reference_volume_shares": float(reference_volume),
+            "reference_volume_adjustments": adjustments,
             "gross_account_quantity_including_order": account_quantity, "reference_participation_pct": participation}
 
 
@@ -168,9 +185,16 @@ def audit(evidence, source, report):
     movements += report.get("dividend_book", {}).get("tax_debit_settlements", [])
     flows = iter(sorted(movements, key=lambda row: (row["date"], row["posted_at_utc"])))
     next_flow = next(flows, None)
+    conversions = iter(sorted(report.get("share_action_book", {}).get("conversions", []), key=lambda row: (row["date"], row["credited_at_utc"])))
+    next_conversion = next(conversions, None)
     require(len(source["orders"]) == len(report["transactions"]), "风险核对与账本订单不完整")
     for order, transaction in zip(source["orders"], report["transactions"]):
         require(order["order_id"] == transaction["order_id"], "风险核对与账本订单顺序不一致")
+        while next_conversion is not None and next_conversion["date"] <= order["date"]:
+            security = next_conversion["security_id"]
+            require(holdings.get(security, 0) == next_conversion["total_before_quantity"], "风险持仓重放与拆并前实际股数不一致")
+            holdings[security] = next_conversion["total_after_quantity"]
+            next_conversion = next(conversions, None)
         while next_flow is not None and (next_flow["date"] < order["date"]
                 or next_flow["date"] == order["date"] and next_flow.get("phase") == "PREOPEN"):
             cash += Decimal(str(next_flow["signed_amount_cny"]))
@@ -182,6 +206,9 @@ def audit(evidence, source, report):
                 row = {"status": "INPUT_GAPS", "reason": "PRETRADE_SNAPSHOT_MISSING"}
             else:
                 try:
+                    holdings_known = transaction.get("holdings_state_known_at_utc")
+                    if holdings_known is not None:
+                        require(timestamp(holdings_known) <= timestamp(snapshot.get("as_of_utc")), "买入前快照不能使用未来到账的拆并股数")
                     cash_known = transaction.get("cash_state_known_at_utc")
                     if cash_known is not None:
                         require(timestamp(cash_known) <= timestamp(snapshot.get("as_of_utc")), "买入前快照不能使用未来盘前税款扣收后的资金状态")
@@ -193,7 +220,8 @@ def audit(evidence, source, report):
                     reserve = transaction.get("dividend_tax_cash_reserve_before_cny", 0)
                     require(reserve is not None, "分红税额未知，不能猜测可用现金预留")
                     row = assess(policy, evidence["execution"]["portfolio_ledger"], snapshot, order, cash, holdings,
-                                 prior, used[(order["date"], identity)], evidence["calendar"]["sessions"], Decimal(str(dividend_net)), Decimal(str(reserve)))
+                                 prior, used[(order["date"], identity)], evidence["calendar"]["sessions"], Decimal(str(dividend_net)), Decimal(str(reserve)),
+                                 report.get("share_action_book", {}).get("events", []))
                 except (ValueError, TypeError, KeyError, OverflowError) as error:
                     row = {"status": "INPUT_GAPS", "reason": "PRETRADE_INPUT_INVALID", "detail": str(error)}
             result["orders"].append(dict(row, order_id=order["order_id"], date=order["date"], security_id=identity))

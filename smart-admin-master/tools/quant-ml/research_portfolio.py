@@ -14,6 +14,7 @@ import research_pretrade_risk
 import research_cash_flows
 import research_dividends
 import research_deferred_dividend_tax as deferred_tax
+import research_share_reorganizations as share_actions
 from research_source_audit import timestamp
 
 
@@ -54,7 +55,7 @@ def validate_config(config, spec):
                 "tail_policy": "WORST_CEIL_ALPHA_DAILY_RETURNS"}
     require(all(config.get(key) == value for key, value in policies.items()), "组合账本政策缺失或不受支持")
     require(config.get("cash_flow_policy") in ("NONE", research_cash_flows.POLICY), "外部资金核算政策不受支持")
-    require(config.get("corporate_action_policy") in ("REJECT_ACTION_WINDOWS", research_dividends.POLICY, deferred_tax.POLICY), "公司行为核算政策不受支持")
+    require(config.get("corporate_action_policy") in ("REJECT_ACTION_WINDOWS", research_dividends.POLICY, deferred_tax.POLICY, share_actions.POLICY), "公司行为核算政策不受支持")
     cash = dec(config.get("initial_cash_cny"), "初始现金", True)
     require(cash == money(cash), "初始现金须精确到分")
     require(config.get("slippage_treatment") in ("ADDITIONAL_ASSUMED_SLIPPAGE", "ALREADY_IN_RECEIPT_PRICES"), "滑点口径未冻结")
@@ -151,13 +152,16 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
             and coverage.get("end_date") == sessions[-1], "公司行为审计未覆盖完整共同标的/区间")
     if coverage.get("complete") is not True:
         failures.append("CORPORATE_ACTION_SOURCE_INCOMPLETE")
+    allowed_actions = share_actions.TYPES if config["corporate_action_policy"] == share_actions.POLICY else ("CASH_DIVIDEND",)
     if actions and (config["corporate_action_policy"] == "REJECT_ACTION_WINDOWS"
-                    or any(not isinstance(event, dict) or event.get("type") != "CASH_DIVIDEND" for event in actions)):
+                    or any(not isinstance(event, dict) or event.get("type") not in allowed_actions for event in actions)):
         failures.append("CORPORATE_ACTION_WINDOW_UNSUPPORTED")
     if config["corporate_action_policy"] in (research_dividends.POLICY, deferred_tax.POLICY) and source.get("dividend_records_complete") is not True:
         failures.append("DIVIDEND_RECORDS_INCOMPLETE")
     if config["corporate_action_policy"] == deferred_tax.POLICY and source.get("dividend_tax_debits_complete") is not True:
         failures.append("DIVIDEND_TAX_DEBIT_RECORDS_INCOMPLETE")
+    if config["corporate_action_policy"] == share_actions.POLICY and source.get("share_action_records_complete") is not True:
+        failures.append("SHARE_ACTION_RECORDS_INCOMPLETE")
     if failures:
         result["blocking_reasons"] = failures
         return result
@@ -165,6 +169,8 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
     deferred = config["corporate_action_policy"] == deferred_tax.POLICY
     dividends = (research_dividends.DividendBook(actions, source, sessions, calendar, security_ids, deferred=deferred)
                  if config["corporate_action_policy"] in (research_dividends.POLICY, deferred_tax.POLICY) else None)
+    shares = (share_actions.ShareReorganizationBook(actions, source, sessions, calendar, security_ids)
+              if config["corporate_action_policy"] == share_actions.POLICY else None)
     require(market.get("price_basis") == "RAW_UNADJUSTED" and market.get("currency") == "CNY"
             and market.get("volume_unit") == "SHARES" and market.get("amount_unit") == "CNY"
             and market.get("completed_daily_bars") is True, "账本不能使用前复权价格、未知量额单位或未收盘行情")
@@ -208,6 +214,7 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
     for value in sessions:
         traded, used_volume = Decimal(0), defaultdict(int)
         cash_state_known_at = None
+        holdings_state_known_at = shares.open_session(value, lots, by_date[value]) if shares else None
         if dividends is not None:
             dividends.open_session(value, by_date[value])
         if deferred:
@@ -251,7 +258,8 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
                     require(lot_id not in seen and lot is not None and type(amount) is int and amount > 0, "卖出分配重复/未知或数量无效")
                     seen.add(lot_id)
                     require(lot["security_id"] == identity and lot["observation_date"] == order["observation_date"]
-                            and lot["date"] < value and lot["remaining"] >= amount, "禁止同日卖出、超卖或跨机会挪用股数")
+                            and lot["date"] < value and lot.get("sellable_from", value) <= value and lot["remaining"] >= amount,
+                            "禁止同日卖出、超卖、未到可卖日期或跨机会挪用股数")
                     lot["remaining"] -= amount
                     sold += amount
                 require(sold == quantity, "卖出分配与回执数量不一致")
@@ -269,21 +277,27 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
                                            "dividend_balance_known_at_utc": dividends.balance_known_at() if dividends else None,
                                            "dividend_tax_cash_reserve_before_cny": output_money(dividend_cash_reserve) if dividend_cash_reserve is not None else None,
                                            "cash_state_known_at_utc": cash_state_known_at,
+                                           "holdings_state_known_at_utc": holdings_state_known_at,
                                            "additional_slippage_cny": output_money(slip), "cash_after_cny": output_money(cash)})
         if dividends is not None:
             dividends.record_close(value, lots)
+        if shares is not None:
+            shares.record_close(value, lots)
         holdings = defaultdict(int)
         for lot in lots.values():
             holdings[lot["security_id"]] += lot["remaining"]
         holdings = {identity: quantity for identity, quantity in holdings.items() if quantity}
         positions, missing = [], []
         for identity, quantity in sorted(holdings.items()):
+            tradable = sum(lot["remaining"] for lot in lots.values() if lot["security_id"] == identity
+                           and lot["date"] < value and lot.get("sellable_from", value) <= value)
             quote = prices.get((identity, value))
             if quote is None:
                 missing.append(identity)
-                positions.append({"security_id": identity, "quantity": quantity, "market_value_cny": None})
+                positions.append({"security_id": identity, "quantity": quantity, "tradable_quantity": tradable, "market_value_cny": None})
                 continue
             positions.append({"security_id": identity, "quantity": quantity,
+                              "tradable_quantity": tradable,
                               "market_value_cny": output_money(money(Decimal(str(quote["close"])) * quantity))})
         equity_value = None if missing else sum((Decimal(str(row["market_value_cny"])) for row in positions), Decimal(0))
         dividend_gross, dividend_tax = dividends.balances() if dividends is not None else (Decimal(0), Decimal(0))
@@ -376,6 +390,10 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
             result["dividend_book"].update(tax_assessment_journal=dividends.deferred.journal,
                 tax_debit_settlements=dividends.deferred.settlements, tax_gap_history=dividends.deferred.history,
                 current_tax_resolved=not tax_unknown)
+    if shares is not None:
+        result["share_action_book"] = {"events": list(shares.events.values()), "conversions": shares.journal, "research_only": True, "formal_allowed": False,
+                                       "buy_allowed": False, "eligible_for_adoption": False,
+                                       "note": "仅有来源的逐批次整数拆并；股数变化不是收入，不推算碎股、现金替代或送转税额。"}
     return result
 
 
@@ -437,5 +455,5 @@ def _generate(spec, evidence, payload, selected_observations=None):
             "arms": results, "comparisons": comparisons, "industry_benchmark": benchmark, "source_audit": source_audit,
             "research_only": True, "formal_allowed": False, "buy_allowed": False,
             "eligible_for_adoption": False, "missing_evidence": ["行业基准与完整滚动/独立标的配对统计", "真实来源/特征/可成交规则及容量认证",
-                                                                "盘中税事项/税额修订退税、送转拆并、盘中/外币资金流及完整清算重开", "买入时风控/行业集中度真实来源与正式准入"],
+                                                                "送转待入账权益/碎股现金替代、盘中税及修订退税、盘中/外币资金与清算重开", "买入时风控/行业集中度真实来源与正式准入"],
             "note": "原始价格、股数、现金及显式红利应收账本，仅依据完整订单与事件。不模拟撮合，不补缺失估值，不合成强制清仓；日末阈值只记违规，不能事后删交易改善净值。"}
