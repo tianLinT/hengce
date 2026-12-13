@@ -246,6 +246,7 @@ def evaluate(root, sequence, actuals_path):
     with writer(root) as directory:
         records = audit(directory)
         require(sequence <= len(records), "接收序号不存在")
+        require(not records or _now() >= instant(records[-1]["record"]["received_at"]), "本机时钟早于最后接收时间，停止评价")
         receipt = records[sequence - 1]
         source = read_bounded(safe_path(directory, "snapshots", receipt["record"]["snapshot_sha256"] + ".json"))
         _, request, response = verify_snapshot(source)
@@ -255,8 +256,9 @@ def evaluate(root, sequence, actuals_path):
                   "as_of_completed_local_day": result["as_of_completed_local_day"],
                   "implementation": {path: checksum(Path(__file__).with_name(path).read_bytes()) for path in
                                      ("research_kronos_history.py", "research_kronos_contract.py", "research_calibration.py", "register_research_protocol.py")}}
-        body = {"schema_version": "hengce.quant.kronos-local-evaluation.v1", "inputs": inputs,
-                "receipt_json": canonical(receipt), "actuals_json": canonical(actuals), "result": result}
+        body = {"schema_version": "hengce.quant.kronos-local-evaluation.v2", "inputs": inputs,
+                "receipt_json": canonical(receipt), "actuals_json": canonical(actuals),
+                "actual_bars_json": canonical(actuals["bars"]), "result": result}
         target = safe_path(directory, "evaluations", digest(inputs) + ".json")
         seal(target, {"payload": canonical(body), "payload_sha256": digest(body)})
         return target

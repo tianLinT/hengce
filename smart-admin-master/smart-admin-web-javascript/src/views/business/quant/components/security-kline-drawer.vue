@@ -121,7 +121,10 @@
               <a-button size="small" type="text" :class="['tool-icon', { active: drawingPanelOpen }]" @click="toggleDrawingPanel"><EditOutlined /></a-button>
             </a-tooltip>
             <a-tooltip :title="patternToolTip">
-              <a-button size="small" type="text" :loading="patternLoading" :disabled="!patternSupported" :class="['tool-icon', { active: patternPanelOpen }]" @click="togglePatternAnalysis"><RadarChartOutlined /></a-button>
+              <a-button size="small" type="text" :loading="patternLoading" :disabled="!patternSupported" :aria-pressed="patternVisible" :class="['analysis-text-button', { active: patternVisible }]" @click="togglePatternAnalysis"><RadarChartOutlined />智能形态研判</a-button>
+            </a-tooltip>
+            <a-tooltip title="独立模型走势研究；点击查看输入条件与接入状态">
+              <a-button size="small" type="text" :aria-pressed="kronosPanelOpen" :class="['analysis-text-button', 'kronos-button', { active: kronosPanelOpen }]" @click="kronosPanelOpen = !kronosPanelOpen"><LineChartOutlined />Kronos走势推演<span class="research-badge">研究版</span></a-button>
             </a-tooltip>
             <a-tooltip title="形态历史验证">
               <a-button size="small" type="text" :disabled="!patternSupported" class="tool-icon" @click="openPatternBacktest"><ExperimentOutlined /></a-button>
@@ -184,6 +187,31 @@
         <small>{{ drawingSaveState.message }}</small>
       </div>
 
+      <KlineKronosResearchPanel
+        v-if="kronosPanelOpen"
+        :security="security"
+        :preview="kronosPreview"
+        :comparison="kronosComparison"
+        :snapshot="kronosSnapshot"
+        :snapshots="kronosSnapshots"
+        :binding="kronosBinding"
+        :importing="kronosImporting"
+        :import-error="kronosImportError"
+        :evaluation="kronosEvaluation"
+        :evaluations="kronosCurrentEvaluations"
+        :evaluation-importing="kronosEvaluationImporting"
+        :evaluation-error="kronosEvaluationError"
+        :pattern-supported="patternSupported"
+        @import-file="importKronosFile"
+        @select-snapshot="selectKronosSnapshot"
+        @remove-snapshot="removeKronosSnapshot"
+        @import-evaluation="importKronosEvaluation"
+        @select-evaluation="kronosSelectedEvaluationId = $event"
+        @remove-evaluation="removeKronosEvaluation"
+        @close="kronosPanelOpen = false"
+        @show-pattern="showPatternFromKronos"
+        @use-daily="useKronosDailyView"
+      />
       <KlinePatternAnalysisPanel
         v-if="patternVisible"
         :analysis="patternAnalysis"
@@ -252,6 +280,10 @@
   import KlinePatternConfigModal from './kline-pattern-config-modal.vue';
   import { createKlineDrawingManager } from './kline-drawing-manager';
   import { createPatternChartSeries, formatPatternTooltip } from './kline-pattern-series';
+  import KlineKronosResearchPanel from './kline-kronos-research-panel.vue';
+  import { kronosInputPreview, kronosPatternContext } from './kronos-research-state';
+  import { readKronosSnapshot, bindKronosSnapshot, kronosDirectionComparison } from './kronos-offline-result';
+  import { readKronosEvaluation } from './kronos-evaluation-result';
 
   const terminalPeriods = [
     { key: 'minute-1', label: '分时', mode: 'minute', period: '1', chartType: 'candlestick' },
@@ -350,6 +382,18 @@
   const patternBacktestModalRef = ref();
   const patternConfigModalRef = ref();
   const patternPanelOpen = ref(false);
+  const kronosPanelOpen = ref(false);
+  const kronosSnapshots = ref([]);
+  const kronosSelectedId = ref('');
+  const kronosImporting = ref(false);
+  const kronosImportError = ref('');
+  let kronosImportVersion = 0;
+  const kronosEvaluations = ref([]);
+  const kronosSelectedEvaluationId = ref('');
+  const kronosEvaluationImporting = ref(false);
+  const kronosEvaluationError = ref('');
+  let kronosEvaluationImportVersion = 0;
+  const historyDataContextKey = ref('');
   const patternRequestedByUser = ref(false);
   const patternLoading = ref(false);
   const patternReviewSaving = ref(false);
@@ -361,6 +405,7 @@
   const patternContextKey = ref('');
   const patternScenarioVisibility = ref({ MAIN: true, ALTERNATE: true, INVALID: true });
   let patternRequestVersion = 0;
+  let patternAbortController;
 
   const historyRows = computed(() => buildHistoryRows(dataList.value, historyPeriod.value));
   const minuteRows = computed(() => withIndicators(addMinuteMetrics(minuteBars.value, realtimeQuote.value?.prevClose)));
@@ -393,6 +438,24 @@
   const patternSupported = computed(() => viewMode.value === 'history' && ['day', 'week', 'month'].includes(historyPeriod.value));
   const patternVisible = computed(() => patternRequestedByUser.value && patternPanelOpen.value);
   const patternToolTip = computed(() => patternSupported.value ? '智能形态研判' : '形态研判支持日线、周线和月线');
+  const kronosInputContext = computed(() => ({
+    securityId: security.value?.securityId, mode: viewMode.value, period: historyPeriod.value,
+    adjustType: adjustType.value, rows: dataList.value, loading: loading.value,
+    sourceMatches: historyDataContextKey.value === historyDataCacheKey(),
+    cached: Boolean(klineCacheMeta.value.historySavedAt || klineCacheMeta.value.stale),
+  }));
+  const kronosPreview = computed(() => kronosInputPreview(kronosInputContext.value));
+  const kronosSnapshot = computed(() => kronosSnapshots.value.find((item) => item.id === kronosSelectedId.value));
+  const kronosBinding = computed(() => bindKronosSnapshot(kronosSnapshot.value, kronosInputContext.value));
+  const kronosCurrentEvaluations = computed(() => kronosEvaluations.value.filter((item) => item.snapshotId === kronosSnapshot.value?.id));
+  const kronosEvaluation = computed(() => kronosCurrentEvaluations.value.find((item) => item.id === kronosSelectedEvaluationId.value) || kronosCurrentEvaluations.value.at(-1));
+  const kronosComparison = computed(() => (patternContextKey.value === currentPatternContextKey() && !patternLoading.value && !patternError.value
+    ? kronosDirectionComparison(kronosSnapshot.value, patternAnalysis.value, kronosBinding.value.matched) : null) || kronosPatternContext({
+    preview: kronosPreview.value, analysis: patternAnalysis.value,
+    contextMatches: patternContextKey.value === currentPatternContextKey(),
+    loading: patternLoading.value, failed: Boolean(patternError.value),
+    hasResult: kronosBinding.value.matched,
+  }));
   const displayPrice = computed(() => realtimeQuote.value?.lastPrice ?? activeRow.value?.closePrice);
   const displayChangeAmount = computed(() => {
     if (realtimeQuote.value?.changeAmount != null) return Number(realtimeQuote.value.changeAmount);
@@ -464,6 +527,18 @@ const marketStatusMeta = computed(() => {
   });
 
   function show(row) {
+    kronosEvaluationImportVersion += 1;
+    kronosEvaluations.value = [];
+    kronosSelectedEvaluationId.value = '';
+    kronosEvaluationError.value = '';
+    kronosEvaluationImporting.value = false;
+    kronosImportVersion += 1;
+    kronosSnapshots.value = [];
+    kronosSelectedId.value = '';
+    kronosImportError.value = '';
+    kronosImporting.value = false;
+    kronosPanelOpen.value = false;
+    historyDataContextKey.value = '';
     security.value = row;
     viewMode.value = 'history';
     adjustType.value = 'forward';
@@ -485,6 +560,11 @@ const marketStatusMeta = computed(() => {
   }
 
   function close() {
+    kronosEvaluationImportVersion += 1;
+    kronosEvaluationImporting.value = false;
+    kronosImportVersion += 1;
+    kronosImporting.value = false;
+    kronosPanelOpen.value = false;
     visible.value = false;
     if (drawingSaveTimer) clearTimeout(drawingSaveTimer);
     drawingManager.cancel();
@@ -510,6 +590,7 @@ const marketStatusMeta = computed(() => {
     const rows = sortRows(cached.data);
     historicalCache.set(cacheKey.replace(/^pc:kline-history:/, ''), rows);
     dataList.value = rows;
+    historyDataContextKey.value = cacheKey;
     klineCacheMeta.value = { ...klineCacheMeta.value, historySavedAt: cached.savedAt, stale: cached.stale };
     nextTick(() => { if (viewMode.value === 'history') renderHistoryChart(); });
     return true;
@@ -541,6 +622,7 @@ const marketStatusMeta = computed(() => {
     const cachedRows = historicalCache.get(cacheKey);
     if (cachedRows?.length) {
       dataList.value = cachedRows;
+      historyDataContextKey.value = persistentCacheKey;
       await nextTick();
       if (viewMode.value === 'history') renderHistoryChart();
       return;
@@ -560,6 +642,7 @@ const marketStatusMeta = computed(() => {
         if (rows.length) writeCache(persistentCacheKey, rows);
         if (security.value?.securityId !== requestSecurityId || adjustType.value !== requestAdjustType) return;
         dataList.value = rows;
+        historyDataContextKey.value = persistentCacheKey;
         klineCacheMeta.value = { ...klineCacheMeta.value, historySavedAt: 0, stale: false };
         await nextTick();
         if (viewMode.value === 'history') renderHistoryChart();
@@ -715,6 +798,9 @@ const marketStatusMeta = computed(() => {
 
   function resetPatternAnalysis() {
     patternRequestVersion += 1;
+    patternAbortController?.abort();
+    patternAbortController = undefined;
+    patternLoading.value = false;
     patternRequestedByUser.value = false;
     patternPanelOpen.value = false;
     patternAnalysis.value = undefined;
@@ -738,8 +824,90 @@ const marketStatusMeta = computed(() => {
     await loadPatternAnalysis(false);
   }
 
+  async function showPatternFromKronos() {
+    if (!patternSupported.value) return;
+    patternRequestedByUser.value = true;
+    await loadPatternAnalysis(false);
+  }
+
+  async function importKronosFile(file) {
+    if (kronosImporting.value) return;
+    const version = ++kronosImportVersion;
+    kronosImportError.value = '';
+    kronosImporting.value = true;
+    try {
+      if (file.size > 8 * 1024 * 1024) throw new Error('离线文件超过8MiB，请检查导出内容。');
+      const text = await file.text();
+      if (version !== kronosImportVersion || !visible.value) return;
+      const snapshot = readKronosSnapshot(text.replace(/^\uFEFF/, ''));
+      if (String(snapshot.request.security_id) !== String(security.value?.securityId)) throw new Error('文件属于另一标的，请打开对应K线后导入。');
+      if (!kronosSnapshots.value.some((item) => item.id === snapshot.id)) {
+        if (kronosSnapshots.value.length >= 5) throw new Error('本页已暂存5份研究结果，请先移除一份；原始文件不受影响。');
+        kronosSnapshots.value = [...kronosSnapshots.value, snapshot];
+      }
+      selectKronosSnapshot(snapshot.id);
+    } catch (error) {
+      if (version === kronosImportVersion) kronosImportError.value = error?.message || '研究文件校验失败，已保留原结果。';
+    } finally {
+      if (version === kronosImportVersion) kronosImporting.value = false;
+    }
+  }
+
+  function removeKronosSnapshot(id) {
+    kronosEvaluations.value = kronosEvaluations.value.filter((item) => item.snapshotId !== id);
+    kronosSnapshots.value = kronosSnapshots.value.filter((item) => item.id !== id);
+    if (kronosSelectedId.value === id) selectKronosSnapshot(kronosSnapshots.value.at(-1)?.id || '');
+  }
+
+  function selectKronosSnapshot(id) {
+    if (id && !kronosSnapshots.value.some((item) => item.id === id)) return;
+    if (kronosSelectedId.value !== id) {
+      kronosEvaluationImportVersion += 1;
+      kronosEvaluationImporting.value = false;
+      kronosEvaluationError.value = '';
+      kronosSelectedEvaluationId.value = '';
+    }
+    kronosSelectedId.value = id;
+  }
+
+  async function importKronosEvaluation(file) {
+    if (kronosEvaluationImporting.value || !kronosSnapshot.value) return;
+    const snapshot = kronosSnapshot.value, version = ++kronosEvaluationImportVersion;
+    kronosEvaluationImporting.value = true;
+    kronosEvaluationError.value = '';
+    try {
+      if (file.size > 8 * 1024 * 1024) throw new Error('评价报告超过8MiB，请检查导出内容。');
+      const text = await file.text();
+      if (version !== kronosEvaluationImportVersion || !visible.value) return;
+      if (kronosSnapshot.value?.id !== snapshot.id) throw new Error('所选预测已切换，请重新导入对应评价。');
+      const evaluation = readKronosEvaluation(text.replace(/^\uFEFF/, ''), snapshot);
+      if (!kronosEvaluations.value.some((item) => item.id === evaluation.id)) {
+        if (kronosEvaluations.value.length >= 10) throw new Error('本页已暂存10份评价，请先移除一份。');
+        kronosEvaluations.value = [...kronosEvaluations.value, evaluation];
+      }
+      kronosSelectedEvaluationId.value = evaluation.id;
+    } catch (error) {
+      if (version === kronosEvaluationImportVersion) kronosEvaluationError.value = `${error?.message || '评价报告校验失败'}；已保留原有效评价。`;
+    } finally {
+      if (version === kronosEvaluationImportVersion) kronosEvaluationImporting.value = false;
+    }
+  }
+
+  function removeKronosEvaluation(id) {
+    kronosEvaluations.value = kronosEvaluations.value.filter((item) => item.id !== id);
+    if (kronosSelectedEvaluationId.value === id) kronosSelectedEvaluationId.value = '';
+  }
+
+  async function useKronosDailyView() {
+    if (adjustType.value !== 'forward') {
+      adjustType.value = 'forward';
+      await handleAdjustTypeChange();
+    }
+    await selectPeriod(terminalPeriods.find((item) => item.key === 'history-day'));
+  }
+
   async function loadPatternAnalysis(force = false) {
-    if (!patternRequestedByUser.value || !patternSupported.value || !security.value?.securityId || patternLoading.value) return;
+    if (!patternRequestedByUser.value || !patternSupported.value || !security.value?.securityId || (patternLoading.value && !force)) return;
     const contextKey = currentPatternContextKey();
     if (!force && patternAnalysis.value && patternContextKey.value === contextKey) {
       patternPanelOpen.value = true;
@@ -750,10 +918,16 @@ const marketStatusMeta = computed(() => {
     const requestSecurityId = security.value.securityId;
     const requestPeriod = historyPeriod.value;
     const requestAdjustType = adjustType.value;
+    patternAbortController?.abort();
+    const requestController = new AbortController();
+    patternAbortController = requestController;
     patternLoading.value = true;
     patternError.value = '';
     try {
-      const result = await quantApi.analyzeKlinePattern({ securityId: requestSecurityId, adjustType: requestAdjustType, period: requestPeriod, count: 600 });
+      const result = await quantApi.analyzeKlinePattern(
+        { securityId: requestSecurityId, adjustType: requestAdjustType, period: requestPeriod, count: 600 },
+        { signal: requestController.signal },
+      );
       if (currentRequestVersion !== patternRequestVersion || currentPatternContextKey() !== contextKey) return;
       patternAnalysis.value = result.data;
       if (result.data?.industryName || result.data?.conceptNames) {
@@ -770,8 +944,12 @@ const marketStatusMeta = computed(() => {
       await nextTick();
       renderHistoryChart();
     } catch (error) {
-      if (currentRequestVersion !== patternRequestVersion) return;
-      patternError.value = '形态研判暂时失败，已保留上一份结果。';
+      if (currentRequestVersion !== patternRequestVersion || error?.code === 'ERR_CANCELED' || requestController.signal.aborted) return;
+      const timeout = error?.code === 'ECONNABORTED' || String(error?.message || '').includes('timeout');
+      const reason = error?.response?.data?.msg || error?.data?.msg || error?.msg;
+      patternError.value = timeout
+        ? '形态研判超过20秒已停止。当前数据源可能不可用，请确认本地K线已同步后重试。'
+        : (reason || '形态研判暂时失败，已保留上一份结果。');
       if (!patternAnalysis.value) {
         patternRequestedByUser.value = false;
         patternPanelOpen.value = false;
@@ -779,10 +957,15 @@ const marketStatusMeta = computed(() => {
       smartSentry.captureError(error);
     } finally {
       if (currentRequestVersion === patternRequestVersion) patternLoading.value = false;
+      if (patternAbortController === requestController) patternAbortController = undefined;
     }
   }
 
   function closePatternAnalysis() {
+    patternRequestVersion += 1;
+    patternAbortController?.abort();
+    patternAbortController = undefined;
+    patternLoading.value = false;
     patternRequestedByUser.value = false;
     patternPanelOpen.value = false;
     nextTick(() => { renderHistoryChart(); resizeCharts(); });
@@ -1503,7 +1686,11 @@ const marketStatusMeta = computed(() => {
     stopRealtimeTimer();
   });
   onBeforeUnmount(() => {
+    kronosEvaluationImportVersion += 1;
+    kronosImportVersion += 1;
     componentActive = false;
+    patternAbortController?.abort();
+    patternAbortController = undefined;
     stopRealtimeTimer();
     if (drawingSaveTimer) clearTimeout(drawingSaveTimer);
     window.removeEventListener('resize', resizeCharts);
@@ -1555,7 +1742,8 @@ const marketStatusMeta = computed(() => {
   .period-tab:hover { border-color: #4fa8d8; color: #fff; background: #2b333d; }
   .period-tab.active { border-color: #29b6f6; color: #fff; background: linear-gradient(135deg, #126b98, #0f89bd); box-shadow: 0 6px 16px rgba(41,182,246,.18); }
   .more-period-tab { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 84px; }
-  .terminal-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; min-width: 0; }
+  .terminal-toolbar { flex-wrap: wrap; gap: 7px; }
+  .terminal-actions { display: flex; flex: 1 1 740px; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; min-width: 0; }
   .toolbar-group { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; min-height: 31px; padding: 3px 5px; border: 1px solid rgba(63,73,86,.86); border-radius: 10px; background: linear-gradient(180deg, rgba(39,45,54,.96), rgba(29,34,42,.96)); box-shadow: inset 0 1px 0 rgba(255,255,255,.035); white-space: nowrap; }
   .toolbar-label { padding: 0 4px 0 3px; color: #788493; font-size: 11px; line-height: 1; white-space: nowrap; }
   .data-group { padding-left: 7px; }
@@ -1576,6 +1764,11 @@ const marketStatusMeta = computed(() => {
   .chart-type-switch :deep(.ant-btn + .ant-btn) { border-left: 1px solid #3a4049; }
   .chart-type-switch :deep(.ant-btn.active) { color: #38bdf8; background: linear-gradient(180deg, #263d4b, #21323d); }
   .analysis-group, .refresh-group { flex: 0 0 auto; gap: 4px; }
+  .analysis-text-button { display: inline-flex; align-items: center; gap: 5px; height: 27px; padding: 0 7px; color: #c3cedd; font-size: 11px; }
+  .analysis-text-button.active { color: #65caff; background: #243b4a; }
+  .kronos-button { color: #cbbbf2; }
+  .kronos-button.active { color: #e4d7ff; background: #423457; }
+  .research-badge { padding: 0 4px; border: 1px solid #6e5c92; border-radius: 4px; color: #cbbbf2; font-size: 10px; line-height: 16px; }
   .tool-icon { display: inline-flex; flex: 0 0 30px; align-items: center; justify-content: center; width: 30px; min-width: 30px; height: 28px; min-height: 28px; padding: 0 !important; border-radius: 8px; color: #a7afb9 !important; line-height: 1; }
   .tool-icon :deep(.anticon) { flex: 0 0 auto; line-height: 1; }
   .tool-icon:hover { color: #38bdf8 !important; background: #27313c !important; }

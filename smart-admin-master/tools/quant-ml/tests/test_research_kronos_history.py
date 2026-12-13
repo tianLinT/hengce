@@ -183,6 +183,31 @@ class ResearchKronosHistoryTest(unittest.TestCase):
         self.assertEqual(body["inputs"]["snapshot_sha256"], receipt["record"]["snapshot_sha256"])
         self.assertEqual("SYNTHETIC_TEST_ONLY", json.loads(body["actuals_json"])["source_reference"])
 
+    def test_evaluation_rejects_clock_before_latest_receipt(self):
+        self.receipt()
+        path = Path(self.temp.name) / "actuals.json"
+        path.write_text(canonical(self.actuals()), encoding="utf-8")
+        with patch.object(ledger, "_now", return_value=datetime.fromisoformat("2026-12-11T08:00:00+00:00")):
+            with self.assertRaisesRegex(ValueError, "时钟早于"):
+                ledger.evaluate(self.root, 1, path)
+
+    def test_browser_evaluation_fixtures_preserve_float_bytes_and_recompute_status(self):
+        root = Path(__file__).resolve().parents[3] / "smart-admin-web-javascript/test/fixtures"
+        snapshot = read_json(root / "kronos-snapshot.synthetic.json")
+        _, request, response = ledger.verify_snapshot(snapshot)
+        for name in ("kronos-evaluation.synthetic.json", "kronos-evaluation-complete.synthetic.json"):
+            envelope = read_json(root / name)
+            body = json.loads(envelope["payload"])
+            self.assertEqual("hengce.quant.kronos-local-evaluation.v2", body["schema_version"])
+            self.assertEqual(ledger.digest(body), envelope["payload_sha256"])
+            source = json.loads(body["actuals_json"])
+            self.assertEqual(ledger.digest(source["bars"]), ledger.checksum(body["actual_bars_json"].encode("utf-8")))
+            self.assertIn("11.0", body["actual_bars_json"])
+            receipt = json.loads(body["receipt_json"])["record"]
+            clock = body["result"]["as_of_completed_local_day"] + "T08:00:00+00:00"
+            with patch.object(ledger, "_now", return_value=datetime.fromisoformat(clock)):
+                self.assertEqual(body["result"], ledger.evaluate_actuals(request, response, source, receipt))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,8 +1,80 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import './kronos-offline-result.cases.mjs';
+import './kronos-evaluation-result.cases.mjs';
+import { kronosInputPreview, kronosPatternContext } from '../src/views/business/quant/components/kronos-research-state.js';
 
 import { decryptData, encryptData } from '../src/lib/encrypt.js';
 import { cloneDeep, isEmpty, isNull } from '../src/utils/lodash-lite.js';
+
+function kronosFixture(count = 60) {
+  const rows = Array.from({ length: count }, (_, index) => ({
+    tradeDate: new Date(Date.UTC(2025, 0, 1 + index)).toISOString().slice(0, 10),
+    openPrice: 10, highPrice: 12, lowPrice: 9, closePrice: 11, volume: 100, amount: 1100,
+  }));
+  return { securityId: 1, mode: 'history', period: 'day', adjustType: 'forward', sourceMatches: true, rows };
+}
+
+test('Kronos页面输入即使字段齐全也不批准推理或正式推荐', () => {
+  const state = kronosInputPreview(kronosFixture(600));
+  assert.equal(state.code, 'NOT_CONNECTED');
+  assert.equal(state.totalCount, 600);
+  assert.equal(state.windowCount, 512);
+  assert.equal(state.localChecksPassed, true);
+  assert.equal(state.inferenceAllowed, false);
+  assert.equal(state.formalAllowed, false);
+});
+
+test('Kronos周期和复权不匹配时不拿日线数量冒充可用输入', () => {
+  const input = kronosFixture();
+  for (const context of [{ mode: 'minute' }, { period: 'week' }, { period: 'month' }]) {
+    const state = kronosInputPreview({ ...input, ...context });
+    assert.equal(state.code, 'UNSUPPORTED_PERIOD');
+    assert.equal(state.windowCount, 0);
+  }
+  assert.equal(kronosInputPreview({ ...input, adjustType: 'none' }).code, 'UNSUPPORTED_ADJUSTMENT');
+  assert.equal(kronosInputPreview({ ...input, securityId: null }).code, 'NO_SECURITY');
+});
+
+test('Kronos切换标的或复权加载期间不显示旧行情截止日', () => {
+  for (const context of [{ sourceMatches: false }, { loading: true }]) {
+    const state = kronosInputPreview({ ...kronosFixture(), ...context });
+    assert.equal(state.code, 'WAITING_INPUT');
+    assert.equal(state.cutoff, '--');
+    assert.equal(state.windowCount, 0);
+  }
+  assert.equal(kronosInputPreview({ ...kronosFixture(), cached: true }).cached, true);
+});
+
+test('Kronos少于60根保持不足，不补行情或预测', () => {
+  const state = kronosInputPreview(kronosFixture(59));
+  assert.equal(state.code, 'INSUFFICIENT_INPUT');
+  assert.equal(state.windowCount, 59);
+  assert.equal(state.localChecksPassed, false);
+  assert.equal(kronosInputPreview({ ...kronosFixture(), rows: null }).windowCount, 0);
+});
+
+test('Kronos拒绝缺失量额、非法价格和日期，不将空值转为零', () => {
+  for (const patch of [{ closePrice: null }, { volume: '' }, { amount: null }, { openPrice: true },
+    { highPrice: 8 }, { volume: -1 }, { lowPrice: 0 }, { closePrice: Infinity },
+    { tradeDate: '2025-02-30' }, { tradeDate: '2025-01-01' }]) {
+    const input = kronosFixture();
+    Object.assign(input.rows[5], patch);
+    assert.equal(kronosInputPreview(input).code, 'INVALID_INPUT', JSON.stringify(patch));
+  }
+});
+
+test('Kronos形态对照要求同数据日和上下文，不把已有形态当成模型共识', () => {
+  const preview = kronosInputPreview(kronosFixture());
+  const analysis = { latestTradeDate: preview.cutoff, patternName: '双底' };
+  assert.equal(kronosPatternContext({ preview, analysis }).label, '尚未研判');
+  assert.equal(kronosPatternContext({ preview, analysis, contextMatches: true }).label, '双底');
+  assert.match(kronosPatternContext({ preview, analysis, contextMatches: true }).description, /等待真实Kronos结果/);
+  assert.equal(kronosPatternContext({ preview, analysis: { ...analysis, latestTradeDate: '2025-01-01' }, contextMatches: true }).label, '数据截止日不同');
+  assert.equal(kronosPatternContext({ preview, loading: true }).label, '形态研判中');
+  assert.equal(kronosPatternContext({ preview, failed: true }).label, '形态读取失败');
+  assert.equal(kronosPatternContext({ preview, analysis: { ...analysis, status: 'INSUFFICIENT_DATA' }, contextMatches: true }).label, '形态证据不足');
+});
 
 import {
   actionStatusText,

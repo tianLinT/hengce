@@ -1,4 +1,4 @@
-import { getRequest, postRequest } from '/@/lib/axios';
+import { getRequest, postRequest, request } from '/@/lib/axios';
 
 const insightDelay = (millis) => new Promise((resolve) => setTimeout(resolve, millis));
 const hasSections = (data) => (data?.sections || []).some((section) => (section?.rows || []).length > 0);
@@ -88,7 +88,13 @@ export const quantApi = {
   getKlineDrawing: (param) => postRequest('/quant/security/drawing/get', param),
   saveKlineDrawing: (param) => postRequest('/quant/security/drawing/save', param),
   deleteKlineDrawing: (param) => postRequest('/quant/security/drawing/delete', param),
-  analyzeKlinePattern: (param) => postRequest('/quant/security/pattern/analyze', param),
+  analyzeKlinePattern: (param, config = {}) => request({
+    url: '/quant/security/pattern/analyze',
+    method: 'post',
+    data: param,
+    timeout: 20_000,
+    ...config,
+  }),
   saveKlinePatternManualReview: (param) => postRequest('/quant/security/pattern/manual-review/save', param),
   backfillKlinePatternManualReview: (limit = 100) => postRequest(`/quant/security/pattern/manual-review/backfill?limit=${limit}`),
   getKlinePatternManualReviewSummary: (param = {}) => {

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><title>Kronos离线查看器隔离测试</title></head>
+<body data-test-status="running" style="margin:0;background:#14171c;color:#e0e6f1;font:14px sans-serif">
+  <p style="padding:0 16px">仅合成测试夹具 · 不连接业务接口，不是真实模型结果</p>
+  <div id="app"></div><pre id="result" style="padding:0 16px">running</pre>
+  <script type="module">
+    import { createApp, computed, h, nextTick, ref } from 'vue';
+    import Antd from 'ant-design-vue';
+    import 'ant-design-vue/dist/reset.css';
+    import Panel from '../src/views/business/quant/components/kline-kronos-research-panel.vue';
+    import { readKronosSnapshot, bindKronosSnapshot } from '../src/views/business/quant/components/kronos-offline-result.js';
+    import { kronosInputPreview } from '../src/views/business/quant/components/kronos-research-state.js';
+    import { readKronosEvaluation } from '../src/views/business/quant/components/kronos-evaluation-result.js';
+    const text = await (await fetch('/test/fixtures/kronos-snapshot.synthetic.json')).text();
+    const evaluationText = await (await fetch('/test/fixtures/kronos-evaluation.synthetic.json')).text();
+    const fixture = readKronosSnapshot(text);
+    const rows = fixture.request.bars.map((bar) => ({ tradeDate: bar.date, openPrice: bar.open, highPrice: bar.high, lowPrice: bar.low, closePrice: bar.close, volume: bar.volume, amount: bar.amount }));
+    let state;
+    const app = createApp({
+      components: { Panel },
+      setup() {
+        const snapshot = ref(), mode = ref('day'), evaluation = ref(), evaluationError = ref('');
+        const context = computed(() => ({ securityId: 1, mode: 'history', period: mode.value, adjustType: 'forward', sourceMatches: true, rows }));
+        const binding = computed(() => bindKronosSnapshot(snapshot.value, context.value));
+        const preview = computed(() => kronosInputPreview(context.value));
+        const snapshots = computed(() => snapshot.value ? [snapshot.value] : []);
+        const onImport = async (file) => { snapshot.value = readKronosSnapshot(await file.text()); };
+        const onImportEvaluation = async (file) => { try { evaluation.value = readKronosEvaluation(await file.text(), snapshot.value); evaluationError.value = ''; } catch (error) { evaluationError.value = error.message; } };
+        const selectedEvaluation = computed(() => evaluation.value?.snapshotId === snapshot.value?.id ? evaluation.value : undefined);
+        state = { snapshot, mode, evaluation, evaluationError };
+        return () => h(Panel, { security: { securityName: '合成测试', symbol: 'TEST_ONLY' }, comparison: { label: '隔离测试', description: '不进行真实推荐' },
+          preview: preview.value, snapshot: snapshot.value, snapshots: snapshots.value, binding: binding.value, patternSupported: true,
+          evaluation: selectedEvaluation.value, evaluations: selectedEvaluation.value ? [selectedEvaluation.value] : [], evaluationError: evaluationError.value,
+          onImportFile: onImport, onImportEvaluation, onRemoveEvaluation: () => { evaluation.value = undefined; },
+          onRemoveSnapshot: () => { snapshot.value = undefined; evaluation.value = undefined; evaluationError.value = ''; } });
+      },
+    });
+    app.use(Antd).mount('#app');
+    const wait = async () => { await nextTick(); await new Promise((resolve) => setTimeout(resolve, 100)); };
+    const assert = (passed, message) => { if (!passed) throw new Error(message); };
+    const waitFor = async (predicate, message) => {
+      for (let attempt = 0; attempt < 60; attempt += 1) { await wait(); if (predicate()) return; }
+      throw new Error(message);
+    };
+    try {
+      await wait();
+      assert(document.querySelectorAll('canvas').length === 0, '未导入时不能画预测');
+      const input = document.querySelector('input[type=file]'), transfer = new DataTransfer();
+      transfer.items.add(new File([text], 'synthetic-test.json', { type: 'application/json' }));
+      input.files = transfer.files; input.dispatchEvent(new Event('change', { bubbles: true }));
+      await waitFor(() => document.querySelector('canvas')?.width > 0 && document.body.innerText.includes('非真实胜率'), '导入后应绘制研究图并说明边界');
+      state.mode.value = 'week'; await wait();
+      assert(document.querySelectorAll('canvas').length === 0 && document.body.innerText.includes('请切换同一标的的前复权日线'), '周期改变后隐藏历史曲线');
+      state.mode.value = 'day'; await wait();
+      assert(document.querySelector('canvas')?.width > 0, '返回匹配日线后应恢复研究图');
+      const evaluationInput = document.querySelector('section[aria-label="所选预测的到期评价"] input[type=file]');
+      const importEvaluation = async (content) => {
+        const data = new DataTransfer(); data.items.add(new File([content], 'evaluation.synthetic.json', { type: 'application/json' }));
+        evaluationInput.files = data.files; evaluationInput.dispatchEvent(new Event('change', { bubbles: true })); await wait();
+      };
+      await importEvaluation(evaluationText);
+      await waitFor(() => Boolean(state.evaluation.value), '评价文件应完成异步读取');
+      assert(document.querySelectorAll('.evaluation-panel tbody tr').length === 3 && document.body.innerText.includes('中间缺K')
+        && document.body.innerText.includes('日历尚未成熟'), '评价应显示三个周期及不同不足原因');
+      const id = state.evaluation.value.id, bad = JSON.parse(evaluationText); bad.payload_sha256 = '0'.repeat(64);
+      await importEvaluation(JSON.stringify(bad));
+      await waitFor(() => document.body.innerText.includes('评价报告checksum不一致'), '应显示错误报告提示');
+      assert(state.evaluation.value.id === id && document.body.innerText.includes('评价报告checksum不一致'), '错误文件不能覆盖原有效评价');
+      [...document.querySelectorAll('button')].find((button) => button.textContent.includes('移除此评价')).click(); await wait();
+      assert(!state.evaluation.value && document.body.innerText.includes('尚未导入此预测的评价报告'), '评价移除后回到空状态');
+      await importEvaluation(evaluationText);
+      await waitFor(() => Boolean(state.evaluation.value) && !state.evaluationError.value, '再次导入评价应完成后再移除预测');
+      [...document.querySelectorAll('button')].find((button) => button.textContent.includes('移除此结果')).click(); await wait();
+      assert(document.querySelectorAll('canvas').length === 0 && !state.snapshot.value && !state.evaluation.value, '移除预测后应释放图表及相关评价');
+      state.snapshot.value = fixture; state.evaluation.value = readKronosEvaluation(evaluationText, fixture); state.evaluationError.value = ''; await wait();
+      document.body.dataset.testStatus = 'passed'; document.querySelector('#result').textContent = '8/8';
+    } catch (error) { document.body.dataset.testStatus = 'failed'; document.querySelector('#result').textContent = String(error.stack || error); }
+  </script>
+</body>
+</html>
