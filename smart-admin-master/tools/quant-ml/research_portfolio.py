@@ -20,6 +20,7 @@ import research_bonus_tax as bonus_tax
 import research_bonus_tax_revisions as bonus_revisions
 import research_corporate_timeline as corporate_timeline
 import research_corporate_registration as corporate_registration
+import research_mixed_corporate as mixed_corporate
 from research_source_audit import timestamp
 
 
@@ -61,7 +62,8 @@ def validate_config(config, spec):
     require(all(config.get(key) == value for key, value in policies.items()), "组合账本政策缺失或不受支持")
     require(config.get("cash_flow_policy") in ("NONE", research_cash_flows.POLICY), "外部资金核算政策不受支持")
     require(config.get("corporate_action_policy") in ("REJECT_ACTION_WINDOWS", research_dividends.POLICY, deferred_tax.POLICY,
-            share_actions.POLICY, bonus_actions.POLICY, bonus_actions.VALUED_POLICY, bonus_tax.POLICY, bonus_revisions.POLICY), "公司行为核算政策不受支持")
+            share_actions.POLICY, bonus_actions.POLICY, bonus_actions.VALUED_POLICY, bonus_tax.POLICY, bonus_revisions.POLICY,
+            mixed_corporate.POLICY), "公司行为核算政策不受支持")
     cash = dec(config.get("initial_cash_cny"), "初始现金", True)
     require(cash == money(cash), "初始现金须精确到分")
     require(config.get("slippage_treatment") in ("ADDITIONAL_ASSUMED_SLIPPAGE", "ALREADY_IN_RECEIPT_PRICES"), "滑点口径未冻结")
@@ -115,7 +117,7 @@ def risk(daily, initial_cash, config):
             "historical_es_loss_pct": -sum(worst) / len(worst) if supported else None}
 
 
-def build(config, source, observations, sessions, market, corporate, spec, arm, parameter_hash, calendar):
+def build(config, source, observations, sessions, market, corporate, spec, arm, parameter_hash, calendar, corporate_checks=None):
     validate_config(config, spec)
     require(source.get("schema_version") == "hengce.quant.portfolio-source.v1" and source.get("arm_id") == arm
             and source.get("protocol_sha256") == digest(spec) and source.get("parameters_sha256") == parameter_hash
@@ -158,18 +160,26 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
             and coverage.get("end_date") == sessions[-1], "公司行为审计未覆盖完整共同标的/区间")
     if coverage.get("complete") is not True:
         failures.append("CORPORATE_ACTION_SOURCE_INCOMPLETE")
-    revised_bonus = config["corporate_action_policy"] == bonus_revisions.POLICY
-    deferred_bonus = config["corporate_action_policy"] in (bonus_tax.POLICY, bonus_revisions.POLICY)
-    bonus_enabled = config["corporate_action_policy"] in (bonus_actions.POLICY, bonus_actions.VALUED_POLICY, bonus_tax.POLICY, bonus_revisions.POLICY)
-    valued_bonus = config["corporate_action_policy"] in (bonus_actions.VALUED_POLICY, bonus_tax.POLICY, bonus_revisions.POLICY)
-    allowed_actions = (bonus_actions.TYPES if bonus_enabled
+    mixed = config["corporate_action_policy"] == mixed_corporate.POLICY
+    if mixed:
+        try:
+            mixed_corporate.guard(corporate_checks, corporate)
+        except (ValueError, TypeError, KeyError) as error:
+            failures.append("MIXED_CORPORATE_PREREQUISITES_NOT_MET")
+            result["mixed_prerequisite_detail"] = str(error)
+    revised_bonus = mixed or config["corporate_action_policy"] == bonus_revisions.POLICY
+    deferred_bonus = mixed or config["corporate_action_policy"] in (bonus_tax.POLICY, bonus_revisions.POLICY)
+    bonus_enabled = mixed or config["corporate_action_policy"] in (bonus_actions.POLICY, bonus_actions.VALUED_POLICY, bonus_tax.POLICY, bonus_revisions.POLICY)
+    valued_bonus = mixed or config["corporate_action_policy"] in (bonus_actions.VALUED_POLICY, bonus_tax.POLICY, bonus_revisions.POLICY)
+    dividend_enabled = mixed or config["corporate_action_policy"] in (research_dividends.POLICY, deferred_tax.POLICY)
+    allowed_actions = (("CASH_DIVIDEND",) + bonus_actions.TYPES if mixed else bonus_actions.TYPES if bonus_enabled
                        else share_actions.TYPES if config["corporate_action_policy"] == share_actions.POLICY else ("CASH_DIVIDEND",))
     if actions and (config["corporate_action_policy"] == "REJECT_ACTION_WINDOWS"
                     or any(not isinstance(event, dict) or event.get("type") not in allowed_actions for event in actions)):
         failures.append("CORPORATE_ACTION_WINDOW_UNSUPPORTED")
-    if config["corporate_action_policy"] in (research_dividends.POLICY, deferred_tax.POLICY) and source.get("dividend_records_complete") is not True:
+    if dividend_enabled and source.get("dividend_records_complete") is not True:
         failures.append("DIVIDEND_RECORDS_INCOMPLETE")
-    if config["corporate_action_policy"] == deferred_tax.POLICY and source.get("dividend_tax_debits_complete") is not True:
+    if (mixed or config["corporate_action_policy"] == deferred_tax.POLICY) and source.get("dividend_tax_debits_complete") is not True:
         failures.append("DIVIDEND_TAX_DEBIT_RECORDS_INCOMPLETE")
     if config["corporate_action_policy"] == share_actions.POLICY and source.get("share_action_records_complete") is not True:
         failures.append("SHARE_ACTION_RECORDS_INCOMPLETE")
@@ -185,12 +195,14 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
         result["blocking_reasons"] = failures
         return result
     flows_by_date = research_cash_flows.prepare(flows, sessions, orders) if config["cash_flow_policy"] == research_cash_flows.POLICY else {}
-    deferred = config["corporate_action_policy"] == deferred_tax.POLICY
-    dividends = (research_dividends.DividendBook(actions, source, sessions, calendar, security_ids, deferred=deferred)
-                 if config["corporate_action_policy"] in (research_dividends.POLICY, deferred_tax.POLICY) else None)
+    deferred = mixed or config["corporate_action_policy"] == deferred_tax.POLICY
+    dividend_actions = [event for event in actions if event["type"] == "CASH_DIVIDEND"] if mixed else actions
+    bonus_events = [event for event in actions if event["type"] in bonus_actions.TYPES] if mixed else actions
+    dividends = (research_dividends.DividendBook(dividend_actions, source, sessions, calendar, security_ids, deferred=deferred)
+                 if dividend_enabled else None)
     shares = (share_actions.ShareReorganizationBook(actions, source, sessions, calendar, security_ids)
               if config["corporate_action_policy"] == share_actions.POLICY else None)
-    bonus = (bonus_actions.BonusEntitlementBook(actions, source, sessions, calendar, security_ids,
+    bonus = (bonus_actions.BonusEntitlementBook(bonus_events, source, sessions, calendar, security_ids,
                                                [order.get("order_id") for order in orders], valued=valued_bonus, deferred=deferred_bonus, revised=revised_bonus)
              if bonus_enabled else None)
     require(market.get("price_basis") == "RAW_UNADJUSTED" and market.get("currency") == "CNY"
@@ -239,7 +251,7 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
         holdings_state_known_at = shares.open_session(value, lots, by_date[value]) if shares else None
         if bonus is not None:
             holdings_state_known_at = bonus.open_session(value, lots, by_date[value])
-        if deferred_bonus:
+        if deferred_bonus and not mixed:
             morning = bonus.deferred_tax.scheduled(value, "PREOPEN")
             require(len({row[0] for row in morning}) == len(morning), "盘前送转税事项同秒无实际先后证据")
             for clock, kind, _, movement in sorted(morning):
@@ -248,13 +260,22 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
                     cash_state_known_at = max(cash_state_known_at or movement["known_at_utc"], movement["known_at_utc"])
         if dividends is not None:
             dividends.open_session(value, by_date[value])
-        if deferred:
+        if mixed:
+            morning = bonus.deferred_tax.scheduled(value, "PREOPEN") + dividends.deferred.scheduled(value, "PREOPEN")
+            for clock, kind, _, movement in mixed_corporate.ordered(morning, source):
+                tax_book = bonus.deferred_tax if kind.startswith("BONUS_") else dividends.deferred
+                cash = tax_book.process(kind, movement, cash, clock)
+                known = mixed_corporate.known_at(kind, movement, clock, source)
+                if kind in ("TAX_DEBIT", "BONUS_TAX_DEBIT", "BONUS_TAX_REFUND"):
+                    cash_state_known_at = max(cash_state_known_at or known, known)
+        if deferred and not mixed:
             morning = dividends.deferred.scheduled(value, "PREOPEN")
             require(len({row[0] for row in morning}) == len(morning), "盘前税资料/扣款同秒无实际先后证据，本批不猜测")
             for clock, kind, _, movement in sorted(morning):
                 cash = dividends.deferred.process(kind, movement, cash, clock)
                 if kind == "TAX_DEBIT":
                     cash_state_known_at = clock
+        if deferred:
             for order in by_date[value]:
                 executed = timestamp(order.get("executed_at_utc"))
                 require(timestamp(value + "T01:00:00Z") <= executed <= timestamp(value + "T07:00:00Z"),
@@ -387,7 +408,8 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
                         "本批要求同日全部税务修订早于外部资金，不猜入金后修订的单位收益归属")
             movements += tax_events
         session_flow = Decimal(0)
-        for clock, kind, _, movement in sorted(movements, key=lambda item: item[:3]):
+        ordered_movements = mixed_corporate.ordered(movements, source) if mixed else sorted(movements, key=lambda item: item[:3])
+        for clock, kind, _, movement in ordered_movements:
             if valued_bonus and kind == "EXTERNAL" and bonus_state["value_known_at_utc"] is not None:
                 require(timestamp(clock) > timestamp(bonus_state["value_known_at_utc"]),
                         "外部资金不能在权益估值可见之前或同秒使用该净资产；本批不猜跨类型顺序")
@@ -524,6 +546,11 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
                 result["status"] = "BONUS_TAX_UNRESOLVED" if tax_book.current_unknown else "BONUS_TAX_HISTORY_INCOMPLETE"
                 result["blocking_reasons"] = ["BONUS_TAX_POINT_IN_TIME_GAP"]
                 result["risk"]["status"] = result["status"]
+    if mixed:
+        result["mixed_corporate_book"] = {"policy": mixed_corporate.POLICY, "registered_lots_checked": True,
+            "cash_and_tax_replayed": True, "source_authenticity": "DECLARATIONS_ONLY", "research_only": True,
+            "formal_allowed": False, "buy_allowed": False, "eligible_for_adoption": False,
+            "note": "仅本政策支持范围内的回执账务重放；来源/成交真实性和整体效果未认证，不代表可正式交易。"}
     return result
 
 
@@ -562,10 +589,16 @@ def _generate(spec, evidence, payload, selected_observations=None):
     require(len({source.get("basis") for source in sources.values()}) == 1, "实际成交与模拟组合不能混比")
     if config["cash_flow_policy"] == research_cash_flows.POLICY:
         research_cash_flows.common_schedule(sources)
-    results = {arm: build(config, sources[arm], observations, sessions, payload.get("market", {}), payload.get("corporate_actions", {}),
-                          spec, arm, digest(evidence["variants"]["arms"][arm]["parameters"]), evidence["calendar"]["sessions"]) for arm in ARMS}
     timeline = corporate_timeline.audit(evidence, payload, sessions, evidence["calendar"]["sessions"], sorted({row["security_id"] for row in observations}))
     registration = corporate_registration.audit(spec, evidence, payload, sessions, evidence["calendar"]["sessions"], observations, timeline)
+    results = {arm: build(config, sources[arm], observations, sessions, payload.get("market", {}), payload.get("corporate_actions", {}),
+                          spec, arm, digest(evidence["variants"]["arms"][arm]["parameters"]), evidence["calendar"]["sessions"],
+                          {"timeline": timeline.get("arms", {}).get(arm, {}).get("status"),
+                           "registration": registration.get("arms", {}).get(arm, {}).get("status")}) for arm in ARMS}
+    if config["corporate_action_policy"] == mixed_corporate.POLICY:
+        for arm, result in results.items():
+            if "ending_lots" in result:
+                mixed_corporate.reconcile_ending_lots(result["ending_lots"], registration["arms"][arm])
     for audit_result, checked, reason, label in (
             (timeline, "DECLARED_CONTRACTS_CHECKED_ONLY", "CORPORATE_TIMELINE_GAPS", "timeline"),
             (registration, "REGISTERED_LOTS_RECONCILED_ONLY", "REGISTRATION_REPLAY_GAPS", "registration")):
@@ -601,5 +634,5 @@ def _generate(spec, evidence, payload, selected_observations=None):
             "corporate_action_registration": registration,
             "research_only": True, "formal_allowed": False, "buy_allowed": False,
             "eligible_for_adoption": False, "missing_evidence": ["行业基准与完整滚动/独立标的配对统计", "真实来源/特征/可成交规则及容量认证",
-                                                                "混合公司行为现金/税费/净值回放、拆并混合与碎股现金替代及盘中税/首评低于实缴等例外、盘中/外币资金与清算重开", "买入时风控/行业集中度真实来源与正式准入"],
+                                                                "拆并混合/同方案多种送转与碎股现金替代及盘中税/首评低于实缴等例外、盘中/外币资金与清算重开", "买入时风控/行业集中度真实来源与正式准入"],
             "note": "原始价格、股数、现金及显式红利应收账本，仅依据完整订单与事件。不模拟撮合，不补缺失估值，不合成强制清仓；日末阈值只记违规，不能事后删交易改善净值。"}
