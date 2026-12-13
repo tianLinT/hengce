@@ -189,6 +189,7 @@ def audit(evidence, source, report):
     movements = report.get("cash_flow_settlements", []) + report.get("dividend_book", {}).get("cash_settlements", [])
     movements += report.get("dividend_book", {}).get("tax_debit_settlements", [])
     movements += report.get("bonus_share_book", {}).get("tax_debit_settlements", [])
+    movements += report.get("bonus_share_book", {}).get("tax_refund_settlements", [])
     flows = iter(sorted(movements, key=lambda row: (row["date"], row["posted_at_utc"])))
     next_flow = next(flows, None)
     conversions = iter(sorted(report.get("share_action_book", {}).get("conversions", []), key=lambda row: (row["date"], row["credited_at_utc"])))
@@ -220,12 +221,14 @@ def audit(evidence, source, report):
                 try:
                     require(transaction.get("bonus_net_assets_known_before", True) is True,
                             "送转权益尚未到账估值或税额未知，不能猜测买入时净资产")
+                    require(transaction.get("bonus_tax_refund_receivable_before_cny", 0) == 0,
+                            "退税应收尚未到账，本批不推算盘中应收估值或将其当作现金")
                     holdings_known = transaction.get("holdings_state_known_at_utc")
                     if holdings_known is not None:
                         require(timestamp(holdings_known) <= timestamp(snapshot.get("as_of_utc")), "买入前快照不能使用未来到账的拆并股数")
                     cash_known = transaction.get("cash_state_known_at_utc")
                     if cash_known is not None:
-                        require(timestamp(cash_known) <= timestamp(snapshot.get("as_of_utc")), "买入前快照不能使用未来盘前税款扣收后的资金状态")
+                        require(timestamp(cash_known) <= timestamp(snapshot.get("as_of_utc")), "买入前快照不能使用未来盘前税款收退后的资金状态")
                     dividend_net = transaction.get("dividend_net_receivable_before_cny", 0)
                     require(dividend_net is not None, "分红税额未知，不能猜测买入时净资产")
                     balance_known = transaction.get("dividend_balance_known_at_utc")

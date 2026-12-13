@@ -9,6 +9,7 @@ from research_labels import sourced
 from research_source_audit import timestamp
 from research_bonus_valuations import BonusValuationBook
 from research_bonus_tax import BonusTaxLedger
+from research_bonus_tax_revisions import RevisedBonusTaxLedger
 
 
 POLICY = "EXACT_INTEGER_BONUS_ENTITLEMENT_RECEIPTS"
@@ -26,7 +27,7 @@ def reference(value):
 
 
 class BonusEntitlementBook:
-    def __init__(self, actions, source, sessions, calendar, security_ids, order_ids, valued=False, deferred=False):
+    def __init__(self, actions, source, sessions, calendar, security_ids, order_ids, valued=False, deferred=False, revised=False):
         self.events, self.recorded, self.pending, self.unknown_tax = {}, {}, {}, {}
         self.accruals, self.credits, self.history = [], [], []
         self.sessions, self.calendar, self.order_ids = sessions, calendar, set(order_ids)
@@ -98,7 +99,8 @@ class BonusEntitlementBook:
             reference(tax["source_reference"])
             self.taxes[tax["event_id"]] = tax
         self.valuations = BonusValuationBook(source, self.events, sessions) if valued else None
-        self.deferred_tax = BonusTaxLedger(source, self.events, self.taxes, self.receipts, sessions, calendar) if deferred else None
+        tax_class = RevisedBonusTaxLedger if revised else BonusTaxLedger
+        self.deferred_tax = tax_class(source, self.events, self.taxes, self.receipts, sessions, calendar) if deferred else None
         if self.deferred_tax is not None:
             self.unknown_tax = self.deferred_tax.current_unknown
 
