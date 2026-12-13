@@ -156,7 +156,8 @@ def audit(evidence, source, report):
     policy = evidence["execution"].get("portfolio_pretrade")
     if policy is not None:
         validate_policy(policy)
-    account_complete = report["status"] in ("COMPLETE_DESCRIPTIVE_ONLY", "VALUATION_INCOMPLETE", "DIVIDEND_TAX_UNRESOLVED", "DIVIDEND_TAX_HISTORY_INCOMPLETE")
+    account_complete = report["status"] in ("COMPLETE_DESCRIPTIVE_ONLY", "VALUATION_INCOMPLETE", "DIVIDEND_TAX_UNRESOLVED", "DIVIDEND_TAX_HISTORY_INCOMPLETE",
+                                            "BONUS_NET_ASSETS_UNRESOLVED", "BONUS_VALUATION_HISTORY_INCOMPLETE")
     buys = [row for row in source["orders"] if isinstance(row, dict) and row.get("side") == "BUY"]
     result = {"schema_version": "hengce.quant.pretrade-risk-review.v1", "status": "NOT_CONFIGURED", "orders": [],
               "policy_sha256": digest(policy) if policy is not None else None, "expected_buy_orders": len(buys) if account_complete else None,
@@ -187,6 +188,8 @@ def audit(evidence, source, report):
     next_flow = next(flows, None)
     conversions = iter(sorted(report.get("share_action_book", {}).get("conversions", []), key=lambda row: (row["date"], row["credited_at_utc"])))
     next_conversion = next(conversions, None)
+    credits = iter(report.get("bonus_share_book", {}).get("credits", []))
+    next_credit = next(credits, None)
     require(len(source["orders"]) == len(report["transactions"]), "风险核对与账本订单不完整")
     for order, transaction in zip(source["orders"], report["transactions"]):
         require(order["order_id"] == transaction["order_id"], "风险核对与账本订单顺序不一致")
@@ -195,6 +198,10 @@ def audit(evidence, source, report):
             require(holdings.get(security, 0) == next_conversion["total_before_quantity"], "风险持仓重放与拆并前实际股数不一致")
             holdings[security] = next_conversion["total_after_quantity"]
             next_conversion = next(conversions, None)
+        while next_credit is not None and next_credit["date"] <= order["date"]:
+            security = next_credit["security_id"]
+            holdings[security] = holdings.get(security, 0) + next_credit["total_credited_quantity"]
+            next_credit = next(credits, None)
         while next_flow is not None and (next_flow["date"] < order["date"]
                 or next_flow["date"] == order["date"] and next_flow.get("phase") == "PREOPEN"):
             cash += Decimal(str(next_flow["signed_amount_cny"]))
@@ -206,6 +213,8 @@ def audit(evidence, source, report):
                 row = {"status": "INPUT_GAPS", "reason": "PRETRADE_SNAPSHOT_MISSING"}
             else:
                 try:
+                    require(transaction.get("bonus_net_assets_known_before", True) is True,
+                            "送转权益尚未到账估值或税额未知，不能猜测买入时净资产")
                     holdings_known = transaction.get("holdings_state_known_at_utc")
                     if holdings_known is not None:
                         require(timestamp(holdings_known) <= timestamp(snapshot.get("as_of_utc")), "买入前快照不能使用未来到账的拆并股数")
@@ -221,7 +230,7 @@ def audit(evidence, source, report):
                     require(reserve is not None, "分红税额未知，不能猜测可用现金预留")
                     row = assess(policy, evidence["execution"]["portfolio_ledger"], snapshot, order, cash, holdings,
                                  prior, used[(order["date"], identity)], evidence["calendar"]["sessions"], Decimal(str(dividend_net)), Decimal(str(reserve)),
-                                 report.get("share_action_book", {}).get("events", []))
+                                 report.get("share_action_book", {}).get("events", []) + report.get("bonus_share_book", {}).get("unit_events", []))
                 except (ValueError, TypeError, KeyError, OverflowError) as error:
                     row = {"status": "INPUT_GAPS", "reason": "PRETRADE_INPUT_INVALID", "detail": str(error)}
             result["orders"].append(dict(row, order_id=order["order_id"], date=order["date"], security_id=identity))

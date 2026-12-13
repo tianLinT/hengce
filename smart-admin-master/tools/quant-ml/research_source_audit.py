@@ -105,6 +105,8 @@ def inspect_entry(entry, origin, source, sessions):
                              ("dividend_tax_debits", "posted_at_utc"),
                              ("share_conversion_receipts", "credited_at_utc"), ("share_conversion_receipts", "tax_known_at_utc"),
                              ("share_conversion_receipts", "receipt_known_at_utc"),
+                             ("bonus_share_receipts", "credited_at_utc"), ("bonus_share_receipts", "receipt_known_at_utc"),
+                             ("bonus_tax_assessments", "known_at_utc"),
                              ("events", "terms_known_at_utc")):
             for row in source.get(field, []):
                 if isinstance(row, dict) and clock in row:
