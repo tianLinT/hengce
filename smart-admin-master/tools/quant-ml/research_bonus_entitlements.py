@@ -8,6 +8,7 @@ from register_research_protocol import day, number, require
 from research_labels import sourced
 from research_source_audit import timestamp
 from research_bonus_valuations import BonusValuationBook
+from research_bonus_tax import BonusTaxLedger
 
 
 POLICY = "EXACT_INTEGER_BONUS_ENTITLEMENT_RECEIPTS"
@@ -25,7 +26,7 @@ def reference(value):
 
 
 class BonusEntitlementBook:
-    def __init__(self, actions, source, sessions, calendar, security_ids, order_ids, valued=False):
+    def __init__(self, actions, source, sessions, calendar, security_ids, order_ids, valued=False, deferred=False):
         self.events, self.recorded, self.pending, self.unknown_tax = {}, {}, {}, {}
         self.accruals, self.credits, self.history = [], [], []
         self.sessions, self.calendar, self.order_ids = sessions, calendar, set(order_ids)
@@ -90,11 +91,16 @@ class BonusEntitlementBook:
             tax = deepcopy(original)
             require(type(tax["eligible_quantity"]) is int and 0 <= tax["eligible_quantity"] <= 10 ** 15, "送转税务登记股数无效")
             number(tax["final_tax_cny"], "送转最终税额")
-            require(tax["final_tax_cny"] == 0, "首批只支持账户有据的最终零税，非零及递延扣税待独立实现")
+            amount = Decimal(str(tax["final_tax_cny"]))
+            require(amount <= Decimal("1e12") and amount == amount.quantize(Decimal(".01")), "送转最终税额须为有界、精确到分的金额")
+            require(deferred or tax["final_tax_cny"] == 0, "首批只支持账户有据的最终零税，非零及递延扣税待独立实现")
             timestamp(tax["known_at_utc"])
             reference(tax["source_reference"])
             self.taxes[tax["event_id"]] = tax
         self.valuations = BonusValuationBook(source, self.events, sessions) if valued else None
+        self.deferred_tax = BonusTaxLedger(source, self.events, self.taxes, self.receipts, sessions, calendar) if deferred else None
+        if self.deferred_tax is not None:
+            self.unknown_tax = self.deferred_tax.current_unknown
 
     def record_close(self, date, lots):
         for identity, event in self.events.items():
@@ -109,6 +115,7 @@ class BonusEntitlementBook:
             tax = self.taxes.get(identity)
             if tax is not None:
                 require(tax["eligible_quantity"] == sum(quantities), "送转税务与实际登记股数不一致")
+                require(quantities or tax["final_tax_cny"] == 0, "零登记权益不能产生他人送转税负")
             require(bool(quantities) or identity not in self.receipts, "零登记权益不能注入他人送转股份")
 
     def open_session(self, date, lots, orders):
@@ -120,7 +127,9 @@ class BonusEntitlementBook:
                 if not quantity:
                     continue
                 tax = self.taxes.get(identity)
-                if tax is None or timestamp(tax["known_at_utc"]) > timestamp(event["recognition_at_utc"]):
+                if self.deferred_tax is not None:
+                    self.deferred_tax.accrue(identity, quantity)
+                elif tax is None or timestamp(tax["known_at_utc"]) > timestamp(event["recognition_at_utc"]):
                     self.unknown_tax[identity] = "TAX_MISSING_OR_LATE_NOT_BACKFILLED"
                 claims = {key: lot["remaining"] * event["bonus_numerator"] // event["bonus_denominator"]
                           for key, lot in recorded.items()}

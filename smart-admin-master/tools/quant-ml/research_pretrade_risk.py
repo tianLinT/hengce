@@ -33,7 +33,7 @@ def money(value):
     return value.quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
 
 
-def assess(policy, ledger, snapshot, order, cash, holdings, prior_orders, used_quantity, calendar, dividend_net_assets=Decimal(0), dividend_tax_cash_reserve=Decimal(0), share_events=()):
+def assess(policy, ledger, snapshot, order, cash, holdings, prior_orders, used_quantity, calendar, dividend_net_assets=Decimal(0), dividend_tax_cash_reserve=Decimal(0), share_events=(), bonus_tax_liability=Decimal(0), bonus_tax_cash_reserve=Decimal(0)):
     require(isinstance(snapshot, dict) and snapshot.get("schema_version") == "hengce.quant.pretrade-snapshot.v1"
             and snapshot.get("order_id") == order["order_id"] and snapshot.get("price_basis") == "RAW_UNADJUSTED"
             and snapshot.get("currency") == "CNY" and snapshot.get("volume_unit") == "SHARES", "买入前快照身份/量价单位不完整")
@@ -109,7 +109,7 @@ def assess(policy, ledger, snapshot, order, cash, holdings, prior_orders, used_q
     after_holdings = dict(holdings)
     after_holdings[order["security_id"]] = after_holdings.get(order["security_id"], 0) + quantity
     values = {identity: money(by_id[identity][0] * count) for identity, count in after_holdings.items()}
-    nav = money(after_cash + sum(values.values(), Decimal(0)) + dividend_net_assets)
+    nav = money(after_cash + sum(values.values(), Decimal(0)) + dividend_net_assets - bonus_tax_liability)
     industry_values = defaultdict(Decimal)
     for identity, value in values.items():
         industry_values[by_id[identity][1]] += value
@@ -118,6 +118,8 @@ def assess(policy, ledger, snapshot, order, cash, holdings, prior_orders, used_q
         breaches.append("INSUFFICIENT_LIMIT_PRICE_RESERVED_CASH")
     if dividend_tax_cash_reserve > 0 and after_cash - dividend_tax_cash_reserve < 0:
         breaches.append("INSUFFICIENT_CASH_AFTER_DIVIDEND_TAX_RESERVE")
+    if bonus_tax_cash_reserve > 0 and after_cash - dividend_tax_cash_reserve - bonus_tax_cash_reserve < 0:
+        breaches.append("INSUFFICIENT_CASH_AFTER_BONUS_TAX_RESERVE")
     if nav <= 0:
         breaches.append("NONPOSITIVE_LIMIT_PRICE_STRESS_NAV")
     if len(after_holdings) > ledger["max_positions"]:
@@ -145,6 +147,7 @@ def assess(policy, ledger, snapshot, order, cash, holdings, prior_orders, used_q
             "assessment_basis": "DECLARED_LIMIT_PRICE_STRESS_AT_PRE_SUBMIT_MARKS", "cash_before_cny": float(cash),
             "dividend_net_receivable_cny": float(dividend_net_assets),
             "dividend_tax_cash_reserve_cny": float(dividend_tax_cash_reserve),
+            "bonus_tax_liability_cny": float(bonus_tax_liability), "bonus_tax_cash_reserve_cny": float(bonus_tax_cash_reserve),
             "reserved_debit_cny": float(debit), "stress_cash_after_cny": float(after_cash), "stress_nav_cny": float(nav),
             "position_weights_pct": weights, "industry_weights_pct": industry_weights, "gross_weight_pct": gross,
             "position_count": len(after_holdings), "reference_volume_shares": float(reference_volume),
@@ -157,7 +160,8 @@ def audit(evidence, source, report):
     if policy is not None:
         validate_policy(policy)
     account_complete = report["status"] in ("COMPLETE_DESCRIPTIVE_ONLY", "VALUATION_INCOMPLETE", "DIVIDEND_TAX_UNRESOLVED", "DIVIDEND_TAX_HISTORY_INCOMPLETE",
-                                            "BONUS_NET_ASSETS_UNRESOLVED", "BONUS_VALUATION_HISTORY_INCOMPLETE")
+                                            "BONUS_NET_ASSETS_UNRESOLVED", "BONUS_VALUATION_HISTORY_INCOMPLETE",
+                                            "BONUS_TAX_UNRESOLVED", "BONUS_TAX_HISTORY_INCOMPLETE")
     buys = [row for row in source["orders"] if isinstance(row, dict) and row.get("side") == "BUY"]
     result = {"schema_version": "hengce.quant.pretrade-risk-review.v1", "status": "NOT_CONFIGURED", "orders": [],
               "policy_sha256": digest(policy) if policy is not None else None, "expected_buy_orders": len(buys) if account_complete else None,
@@ -184,6 +188,7 @@ def audit(evidence, source, report):
     holdings, used, prior = {}, defaultdict(int), []
     movements = report.get("cash_flow_settlements", []) + report.get("dividend_book", {}).get("cash_settlements", [])
     movements += report.get("dividend_book", {}).get("tax_debit_settlements", [])
+    movements += report.get("bonus_share_book", {}).get("tax_debit_settlements", [])
     flows = iter(sorted(movements, key=lambda row: (row["date"], row["posted_at_utc"])))
     next_flow = next(flows, None)
     conversions = iter(sorted(report.get("share_action_book", {}).get("conversions", []), key=lambda row: (row["date"], row["credited_at_utc"])))
@@ -228,9 +233,16 @@ def audit(evidence, source, report):
                         require(timestamp(balance_known) <= timestamp(snapshot.get("as_of_utc")), "买入前快照尚不能使用未来确认的分红应收")
                     reserve = transaction.get("dividend_tax_cash_reserve_before_cny", 0)
                     require(reserve is not None, "分红税额未知，不能猜测可用现金预留")
+                    bonus_liability = transaction.get("bonus_tax_liability_before_cny", 0)
+                    bonus_reserve = transaction.get("bonus_tax_cash_reserve_before_cny", 0)
+                    require(bonus_liability is not None and bonus_reserve is not None, "送转最终税额未知，不能猜测净资产或可用现金预留")
+                    bonus_known = transaction.get("bonus_tax_balance_known_at_utc")
+                    if bonus_known is not None:
+                        require(timestamp(bonus_known) <= timestamp(snapshot.get("as_of_utc")), "买入前快照不能使用未来送转税评估或扣款资料")
                     row = assess(policy, evidence["execution"]["portfolio_ledger"], snapshot, order, cash, holdings,
                                  prior, used[(order["date"], identity)], evidence["calendar"]["sessions"], Decimal(str(dividend_net)), Decimal(str(reserve)),
-                                 report.get("share_action_book", {}).get("events", []) + report.get("bonus_share_book", {}).get("unit_events", []))
+                                 report.get("share_action_book", {}).get("events", []) + report.get("bonus_share_book", {}).get("unit_events", []),
+                                 Decimal(str(bonus_liability)), Decimal(str(bonus_reserve)))
                 except (ValueError, TypeError, KeyError, OverflowError) as error:
                     row = {"status": "INPUT_GAPS", "reason": "PRETRADE_INPUT_INVALID", "detail": str(error)}
             result["orders"].append(dict(row, order_id=order["order_id"], date=order["date"], security_id=identity))

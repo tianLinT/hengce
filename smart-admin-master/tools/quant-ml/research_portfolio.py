@@ -16,6 +16,7 @@ import research_dividends
 import research_deferred_dividend_tax as deferred_tax
 import research_share_reorganizations as share_actions
 import research_bonus_entitlements as bonus_actions
+import research_bonus_tax as bonus_tax
 from research_source_audit import timestamp
 
 
@@ -57,7 +58,7 @@ def validate_config(config, spec):
     require(all(config.get(key) == value for key, value in policies.items()), "组合账本政策缺失或不受支持")
     require(config.get("cash_flow_policy") in ("NONE", research_cash_flows.POLICY), "外部资金核算政策不受支持")
     require(config.get("corporate_action_policy") in ("REJECT_ACTION_WINDOWS", research_dividends.POLICY, deferred_tax.POLICY,
-            share_actions.POLICY, bonus_actions.POLICY, bonus_actions.VALUED_POLICY), "公司行为核算政策不受支持")
+            share_actions.POLICY, bonus_actions.POLICY, bonus_actions.VALUED_POLICY, bonus_tax.POLICY), "公司行为核算政策不受支持")
     cash = dec(config.get("initial_cash_cny"), "初始现金", True)
     require(cash == money(cash), "初始现金须精确到分")
     require(config.get("slippage_treatment") in ("ADDITIONAL_ASSUMED_SLIPPAGE", "ALREADY_IN_RECEIPT_PRICES"), "滑点口径未冻结")
@@ -154,8 +155,9 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
             and coverage.get("end_date") == sessions[-1], "公司行为审计未覆盖完整共同标的/区间")
     if coverage.get("complete") is not True:
         failures.append("CORPORATE_ACTION_SOURCE_INCOMPLETE")
-    bonus_enabled = config["corporate_action_policy"] in (bonus_actions.POLICY, bonus_actions.VALUED_POLICY)
-    valued_bonus = config["corporate_action_policy"] == bonus_actions.VALUED_POLICY
+    deferred_bonus = config["corporate_action_policy"] == bonus_tax.POLICY
+    bonus_enabled = config["corporate_action_policy"] in (bonus_actions.POLICY, bonus_actions.VALUED_POLICY, bonus_tax.POLICY)
+    valued_bonus = config["corporate_action_policy"] in (bonus_actions.VALUED_POLICY, bonus_tax.POLICY)
     allowed_actions = (bonus_actions.TYPES if bonus_enabled
                        else share_actions.TYPES if config["corporate_action_policy"] == share_actions.POLICY else ("CASH_DIVIDEND",))
     if actions and (config["corporate_action_policy"] == "REJECT_ACTION_WINDOWS"
@@ -171,6 +173,8 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
         failures.append("BONUS_RECORDS_INCOMPLETE")
     if valued_bonus and source.get("bonus_valuation_records_complete") is not True:
         failures.append("BONUS_VALUATION_RECORDS_INCOMPLETE")
+    if deferred_bonus and source.get("bonus_tax_debits_complete") is not True:
+        failures.append("BONUS_TAX_DEBIT_RECORDS_INCOMPLETE")
     if failures:
         result["blocking_reasons"] = failures
         return result
@@ -181,7 +185,7 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
     shares = (share_actions.ShareReorganizationBook(actions, source, sessions, calendar, security_ids)
               if config["corporate_action_policy"] == share_actions.POLICY else None)
     bonus = (bonus_actions.BonusEntitlementBook(actions, source, sessions, calendar, security_ids,
-                                               [order.get("order_id") for order in orders], valued=valued_bonus)
+                                               [order.get("order_id") for order in orders], valued=valued_bonus, deferred=deferred_bonus)
              if bonus_enabled else None)
     require(market.get("price_basis") == "RAW_UNADJUSTED" and market.get("currency") == "CNY"
             and market.get("volume_unit") == "SHARES" and market.get("amount_unit") == "CNY"
@@ -229,6 +233,13 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
         holdings_state_known_at = shares.open_session(value, lots, by_date[value]) if shares else None
         if bonus is not None:
             holdings_state_known_at = bonus.open_session(value, lots, by_date[value])
+        if deferred_bonus:
+            morning = bonus.deferred_tax.scheduled(value, "PREOPEN")
+            require(len({row[0] for row in morning}) == len(morning), "盘前送转税事项同秒无实际先后证据")
+            for clock, kind, _, movement in sorted(morning):
+                cash = bonus.deferred_tax.process(kind, movement, cash, clock)
+                if kind == "BONUS_TAX_DEBIT":
+                    cash_state_known_at = max(cash_state_known_at or movement["known_at_utc"], movement["known_at_utc"])
         if dividends is not None:
             dividends.open_session(value, by_date[value])
         if deferred:
@@ -294,6 +305,11 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
                                            "holdings_state_known_at_utc": holdings_state_known_at,
                                            "bonus_net_assets_known_before": not bonus or not bonus.pending and not bonus.unknown_tax,
                                            "additional_slippage_cny": output_money(slip), "cash_after_cny": output_money(cash)})
+            if deferred_bonus:
+                tax_liability = bonus.deferred_tax.liability()
+                result["transactions"][-1].update(bonus_tax_liability_before_cny=output_money(tax_liability) if tax_liability is not None else None,
+                    bonus_tax_cash_reserve_before_cny=output_money(tax_liability) if tax_liability is not None else None,
+                    bonus_tax_balance_known_at_utc=bonus.deferred_tax.known_at())
         if dividends is not None:
             dividends.record_close(value, lots)
         if shares is not None:
@@ -313,7 +329,8 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
                 prior = entitlement_values.get(identity, Decimal(0))
                 entitlement_values[identity] = (None if claim["valuation_cny"] is None or prior is None
                                                 else prior + Decimal(str(claim["valuation_cny"])))
-        entitlement_value = Decimal(str(bonus_state["gross_entitlement_value_cny"])) if bonus_state and not bonus_gap else Decimal(0)
+        entitlement_value = (Decimal(str(bonus_state["gross_entitlement_value_cny"]))
+                             if bonus_state and bonus_state["gross_entitlement_value_cny"] is not None else Decimal(0))
         positions, missing = [], []
         for identity in sorted(set(holdings) | set(entitlement_values)):
             quantity = holdings.get(identity, 0)
@@ -335,7 +352,9 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
                                                        else output_money(Decimal(str(position["market_value_cny"])) + rights))
         equity_value = None if missing else sum((Decimal(str(row["market_value_cny"])) for row in positions), Decimal(0))
         dividend_gross, dividend_tax = dividends.balances() if dividends is not None else (Decimal(0), Decimal(0))
-        before_flow_nav = None if missing or dividend_tax is None or bonus_gap else cash + equity_value + entitlement_value + dividend_gross - dividend_tax
+        bonus_liability = bonus.deferred_tax.liability() if deferred_bonus else Decimal(0)
+        before_flow_nav = (None if missing or dividend_tax is None or bonus_gap or bonus_liability is None
+                           else cash + equity_value + entitlement_value + dividend_gross - dividend_tax - bonus_liability)
         if before_flow_nav is not None:
             require(before_flow_nav > 0, "组合净值非正，不能继续计算收益")
         payments = dividends.close_receipts(value) if dividends is not None else []
@@ -349,30 +368,48 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
             for clock, _, _, _ in tax_events:
                 require(sum(item[0] == clock for item in movements + tax_events) == 1, "收盘后税事件与其他记录同秒无先后证据，本批不猜测")
             movements += tax_events
+        if deferred_bonus:
+            tax_events = bonus.deferred_tax.scheduled(value, "AFTER_CLOSE")
+            for clock, _, _, _ in tax_events:
+                require(sum(item[0] == clock for item in movements + tax_events) == 1, "收盘后送转税与其他事项同秒无实际先后证据")
+            movements += tax_events
         session_flow = Decimal(0)
         for clock, kind, _, movement in sorted(movements, key=lambda item: item[:3]):
-            if valued_bonus and bonus_state["value_known_at_utc"] is not None:
+            if valued_bonus and kind == "EXTERNAL" and bonus_state["value_known_at_utc"] is not None:
                 require(timestamp(clock) > timestamp(bonus_state["value_known_at_utc"]),
                         "外部资金不能在权益估值可见之前或同秒使用该净资产；本批不猜跨类型顺序")
             if kind == "DIVIDEND":
                 cash = dividends.pay(movement, cash)
             elif kind in ("TAX_ASSESSMENT", "TAX_DEBIT"):
                 cash = dividends.deferred.process(kind, movement, cash, clock)
+            elif kind in ("BONUS_TAX_ASSESSMENT", "BONUS_TAX_DEBIT"):
+                cash = bonus.deferred_tax.process(kind, movement, cash, clock)
             else:
                 gross, tax = dividends.balances() if dividends is not None else (Decimal(0), Decimal(0))
-                noncash_value = None if equity_value is None or tax is None or bonus_gap else equity_value + entitlement_value + gross - tax
+                if deferred_bonus:
+                    tax_known_at = bonus.deferred_tax.known_at()
+                    require(tax_known_at is None or timestamp(tax_known_at) < timestamp(clock), "外部资金不能使用尚不可见或同秒无顺序的送转扣税资料")
+                bonus_liability = bonus.deferred_tax.liability() if deferred_bonus else Decimal(0)
+                noncash_value = (None if equity_value is None or tax is None or bonus_gap or bonus_liability is None
+                                 else equity_value + entitlement_value + gross - tax - bonus_liability)
                 cash, posted_flow, settled = research_cash_flows.settle([movement], cash, noncash_value)
                 session_flow += posted_flow
                 flow_settlements.extend(settled)
         net_external_flow += session_flow
         dividend_gross, dividend_tax = dividends.balances() if dividends is not None else (Decimal(0), Decimal(0))
-        gross_assets = None if missing or bonus_gap else cash + equity_value + entitlement_value + dividend_gross
-        nav = None if gross_assets is None or dividend_tax is None else gross_assets - dividend_tax
+        if deferred_bonus:
+            bonus_state.update(unknown_tax_event_ids=sorted(bonus.unknown_tax),
+                net_assets_known=bonus_state["gross_entitlement_value_cny"] is not None and not bonus.unknown_tax)
+            bonus_gap = not bonus_state["net_assets_known"]
+            bonus_liability = bonus.deferred_tax.liability()
+        gross_unknown = missing or (bonus_gap and (not deferred_bonus or bonus_state["gross_entitlement_value_cny"] is None))
+        gross_assets = None if gross_unknown else cash + equity_value + entitlement_value + dividend_gross
+        nav = None if gross_assets is None or dividend_tax is None or bonus_liability is None else gross_assets - dividend_tax - bonus_liability
         if nav is not None and before_flow_nav is not None:
             require(nav == before_flow_nav + session_flow, "内部红利到账不得变成额外本金或重复增加净值")
         if nav is not None:
             require(nav > 0, "出金后净值不得清零；本批不支持清算后重新开户")
-        if before_flow_nav is None or prior_nav is None or performance_nav is None:
+        if before_flow_nav is None or prior_nav is None or performance_nav is None or deferred_bonus and bonus.deferred_tax.history:
             performance_nav = None
         else:
             performance_nav = performance_nav * before_flow_nav / prior_nav
@@ -390,6 +427,12 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
                "gross_turnover_pct": pct(traded, prior_nav) if prior_nav is not None else None}
         if bonus_state is not None:
             row["bonus_entitlements"] = bonus_state
+        if deferred_bonus:
+            row.update(bonus_tax_liability_cny=output_money(bonus_liability) if bonus_liability is not None else None,
+                       bonus_tax_paid_cny=output_money(sum((account["paid"] for account in bonus.deferred_tax.accounts.values()), Decimal(0))),
+                       bonus_tax_cash_reserve_cny=output_money(bonus_liability) if bonus_liability is not None else None,
+                       gross_assets_before_all_tax_cny=output_money(gross_assets) if gross_assets is not None else None)
+            row["assets_before_dividend_tax_liability_cny"] = output_money(gross_assets - bonus_liability) if gross_assets is not None and bonus_liability is not None else None
         if nav is not None:
             gross = equity_value + entitlement_value
             row["gross_weight_pct"] = pct(gross, nav)
@@ -447,6 +490,15 @@ def build(config, source, observations, sessions, market, corporate, spec, arm, 
             result["status"] = "BONUS_NET_ASSETS_UNRESOLVED" if bonus_gap else "BONUS_VALUATION_HISTORY_INCOMPLETE"
             result["blocking_reasons"] = ["BONUS_ENTITLEMENT_OR_TAX_VALUATION_UNKNOWN"]
             result["risk"]["status"] = result["status"]
+        if deferred_bonus:
+            tax_book = bonus.deferred_tax
+            tax_book.finish()
+            result["bonus_share_book"].update(tax_assessment_journal=tax_book.journal, tax_debit_settlements=tax_book.settlements,
+                tax_gap_history=tax_book.history, current_tax_resolved=not tax_book.current_unknown)
+            if tax_book.current_unknown or tax_book.history:
+                result["status"] = "BONUS_TAX_UNRESOLVED" if tax_book.current_unknown else "BONUS_TAX_HISTORY_INCOMPLETE"
+                result["blocking_reasons"] = ["BONUS_TAX_POINT_IN_TIME_GAP"]
+                result["risk"]["status"] = result["status"]
     return result
 
 
