@@ -101,15 +101,15 @@ def validate(spec):
                 "证据指纹缺失：" + key)
 
 
-def load_evidence(spec, base):
+def load_evidence(spec, base, with_joint_plan=False):
     files = {}
     for key in EVIDENCE_KEYS:
         entry = spec["evidence"][key]
         data = (base / entry["path"]).read_bytes()
         require(checksum(data) == entry["sha256"], "证据checksum不一致：" + key)
         files[key] = data
-    validate_evidence(spec, files)
-    return files
+    joint_plan = validate_evidence(spec, files)
+    return (files, joint_plan) if with_joint_plan else files
 
 
 def validate_evidence(spec, files):
@@ -242,13 +242,18 @@ def validate_evidence(spec, files):
                              "bar_dates", "entry_date", "label_dates"}, "观察清单只接受日期索引，不接受留出收益/价格")
         counts[partition] += 1
     require(all(counts.values()), "开发、校准、最终留出都必须有共同观察记录")
+    validation = execution.get("portfolio_validation", {})
+    if isinstance(validation, dict) and validation.get("joint_inference_plan") is not None:
+        from research_joint_inference import compile_plan
+        return compile_plan(spec, documents)
+    return None
 
 
 def register(spec_path, output):
     spec_path = Path(spec_path)
     spec = read_json(spec_path)
     validate(spec)
-    files = load_evidence(spec, spec_path.resolve().parent)
+    files, joint_plan = load_evidence(spec, spec_path.resolve().parent, with_joint_plan=True)
     # Seal local copies so later source changes cannot silently change this protocol.
     for key in EVIDENCE_KEYS:
         spec["evidence"][key]["path"] = "evidence/" + key + ".snapshot"
@@ -270,6 +275,10 @@ def register(spec_path, output):
                 "payload_sha256": identity, "payload": payload}
     with (target / "protocol.json").open("x", encoding="utf-8", newline="\n") as stream:
         stream.write(json.dumps(envelope, ensure_ascii=False, indent=2) + "\n")
+    if joint_plan is not None:
+        import research_joint_inference as joint
+        with (target / joint.SNAPSHOT).open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(canonical(joint.envelope(identity, joint_plan)))
     verify(target)
     return target
 
@@ -287,7 +296,13 @@ def verify(target):
     validate(spec)
     for key in EVIDENCE_KEYS:
         require(spec["evidence"][key]["path"] == "evidence/" + key + ".snapshot", "封存证据路径不合法")
-    load_evidence(spec, target)
+    _, joint_plan = load_evidence(spec, target, with_joint_plan=True)
+    if joint_plan is not None:
+        import research_joint_inference as joint
+        require((target / joint.SNAPSHOT).is_file(), "事前联合计划封存缺失，不能追认或覆盖")
+        require(read_json(target / joint.SNAPSHOT) == joint.envelope(identity, joint_plan), "事前联合计划封存缺失/内容不一致，不能追认或覆盖")
+    else:
+        require(not (target / "joint-inference-plan.json").exists(), "旧协议未声明联合计划，不能附加文件冒充事前登记")
     return spec
 
 
